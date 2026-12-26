@@ -203,8 +203,15 @@ class DeskIntakeTest(unittest.TestCase):
         self.write(root="nd")
         with self.assertRaises(ValueError):
             B.desk_report("  ")
-        with self.assertRaises(ValueError):
-            B.desk_report("x", "ffffffffffff")
+        with self.assertRaises(ValueError):   # a deploy request needs its session
+            B.desk_report("x", "ffffffffffff", what="deploy")
+
+    def test_a_report_from_a_session_that_is_gone_goes_without_a_link(self):
+        self.write(root="nd", readers=["desk1"])
+        r = B.desk_report("ログインできない", "ffffffffffff", ref="other/x/devbox/0123456789ab")
+        self.assertEqual(r, {"node": {"id": "n1"}})
+        self.assertEqual((self.calls[0]["ref"], self.calls[0]["pos"]), (None, None))
+        self.assertEqual((self.shared, self.events), ([], []))
 
 
 class SessionPosTest(unittest.TestCase):

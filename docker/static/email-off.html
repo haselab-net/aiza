@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>新着まとめ</title>
+<link rel="icon" href="/agents/icons/aiza.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/agents/ext/digest/digest.css">
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: -apple-system, system-ui, sans-serif; background: #0d1117; color: #d7dde5; margin: 0; }
+  header { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 1rem; background: #131a22; border-bottom: 1px solid #2a3542; }
+  header a { color: #8ab4f8; text-decoration: none; font-size: 0.9rem; }
+  header h1 { font-size: 1rem; margin: 0; flex: 1; }
+  .fallback { padding: 1.5rem 1rem; max-width: 40rem; margin: 0 auto; line-height: 1.6; }
+</style>
+</head>
+<body>
+<!-- /email/ when the box or its digest is not there or not running (nginx's
+     @email_off, the deployment notes): the setup, from aiza's ext/digest
+     (digest-setup.js). Inside aiza's 📨 overlay this page is the frame, so its
+     own header is left out there. -->
+<header id="top"><a href="/agents/" target="_top">&larr; AI座</a><h1 data-i18n="digest.setup.mail_digest">📨 新着まとめ</h1></header>
+<main id="setup"><div class="fallback">新着まとめは止まっているか、まだ始めていません。<a href="/agents/?digest-setup">AI座 で開く</a></div></main>
+<script src="/agents/i18n.js"></script>
+<script src="/agents/ext/digest/digest-setup.js"></script>
+<script>
+  if (window.top !== window) document.getElementById("top").hidden = true;
+  if (window.aizaI18n) window.aizaI18n.apply(document.documentElement);
+  if (window.aizaDigestSetup) window.aizaDigestSetup.mount(document.getElementById("setup"));
+</script>
+</body>
+</html>

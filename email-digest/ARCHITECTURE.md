@@ -23,7 +23,7 @@ email-digest/
     PROCEDURE.in.md  CLAUDE.in.md  prompts/regular.md  prompts/quick.md     型
     config.example.json  RULES.example.md  .claude/settings.json  .gitignore(組み立てた PROCEDURE.md・CLAUDE.md)
     server.mjs client.js speak.js conf.mjs lib.mjs digestconf.py add.mjs set-status.mjs item.mjs wait.mjs
-    autostart.mjs match.mjs watch.mjs keys.mjs cover.mjs session-end.mjs done-sync.mjs quick-raw.mjs check-denials.py backfill.py ref-info.py gmail-link.py
+    autostart.mjs match.mjs watch.mjs keys.mjs cover.mjs usage.mjs units.mjs apply.mjs session-end.mjs done-sync.mjs quick-raw.mjs check-denials.py backfill.py ref-info.py gmail-link.py
     run-check.sh quick-check.sh start.sh
     private/             拡張を置ける場所(この写しには無い)
 ```
@@ -61,7 +61,7 @@ email-digest/
   `DIGEST_DATA` を自分のフォルダにして、共用のコピーの同じ名前を同じ引数で起動するだけのもの(.mjs は node で、.py は python で、.sh は sh で動く形)。
 - 入口は1行目に「entries.mjs が作った入口。直さない」と書く。入口でないファイルは上書きしない(写し方式の本物のコードを守る)。
   何度動かしても同じ結果。作るのはホストの準備の手順(root の側、利用者として動かす)と、共用のコピーを新しくしたとき。
-- 入口は判断を持たない(どこを起動するかだけ)ので、「箱にコードを置かない」の例外にはしない。
+- 入口は判断を持たない(どこを起動するかだけ)ので、箱にコードを置かない決まりの例外にはしない。
 
 組み立てる文書・依頼文の中のパスは、型では `{{bin}}`(入口のあるフォルダ。写し方式は CODE、共用方式は DATA で、どちらも `~/digest`)、
 `{{data}}`・`{{code}}`・`{{gmail}}`・`{{gcal}}` で書き、組み立てで埋める。箱の Claude の許可の一覧などに書いた `~/digest/…`・`~/gmail.py` の
@@ -99,9 +99,14 @@ email-digest/
 | `quickTag` | server.mjs | 「今すぐチェック(…)」のボタンの文字 |
 | `quickRaw(read)` | quick-raw.mjs | 1段目の速報の行 `{source,time,from,title,text,link}` |
 | `keys(item)` | keys.mjs(match.mjs・add.mjs) | 項目のスレッドの印の配列(取り込みの `key`・`dm` と照らす) |
-| `inbound(read)` | match.mjs | 取ってきたファイルの新着 `{key?, key2?, also?, dm?, time, from, text, link, forMe?, me?}`。`key` は機械で当てる印(当たらなければ `key2`)、`also` はそのメッセージ自身の印(当たったら項目の `marks` に残り、返信への返信も当たる)、`dm` は話題で決める会話(候補を Claude へ) |
-| `watch(items, conf)` | match.mjs | 新着の一覧に出ない返信を、項目のスレッドを見て足す(async。形は inbound と同じ) |
-| `fetched(read)` | cover.mjs | 回の後の点検の単位 `[{unit, id, needle, loose?}]`。`needle` が項目(link・refs・まとめの文)のどこにも無ければ「未処理」として数える。`loose` が対応不要のまとめ(`misc:noaction`)にだけ出ていれば、未処理ではなく「まとめに粗く」として別に数える |
+| `inbound(read)` | match.mjs | 取ってきたファイルの新着 `{key?, key2?, also?, dm?, time, from, text, link, forMe?, me?, late?}`(`late` は前の回に読めず遅れて取れたもの)。`key` は機械で当てる印(当たらなければ `key2`)、`also` はそのメッセージ自身の印(当たったら項目の `marks` に残り、返信への返信も当たる)、`dm` は話題で決める会話(候補を Claude へ) |
+| `watch(items, conf)` | match.mjs | 新着の一覧に出ない返信を、項目のスレッドを見て足す(async。形は inbound と同じ)。項目は `source` によらず全部渡る(`link` と `refs` から選ぶ。成立前の待ちのある項目を先に) |
+| `fetched(read)` | cover.mjs | 回の後の点検の単位 `[{unit, id, needle, loose?}]`。`needle` が項目(link・refs・まとめの文)のどこにも無ければ「未処理」として数える。`loose` が対応不要のまとめ(`misc:noaction`)にだけ出ていれば、未処理ではなく「まとめに粗く」として別に数える(配列ならどれか)。`needle` の代わりに `{keys, time, marks?}` なら、その話の項目が `time` まで進んでいるか、`marks`(メッセージの印)のどれかを項目が知っているかを見る |
+| `fetchNotes(read)` | cover.mjs | 読む先が取り切れなかったことの文の配列(件数だけ)。点検の記録に出す |
+| `units(read)`, `unitHead` | units.mjs | 取ってきたファイルを会話ごとの束にする `[{title, conv, link?, refLink?, note?, msgs:[{id, link, time, from, text, toMe?, me?}]}]`(2026-12-04)。`id` は項目の id、`unitHead` は単位の番号の頭の字。Claude は束ごとの判断だけを書き、apply.mjs が `id`・`link`・`time`・`from` を埋める。`refLink: false` ならまとめの行の印は束の `link`(refs に入れない) |
+| `idOf(link)` | units.mjs | メッセージの URL から項目の id(話題で決めるものの新しい項目) |
+| `issues(read)` | units.mjs・apply.mjs | 単位にならない知らせ(鍵の切れなど)。まとめのメモに書く |
+| `deny` | run-check.sh | 定期チェックの Claude に渡さない道具(`--disallowedTools` の1つずつ。取り込みは台本が済ませてある) |
 | `after` | run-check.sh・quick-check.sh | 終わってから動かすコマンド `{regular, quick}`(lock を放してから) |
 | `entries` | entries.mjs | 共用方式で箱に入口を作る道具の名前(`private/` からの相対) |
 
@@ -166,6 +171,8 @@ Claude が読む文書(`PROCEDURE.md`・`CLAUDE.md`)と claude -p への依頼�
 | `test/core.test.mjs`(ケースは `test/core-cases.mjs`) | 芯の今の振る舞い(設定、ページ・認証・`/counts`・`/row`・`/status`、add.mjs、done-sync のメール、set-status・wait、quick-raw)。メールの項目だけ | 通る |
 | `test/test_digestconf.py` | digestconf.py が conf.mjs と同じ値を返す | 通る |
 | `test/shape.test.mjs` | 公開の形: 一時の写しから拡張の側を消し、core-cases の全部と、ページがメールだけ、compose・conf example、run-check.sh・quick-check.sh が参照エラー無しで偽の claude まで通る | 通る |
+| `test/skip.test.mjs` | 定期チェック: 新着が無ければ claude を呼ばずカーソルだけ進める(読めなかった読む先があれば知らせて held)、2回分の依頼文が最後の欄より前で同じ、使用量の記録と週の合計、空の印の見分け | 通る |
+| `test/units.test.mjs` | 単位と判断: メールのスレッド・受信トレイの分類・プロモーションは本文を渡さない・定形ルールの match・待ちの候補、決まった欄を埋めた項目・対応不要の行・既読とアーカイブ・待ちの成立・判断の無い新着は未読の項目 | 通る |
 | `test/purity.test.mjs` | 公開のファイルに語の一覧の語が無い(一覧が無ければ skip) | 通る |
 | `test/compose.test.mjs` | 組み立ての規則: 足す口・置き換える口・空の行・展開1回・知らない口で失敗・1行目の注記・DATA に書く | 通る |
 | `test/require.test.mjs` | `ext.require`: 足りなければ conf check が 1、run-check.sh・quick-check.sh が claude を呼ばずに止まって知らせる、空・見出しだけの断片は足りない、壊れた拡張で止まる、書かなければ今どおり | 通る |
@@ -174,7 +181,7 @@ Claude が読む文書(`PROCEDURE.md`・`CLAUDE.md`)と claude -p への依頼�
 
 拡張の読む先を本物のアカウントで流す試し(`sh test.sh` には入らない。手で流す)は `digest/private/` の側にある(この写しには無い)。
 
-写し取り(golden)は分ける前のコードから `UPDATE_GOLDEN=1 sh test.sh` で作った。作り直さない。分けたことで変わってよい差は、テストの中の置き換えの表に書いてある。
+写し取り(golden)は今の出力で、手順書は今の型と断片を組み立てたものと比べる。出力を変える変更をしたら、差を1つずつ読んでから `UPDATE_GOLDEN=1 sh test.sh` で作り直し、変更と一緒にコミットする。
 
 ## 7. 分けても変わらないこと・変わること
 
@@ -183,3 +190,27 @@ Claude が読む文書(`PROCEDURE.md`・`CLAUDE.md`)と claude -p への依頼�
 
 変わる: 手順書と項目のセッションへの指示はリポジトリでは型になり、読む文書は組み立てて DATA にできる。`RULES.example.md` の読む先の
 例は一般の言い方にする。
+
+## 8. items.json の錠と、セッションを付ける道(2026-12-04)
+
+**決めたこと**:
+- `items.json` を書くものは、どれもカーネルの flock 1つ(`DATA/.items.lock`)の下で書く。JS は`lib.mjs`の`saveItems`・`withItemsLock`、Python は`items_lock.py`。
+- 書くときは今のファイルと合わせる(`mergeItems3`):
+  - 読んだ後に書き手が変えた項目だけを書き、ほかの項目は今のファイルのものを残す。その間に足された項目も残す。
+  - ほかで付いたセッションは消さない(片付けの印`deleted`・`archived`も残す)。関門の保留の印`held`は一方向で残す。
+- 項目にセッションを付ける道(autostart、ページの「AIで対応・続きから」、同じ件にまとめる)は、次の順にする:
+  1. 錠の中で読み直し、項目を予約する(`DATA/.claims.json`、持ち主は`page`か`auto:<pid>`)。
+  2. 錠の外でセッションを作る(aiza に頼むのに数秒かかる)。
+  3. 錠の中で項目に付け、予約を外す。
+  - 予約がある・その間にセッションが付いた・変わった項目は作らない。ページは、付いたものを開くか、待つように出す。
+
+**なぜ**:
+- 2026-12-04 に、1つの項目に同じ題のセッションが複数できた(11/27・12/02 にもあった)。定期チェックの autostart と、ページから裏で走る autostart が同時に動き、どちらも「まだセッションが無い」と見て作った。後から保存した方が、項目の記録を上書きした。
+- 調べると、前に読んだ items.json を後から書き戻す書き手(done-sync など)も、その間に付いた印を消していた。
+
+**採らなかった案**:
+- mkdir の錠に、持ち主の pid と経過時間で取り直す仕組みを付ける案(前の変更 で一度入れた)。
+  - 生きている持ち主の錠を時間で外すと、2本が同時に動き得る。
+  - 2つの待ち手が同時に取り直すと、片方が新しく取られた錠を消し得る(利用者の指摘)。
+  - flock なら、持ち主が落ちれば OS が外すので、取り直しの手順そのものが要らない。
+- 長い作業(関門の確かめ、Claude の判断)の間ずっと錠を持つ案。ページの操作が何分も待たされる。錠は読み直しと書く間だけ持ち、作る間は予約で守る。

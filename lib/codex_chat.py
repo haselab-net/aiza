@@ -6,7 +6,6 @@ encrypted reasoning, tool arguments/results, or raw reasoning. Tool progress
 exports constrained tool names and classified target basenames only.
 """
 import datetime
-import hashlib
 import json
 import re
 import unicodedata
@@ -61,11 +60,35 @@ def tool_item(item):
     return "exec_command"
 
 
+def limit_event(rl, rec, state, position):
+    """A turn stopped at the account's usage limit (2026-12-14, the user):
+    the token_count written then says rate_limit_reached and which window is used up (used_percent >= 100) and when
+    it resets (resets_at). Only these numbers; nothing of the conversation."""
+    if not isinstance(rl, dict) or rl.get('rate_limit_reached_type') != 'rate_limit_reached':
+        return []
+    ends = []
+    for name in ('primary', 'secondary'):
+        w = rl.get(name)
+        if isinstance(w, dict) and type(w.get('used_percent')) in (int, float) and w['used_percent'] >= 100 \
+                and type(w.get('resets_at')) is int and w['resets_at'] > 0:
+            ends.append(w['resets_at'])
+    if not ends:
+        return []
+    event = {'type': 'limit', 'text': '', 'resets': max(ends),
+             'codex_event_id': str(state.get('thread', '')) + ':limit-' + str(position)}
+    ts = timestamp(rec.get('timestamp'))
+    if ts is not None:
+        event['ts'] = ts
+    return [event]
+
+
 def parse_record(rec, state, position):
     if not isinstance(rec, dict):
         return []
     if rec.get('type') in ('aiza_codex_event', 'aigw_codex_event'):  # aigw-legacy: records from before the rename
         event = rec.get('event')
+        if isinstance(event, dict) and event.get('type') == 'limit':
+            return [event] if type(event.get('resets')) is int and isinstance(event.get('codex_event_id'), str) else []
         return [event] if isinstance(event, dict) and event.get('type') in ('user_message', 'agent_output', 'agent_thinking', 'tool') and isinstance(event.get('text'), str) and isinstance(event.get('codex_event_id'), str) else []
     p = rec.get('payload')
     if not isinstance(p, dict):
@@ -75,6 +98,8 @@ def parse_record(rec, state, position):
         state['thread'] = p.get('id') or p.get('session_id') or state.get('thread', '')
         state['paginated'] = p.get('history_mode') == 'paginated'
         return []
+    if kind == 'event_msg' and p.get('type') == 'token_count':
+        return limit_event(p.get('rate_limits'), rec, state, position)
     event_type = text = item_id = None
     phase = None
     if kind == 'response_item' and p.get('type') in ('function_call', 'custom_tool_call'):

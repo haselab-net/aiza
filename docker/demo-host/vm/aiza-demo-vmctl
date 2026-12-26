@@ -6,9 +6,13 @@ the demo host's door over ssh (forced command, as root via sudo):
   kick <room> <user>              that person's box and files
   setup                           (at boot) the docker networks and the firewall
 """
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, stat, subprocess, sys, time
 
 DATA = "/var/lib/aiza-demo/rooms"
+# What a room leaves behind for the usage analysis (the user, 2026-11-28). Never handed to the door.
+EXPORT = "/var/lib/aiza-demo/export"
+EXPORT_FILE_MAX, EXPORT_MAX = 2_000_000, 20_000_000
+META_KEEP = ("id", "label", "preset", "group", "created_ts", "ended_ts", "cwd")
 ROOM_IMAGE = os.environ.get("ROOM_IMAGE", "aiza-room")
 SHIM = "/usr/local/lib/aiza-demo/sandbox"
 ROOM_RE, USER_RE = re.compile(r"^[a-f0-9]{12}$"), re.compile(r"^demo[1-8]$")
@@ -37,7 +41,7 @@ def setup():
             sh("iptables", "-I", chain, "1", *r.split())
 
 
-MAX_ROOMS = 4      # the same limit as the door's: a second line if the door's key is misused
+MAX_ROOMS = 12     # the same limit as the door's: a second line if the door's key is misused
 
 
 def start(room, port, seats):
@@ -83,7 +87,104 @@ def boxes(room):
     return r.stdout.split()
 
 
+D_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _opendir(parts, base_fd=None):
+    """An fd of the folder reached from base through `parts`, one step at a
+    time without following a link (the box writes in sandhome, and could swap
+    a folder for a link between a check and an open)."""
+    fd = os.open(parts[0], D_FLAGS) if base_fd is None else os.open(parts[0], D_FLAGS, dir_fd=base_fd)
+    try:
+        for part in parts[1:]:
+            nfd = os.open(part, D_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _plain(name, dir_fd):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("not a plain file")
+    return open(fd, "rb")
+
+
+def prune_exports(days=7):
+    """What the analysis has not fetched in `days` goes (nothing is kept here for long)."""
+    if not os.path.isdir(EXPORT):
+        return
+    for n in os.listdir(EXPORT):
+        p = os.path.join(EXPORT, n)
+        if os.lstat(p).st_mtime < time.time() - days * 86400:
+            os.remove(p)
+
+
+def export(room, users=None):
+    """Writes EXPORT/<room>-<time>[-<users>].json: per person, each session's meta
+    (a few fields) and its events (the end of the file past EXPORT_FILE_MAX). Best effort."""
+    d = f"{DATA}/{room}/home"
+    if not os.path.isdir(d):
+        return
+    out, total = {"room": room, "exported": int(time.time()), "people": {}}, 0
+    for user in sorted(os.listdir(d)):
+        if not USER_RE.match(user) or (users and user not in users):
+            continue
+        sessions = []
+        for rel in (("sandhome", ".aiza"), (".aiza-state", "sessions")):
+            try:
+                bfd = _opendir([d, user] + list(rel))
+            except OSError:
+                continue
+            try:
+                for sid in sorted(os.listdir(bfd)):
+                    if not re.fullmatch(r"[0-9a-f]{12}", sid):
+                        continue
+                    try:
+                        sfd = _opendir([sid], bfd)
+                    except OSError:
+                        continue
+                    try:
+                        with _plain("meta.json", sfd) as f:
+                            meta = json.loads(f.read(200_000))
+                        with _plain("events.jsonl", sfd) as f:
+                            f.seek(0, 2)
+                            n = f.tell()
+                            f.seek(max(0, n - EXPORT_FILE_MAX))
+                            events = f.read().decode("utf-8", "replace")
+                    except (OSError, ValueError):
+                        continue
+                    finally:
+                        os.close(sfd)
+                    if total + len(events) > EXPORT_MAX:
+                        break
+                    total += len(events)
+                    sessions.append({"meta": {k: meta.get(k) for k in META_KEEP} if isinstance(meta, dict) else {},
+                                     "truncated": n > EXPORT_FILE_MAX, "events": events})
+            finally:
+                os.close(bfd)
+        if sessions:
+            out["people"][user] = sessions
+    if not out["people"]:
+        return
+    os.makedirs(EXPORT, mode=0o700, exist_ok=True)
+    os.chmod(EXPORT, 0o700)
+    name = f"{EXPORT}/{room}-{int(time.time())}{'-' + '-'.join(users) if users else ''}.json"
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(fd, "w") as f:
+        json.dump(out, f, ensure_ascii=False)
+
+
 def stop(room):
+    try:
+        export(room)
+        prune_exports()
+    except Exception as e:
+        print("export failed:", type(e).__name__, file=sys.stderr)
     ids = boxes(room)
     if ids:
         sh("docker", "rm", "-f", *ids, check=False)
@@ -94,6 +195,10 @@ def stop(room):
 
 
 def kick(room, user):
+    try:
+        export(room, [user])
+    except Exception as e:
+        print("export failed:", type(e).__name__, file=sys.stderr)
     n = int(user[4:])
     sh("docker", "rm", "-f", f"box-{room}-{n}", check=False)
     h = f"{DATA}/{room}/home/{user}/sandhome"

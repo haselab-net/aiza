@@ -8,7 +8,7 @@ ARG DEMO_USER=demo
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      python3 python3-venv tmux socat procps git curl ca-certificates less nano \
+      python3 python3-venv tmux socat procps git curl ca-certificates less nano nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 # Claude Code's native build, installed once and shared at /usr/local/bin/claude
@@ -20,8 +20,9 @@ RUN if [ "$WITH_CLAUDE" = 1 ]; then \
     fi
 
 COPY requirements.txt /tmp/requirements.txt
+# google-api-python-client: the 新着まとめ's gmail.py / gcal.py (email-digest/).
 RUN python3 -m venv /opt/aiza/venv \
- && /opt/aiza/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+ && /opt/aiza/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt google-api-python-client \
  && rm /tmp/requirements.txt
 
 # The gateway runs as the system user "aiza", the backend as the demo user.
@@ -41,10 +42,25 @@ COPY static/ /opt/aiza/static/
 COPY docker/static/ /opt/aiza/static/
 COPY docker/ext/ /usr/local/lib/aiza/ext/
 COPY docker/sandbox /usr/local/bin/sandbox
+# The 新着まとめ (email-digest/, ext/digest/; docker/README.md): its code where a
+# deployment keeps the shared copy, aiza's part as an extension, the Email box
+# being this same container (docker/sandbox's `box`), and digest-ctl in place of
+# the host's systemd units.
+COPY email-digest/ /opt/sandbox-shared/email-digest/
+COPY ext/digest/backend.py ext/digest/gateway.py /usr/local/lib/aiza/ext/digest/
+COPY ext/digest/static/ /usr/local/lib/aiza/ext/digest/static/
+COPY docker/digest-ctl /usr/local/bin/digest-ctl
+RUN rm -rf /opt/sandbox-shared/email-digest/digest/private /opt/sandbox-shared/email-digest/tools \
+      /opt/sandbox-shared/email-digest/test /opt/sandbox-shared/email-digest/test.sh \
+ && chmod 755 /usr/local/bin/digest-ctl /opt/sandbox-shared/email-digest/gmail.py /opt/sandbox-shared/email-digest/gcal.py \
+ && printf '%s\n' '{"container_name": "mail", "dir": "~/mailbox", "label": "Email"}' > /etc/aiza/mailbox.json \
+ && install -d /opt/sandbox-shared/claude-code \
+ && if [ -x /usr/local/bin/claude ]; then ln -s /usr/local/bin/claude /opt/sandbox-shared/claude-code/claude; fi
+COPY docker/start-tree-store /usr/local/sbin/aiza-start-tree-store
 COPY docker/entrypoint.sh /usr/local/sbin/aiza-demo-entrypoint
 RUN rm -rf /usr/local/sbin/__pycache__ \
  && chmod 755 /usr/local/sbin/aiza-* /usr/local/bin/sandbox \
- && ln -s /usr/local/sbin/talkto /usr/local/bin/talkto
+ && for t in talkto aiza-tree aiza-session aiza-spawn; do ln -s "/usr/local/sbin/$t" "/usr/local/bin/$t"; done
 
 ENV AIZA_DEMO_USER=$DEMO_USER
 EXPOSE 8878

@@ -55,7 +55,7 @@ ext/<name>/README.md      その拡張の説明
 | `api.static(js=[...], css=[...])` | 画面の部分のファイル |
 | `api.config(key, fn)` | `/config`に足す値 |
 | `api.background(fn, *args)` | `fn`を別のスレッドで走らせる。いまの処理のパスキーの例外(`unlock_exempt`)を引き継ぐ(スレッドは要求ごとの状態を引き継がないので) |
-| `api.log` / `api.create_session` / `api.list_sessions` / `api.load_meta` / `api.save_meta` / `api.iter_session_dirs` / `api.group_of(meta)`(本体の`session_group`) / `api.send_initial_message` / `api.file_new_session` / `api.succeed_replaced_session` / `api.box_ip` / `api.sign_requester` / `api.mailbox` / `api.mail_presets` / `api.session_id_re` / `api.UnlockRequired` / `api.ConversationRunning` / `api.resolve_workdir` / `api.list_subdirs` / `api.sandhome` | 拡張が使ってよい本体の機能(ここに並べたものだけ。使うときに引くので、テストの差し替えも効く) |
+| `api.log` / `api.create_session` / `api.list_sessions` / `api.load_meta` / `api.save_meta` / `api.iter_session_dirs` / `api.group_of(meta)`(本体の`session_group`) / `api.send_initial_message` / `api.chat_next()`(この後の`create_session`1回を会話だけで。その形の無い preset では`ValueError`) / `api.file_new_session` / `api.succeed_replaced_session` / `api.box_ip` / `api.sign_requester` / `api.mailbox` / `api.mail_presets` / `api.session_id_re` / `api.UnlockRequired` / `api.ConversationRunning` / `api.resolve_workdir` / `api.list_subdirs` / `api.sandhome` / `api.push(payload)`(本人の全端末へ Web Push を1件。研究の記録には書かない) / `api.wake_session(sid, meta)`(止まった・アーカイブ中のセッションを戻して同じ会話で再開、talkto と同じ。`None`なら起こせていない)・`api.wake_failure()`(直前の`wake_session`が`None`だった理由の文と、後で試し直す意味があるか) / `api.archive_session(sid, True/False)`・`api.stop_later(sid)`(アーカイブ・戻す、しばらく静かなら止める)・`api.session_busy(sid)`(動いている最中かカード・確認の答え待ち) / `api.unlock_location(meta)`・`api.require_unlock(location)`(そのセッションに要るパスキーを確かめる。拡張の道で`api.UnlockRequired`が出ると、本体が画面にパスキーを求めさせる) | 拡張が使ってよい本体の機能(ここに並べたものだけ。使うときに引くので、テストの差し替えも効く) |
 
 ## ゲートウェイの拡張 API
 
@@ -80,10 +80,11 @@ ext/<name>/README.md      その拡張の説明
 | `closeOverlay(then): bool` | 拡張が画面の上に出しているもの(クラス`ext-overlay`)を閉じる。true なら閉じ終わってから`then()`を呼ぶ |
 | `model3d(url, label, opts): bool` | 3D モデルの添付を開く(true なら本体は何もしない。無ければファイルをそのまま開く) |
 | `tabs: [{id, label, path, show(), hide()}]` | 仕事と設定の間に出す、拡張自身のタブ(`the deployment notes`、2026-11-25)。`path`がそのアドレス(例`/inbox`。ゲートウェイと nginx がページを返す道に入れる)、`show()`/`hide()`はタブを選んだ・離れたときに、ヘッダーの下に自分のページを出す・隠す。タブは履歴に積まない。その上でセッションを開くと`hide()`、閉じると`show()`が呼ばれる |
+| `paneActions(session) -> [{label, title, run() -> Promise<bool>, archived()}]` | チャットの ⋯ の操作の行のボタン(自分のセッション、ログインのセッション以外)。`run()`が真なら、ページが 🗄 と同じくアーカイブして次へ進み、`archived()`を呼ぶ(2026-12-02、digest の「既決にしてアーカイブ」)。2026-12-04 からは同じものがセッションの出るどの ⋯ にも出る(一覧・フォルダの中・探す・アーカイブの行・木の項目の ⋯・番ごとの行の ⋯。`static/list.js`の`ui.sessionExt`。アーカイブ済みの行では`run()`と`archived()`だけ) |
 | `slots: {"header-links": fn(el, app), "settings": fn(el, app)}` | `index.html`の差し込み口(これまでの`site-extras.js`の2つ) |
 | `i18n: {"<拡張>.<名前>": {ja, en, "zh-CN"}}` | 訳語(the deployment notes。鍵は拡張の名前で始め、3言語を並べる)。`window.aizaI18n.define`を直接呼んでもよい(`tests/test_i18n.py`は`/* i18n-begin */ … /* i18n-end */`の中を読む) |
 
-拡張が使ってよい画面の機能は`aizaExt.app`(`api`・`t`・`escapeHtml`・`sessions()`・`refreshSessions()`・`openSession(meta)`・`openSessionById(id)`・`findSession(id)`・`render()`・`plainClick(e)`)。
+拡張が使ってよい画面の機能は`aizaExt.app`(`api`・`t`・`escapeHtml`・`sessions()`・`refreshSessions()`・`openSession(meta)`・`openSessionById(id)`・`findSession(id)`・`render()`・`plainClick(e)`・`withUnlockRetry(fn)`・`ask(o)`・`confirm(text, o)`・`toast(text, o)`)。`ask`・`confirm`・`toast`は画面のポップアップ(`ui.ask`・`ui.confirm`・`ui.toast`、2026-12-04)。
 フックが例外を投げても、ログに書いて「答え無し」として扱う。
 
 ## テスト
@@ -97,7 +98,7 @@ ext/<name>/README.md      その拡張の説明
 - `ext/<name>/tests/`: その拡張の振る舞い(本体と拡張を両方読み込んで確かめる)
 - `tests/test_ext_suites.py`: `ext/*/tests`を本体のテストの中で走らせる(拡張が無ければ何もしない)。本体のテストは拡張なしで走る
   (`tests/test_shared_search.py`の読み込みが`EXT_DIR`を空の場所にする)。拡張のテストは自分で`B.load_extensions(ROOT / "ext")`して、終わったら戻す
-- 公開の確かめ: `publish-snapshot`が外した形の木で、本体のテストを走らせる
+- 公開の確かめ: `ext/site/tools/public-shape`(公開しない側の道具)が、公開しない拡張を外した形の木を作り、そこで本体のテストを走らせる。本体のテストが公開しない拡張のファイルを読むときは、`tests/site_ext.py`の`needs_ext`・`needs_site`を付ける(その拡張のフォルダが無い写しでだけ飛ばす)
 
 ## 移し方 {#migration}
 

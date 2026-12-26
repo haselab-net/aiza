@@ -1,0 +1,427 @@
+#!/usr/bin/python3 -I
+"""aiza-box-chat -- claude -p 's stdin, inside the Email box (the deployment notes 段4, 漏洩対策 2026-12-09:
+可 with four conditions). The box's processes run as the same uid as its Claude, and can open any of its
+pipes again through /proc/<pid>/fd (tried on the real box: a line written that way reached the reader).
+So this relay stands between the pipe from outside and Claude:
+
+  the box's launcher --chat: podman exec -i <box> python3 -I aiza-box-chat -- claude … -p …
+  (this relay is podman exec's own process -- no shell in between, which would hold the same pipe)
+
+- It makes itself not dumpable first (PR_SET_DUMPABLE 0): then no other process in the box -- nor Claude
+  and its tools, started by exec -- can open its fds through /proc, take them (pidfd_getfd) or ptrace it
+  (tried on the real box). Before that call there is a moment in which a waiting process could open its
+  stdin or stdout; so aiza-box-door is run before it: that holds the pipes from outside, closed to others from
+  its exec on, and gives this relay sockets, which cannot be opened again. Started without it (a launcher from
+  before it), this looks through the box's /proc for another process holding either pipe, before Claude is
+  started and every few seconds after, and ends (with Claude) if there is one -- short of one that hides itself.
+- Claude's stdin is one end of a socketpair: /proc/<claude>/fd/0 cannot be opened again (a socket), and
+  a taken copy of it writes to this relay, never to Claude. Nothing else of this relay's goes to Claude
+  (close-on-exec), only that end, its stdout and its stderr.
+- Lines from outside are a white list, built anew: user (a string), interrupt, set_model, and an answer
+  to a question Claude asked (AskUserQuestion: its own questions only). Claude's other permission
+  requests are denied here at once (案A: in this box only the gate's cards, which are hooks, and
+  questions; anything else that needs a person is done with the screen). set_permission_mode,
+  initialize and the rest are dropped.
+- Claude's stdout is a socketpair too: a pipe there could be opened again through /proc/<claude>/fd/1, to add
+  lines, or to take Claude's away before this relay read them (both tried, 2026-12-26). It goes out as it is:
+  the host's filter, aiza-box-chat-filter, takes only what it shows and checks that every user line replayed
+  is one it sent. A line this relay cannot read goes out too (the filter stops on it); should reading or
+  passing on fail otherwise, Claude is stopped, never left running with nobody reading.
+"""
+import ctypes
+import json
+import os
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+LINE_MAX = 1 << 20
+TEXT_MAX = 256 * 1024
+ANSWER_MAX = 2000
+MESSAGE_MAX = 500
+RID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._\[\]-]{1,60}$")
+RUNTIME_RID_RE = re.compile(r"^aiza-runtime-[0-9a-f]{32}$")
+RUNTIME_EFFORTS = {"low", "medium", "high"}
+SCAN_EVERY = 3.0
+KILL_AFTER = 3.0        # a Claude told to end and still there
+INIT = {"type": "control_request", "request_id": "aiza-init",
+        "request": {"subtype": "initialize", "hooks": None}}
+DENY_TEXT = ("この Email の箱の会話だけでは、許可の要る操作はできません。"
+             "必要なら ☰ の「画面を着ける」で開き直してから頼んでください。")
+
+
+def log(msg):
+    try:
+        os.write(2, f"aiza-box-chat: {msg}\n".encode())
+    except OSError:
+        pass
+
+
+def not_dumpable():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0:   # PR_SET_DUMPABLE / GET
+        raise OSError("could not make this process not dumpable")
+
+
+def fd_key(fd):
+    """'pipe:[inode]' of an fd, or None."""
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def others_holding(keys, me=None, proc="/proc"):
+    """pids other than ours (and our own threads) holding an fd whose link is one of keys."""
+    me = os.getpid() if me is None else me
+    found = []
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return found
+    for p in pids:
+        if int(p) == me:
+            continue
+        try:
+            names = os.listdir(f"{proc}/{p}/fd")
+        except OSError:
+            continue
+        for n in names:
+            try:
+                if os.readlink(f"{proc}/{p}/fd/{n}") in keys:
+                    found.append(int(p))
+                    break
+            except OSError:
+                continue
+    return found
+
+
+class Gate:
+    """The white list in, and the answers to Claude's permission requests."""
+
+    def __init__(self, to_claude, *, resume=None):
+        self.resume = resume
+        self.to_claude = to_claude
+        self.questions = {}             # request_id -> input (an AskUserQuestion's)
+        self.runtime_requests = {}      # one-use host runtime controls, keyed by request id
+        self.runtime_used = set()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def runtime_request(rid, req):
+        if not isinstance(rid, str) or not RUNTIME_RID_RE.fullmatch(rid) or not isinstance(req, dict):
+            return None
+        subtype = req.get("subtype")
+        if subtype in ("get_settings", "get_context_usage") and set(req) == {"subtype"}:
+            return {"subtype": subtype}
+        if subtype == "apply_flag_settings" and set(req) == {"subtype", "settings"}:
+            settings = req.get("settings")
+            if not isinstance(settings, dict) or not settings or not set(settings) <= {"effortLevel", "fastMode"}:
+                return None
+            if ("effortLevel" in settings and
+                    (not isinstance(settings["effortLevel"], str) or settings["effortLevel"] not in RUNTIME_EFFORTS)):
+                return None
+            if "fastMode" in settings and type(settings["fastMode"]) is not bool:
+                return None
+            return {"subtype": subtype, "settings": dict(settings)}
+        return None
+
+    @staticmethod
+    def runtime_payload(subtype, payload):
+        if subtype == "get_settings" and isinstance(payload, dict):
+            applied = payload.get("applied")
+            effective = payload.get("effective")
+            if (isinstance(applied, dict) and isinstance(applied.get("effort"), str)
+                    and applied.get("effort") in RUNTIME_EFFORTS | {"max", "xhigh"}
+                    and isinstance(effective, dict) and "fastMode" in effective
+                    and (type(effective["fastMode"]) is bool or effective["fastMode"] is None)):
+                return {"applied": {"effort": applied["effort"]},
+                        "effective": {"fastMode": effective["fastMode"]}}
+        elif subtype == "get_context_usage" and isinstance(payload, dict):
+            total, maximum = payload.get("totalTokens"), payload.get("maxTokens")
+            if (type(total) is int and type(maximum) is int
+                    and 0 <= total <= maximum <= (1 << 53) - 1 and maximum > 0):
+                return {"totalTokens": total, "maxTokens": maximum}
+        elif subtype == "apply_flag_settings" and payload == {}:
+            return {}
+        return None
+
+    def runtime_output(self, obj):
+        response = obj.get("response") if isinstance(obj, dict) else None
+        rid = response.get("request_id") if isinstance(response, dict) else None
+        if not isinstance(rid, str) or not RUNTIME_RID_RE.fullmatch(rid):
+            return None
+        with self.lock:
+            subtype = self.runtime_requests.pop(rid, None)
+        if subtype is None:
+            return None
+        if response.get("subtype") == "error":
+            clean = {"subtype": "error", "request_id": rid, "error": "runtime control failed"}
+        elif response.get("subtype") == "success":
+            payload = response.get("response")
+            if subtype == "apply_flag_settings" and "response" not in response:
+                payload = {}
+            payload = self.runtime_payload(subtype, payload)
+            if payload is None:
+                return None
+            clean = {"subtype": "success", "request_id": rid, "response": payload}
+        else:
+            return None
+        return {"type": "control_response", "response": clean}
+
+    # from Claude's stdout
+    def seen(self, obj):
+        if obj.get("type") == "control_cancel_request" and isinstance(obj.get("request_id"), str):
+            with self.lock:
+                self.questions.pop(obj["request_id"], None)
+            return
+        if obj.get("type") != "control_request":
+            return
+        rid = obj.get("request_id")
+        req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
+        if not isinstance(rid, str) or not RID_RE.match(rid):
+            return
+        if req.get("subtype") != "can_use_tool":
+            self.answer(rid, None, error="not supported here")
+            return
+        if req.get("tool_name") == "AskUserQuestion" and isinstance(req.get("input"), dict):
+            with self.lock:
+                if len(self.questions) < 20:
+                    self.questions[rid] = json.loads(json.dumps(req["input"]))
+                    return
+        with self.lock:
+            self.questions.pop(rid, None)   # (a made-up question added to the output under the same id)
+        self.answer(rid, {"behavior": "deny", "message": DENY_TEXT})
+
+    def answer(self, rid, response, error=None):
+        r = ({"subtype": "error", "request_id": rid, "error": error} if error is not None else
+             {"subtype": "success", "request_id": rid, "response": response})
+        self.to_claude({"type": "control_response", "response": r})
+
+    # from outside
+    def take(self, obj):
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if kind == "user":
+            if self.resume is not None and obj.get("session_id") != self.resume:
+                return None
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            text = msg.get("content")
+            if isinstance(text, str) and text.strip() and len(text) <= TEXT_MAX:
+                return {"type": "user", "session_id": self.resume or "", "parent_tool_use_id": None,
+                        "message": {"role": "user", "content": text}}
+        elif kind == "control_request":
+            rid = obj.get("request_id")
+            req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
+            if isinstance(rid, str) and rid.startswith("aiza-runtime-"):
+                runtime_req = self.runtime_request(rid, req)
+                if runtime_req is None:
+                    return None
+                with self.lock:
+                    if rid in self.runtime_used or len(self.runtime_used) >= 2048 or len(self.runtime_requests) >= 32:
+                        return None
+                    self.runtime_used.add(rid)
+                    self.runtime_requests[rid] = runtime_req["subtype"]
+                return {"type": "control_request", "request_id": rid, "request": runtime_req}
+            if isinstance(rid, str) and RID_RE.match(rid) and rid.startswith("aiza-") and rid != "aiza-init":
+                if req.get("subtype") == "interrupt":
+                    return {"type": "control_request", "request_id": rid, "request": {"subtype": "interrupt"}}
+                if req.get("subtype") == "set_model" and isinstance(req.get("model"), str) and MODEL_RE.match(req["model"]):
+                    return {"type": "control_request", "request_id": rid,
+                            "request": {"subtype": "set_model", "model": req["model"]}}
+        elif kind == "control_response":
+            return self._answer(obj)
+        log(f"dropped a {kind!r} line")
+        return None
+
+    def _answer(self, obj):
+        r = obj.get("response") if isinstance(obj.get("response"), dict) else {}
+        rid = r.get("request_id")
+        resp = r.get("response") if isinstance(r.get("response"), dict) else {}
+        with self.lock:
+            inp = self.questions.pop(rid, None) if isinstance(rid, str) else None
+        if inp is None:
+            log("dropped an answer to nothing asked")
+            return None
+        if resp.get("behavior") == "allow":
+            given = (resp.get("updatedInput") or {}).get("answers") if isinstance(resp.get("updatedInput"), dict) else None
+            names = {q.get("question") for q in inp.get("questions") or [] if isinstance(q, dict)}
+            if (isinstance(given, dict) and given and all(k in names and isinstance(v, str) and len(v) <= ANSWER_MAX
+                                                          for k, v in given.items())):
+                out = {"behavior": "allow", "updatedInput": dict(inp, answers=dict(given))}
+            else:
+                out = {"behavior": "deny", "message": "The answer was not one to this question."}
+        else:
+            msg = resp.get("message") if isinstance(resp.get("message"), str) else "The user declined to answer."
+            out = {"behavior": "deny", "message": msg[:MESSAGE_MAX]}
+            if resp.get("interrupt") is True:
+                out["interrupt"] = True
+        return {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": out}}
+
+
+def relay_command(argv):
+    if len(argv) >= 2 and argv[0] == "--":
+        return argv[1:], None
+    if (len(argv) == 2 and argv[0] == "--codex-resume"
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", argv[1])):
+        # Fixed command only. The host decides who may launch it.
+        return ["/usr/bin/python3", "-I", "/opt/sandbox-shared/tools/bin/aiza-codex-chat",
+                "--replay-user-messages", "--resume", argv[1]], argv[1]
+    raise ValueError("invalid chat command")
+
+
+def main(argv):
+    try:
+        command, resume = relay_command(argv)
+    except ValueError:
+        log("usage: aiza-box-chat -- claude … -p …")
+        return 2
+    not_dumpable()
+    os.umask(0o077)
+    key = fd_key(0)
+    if not key or not key.startswith(("pipe:[", "socket:[")):
+        log("stdin is not the pipe from outside")
+        return 2
+    keys = {key} | {k for k in (fd_key(1),) if k and k.startswith(("pipe:[", "socket:["))}
+    if others_holding(keys):
+        log("another process holds this input; not started")
+        return 3
+    a, b = socket.socketpair()
+    a.set_inheritable(False)
+    b.set_inheritable(True)
+    # stderr: nowhere -- the box's processes could write anything to it (/proc/<claude>/fd/2), and it
+    # would reach the host unfiltered; only this relay's own fixed lines go out on stderr
+    out, d = socket.socketpair()
+    out.set_inheritable(False)
+    d.set_inheritable(True)
+    proc = subprocess.Popen(command, stdin=b, stdout=d, stderr=subprocess.DEVNULL, close_fds=True,
+                            env=dict(os.environ, AIZA_CHAT="1"))
+    b.close()
+    d.close()
+    claude_out = out.makefile("rb", buffering=1 << 16)
+    lock = threading.Lock()
+
+    def to_claude(obj):
+        try:
+            data = (json.dumps(obj, ensure_ascii=False) + "\n").encode()
+        except UnicodeEncodeError:      # half a character in Claude's own question: written escaped
+            data = (json.dumps(obj) + "\n").encode()
+        with lock:
+            try:
+                a.sendall(data)
+            except OSError:
+                pass
+    gate = Gate(to_claude, resume=resume)
+    to_claude(INIT)
+
+    def stop(*_):
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        killer = threading.Timer(KILL_AFTER, proc.kill)     # (does nothing once it was waited for)
+        killer.daemon = True
+        killer.start()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+
+    def watch():
+        """Another holder of the input showing up later: end."""
+        while proc.poll() is None:
+            time.sleep(SCAN_EVERY)
+            if others_holding(keys):
+                log("another process holds this input; stopping")
+                stop()
+                try:
+                    proc.wait(KILL_AFTER)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                os._exit(3)
+
+    def drain():
+        """What comes back on Claude's stdin socket (a taken copy written to): never used."""
+        while True:
+            try:
+                if not a.recv(65536):
+                    return
+            except OSError:
+                return
+
+    def outward():
+        """Claude's stdout as it is, seeing its permission requests on the way."""
+        for raw in iter(lambda: claude_out.readline(LINE_MAX + 1), b""):
+            if raw.endswith(b"\n") and b"aiza-runtime-" in raw:
+                try:
+                    candidate = json.loads(raw)
+                except (ValueError, RecursionError):
+                    candidate = None
+                if isinstance(candidate, dict) and candidate.get("type") == "control_response":
+                    reply = gate.runtime_output(candidate)
+                    response = candidate.get("response")
+                    rid = response.get("request_id") if isinstance(response, dict) else None
+                    if isinstance(rid, str) and rid.startswith("aiza-runtime-"):
+                        if reply is not None:
+                            os.write(1, (json.dumps(reply, ensure_ascii=False) + "\n").encode())
+                        else:
+                            log("dropped an invalid runtime control response")
+                        continue
+            try:
+                os.write(1, raw)
+            except OSError:
+                pass
+            if raw.endswith(b"\n") and b'"control_' in raw:
+                try:
+                    obj = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(obj, dict):
+                    gate.seen(obj)
+
+    def outward_or_stop():
+        try:
+            outward()
+        except Exception:       # noqa: BLE001 -- whatever it was: nobody would read Claude any more
+            log("could not pass Claude's output on; stopping")
+            stop()
+    for fn in (watch, drain, outward_or_stop):
+        threading.Thread(target=fn, daemon=True).start()
+
+    buf = b""
+    while proc.poll() is None:
+        r, _, _ = select.select([0], [], [], 1.0)
+        if not r:
+            continue
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if len(line) > LINE_MAX:
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            got = gate.take(obj)
+            if got is not None:
+                to_claude(got)
+        if len(buf) > LINE_MAX:
+            buf = b""
+    # the input from outside ends only when the session is stopped (or the host's filter stopped it
+    # on a line aiza did not send): Claude is stopped at once, not let finish its turn
+    stop()
+    try:
+        return proc.wait(KILL_AFTER)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

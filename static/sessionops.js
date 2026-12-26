@@ -75,6 +75,23 @@
 
   const createBtn = document.getElementById("create-btn");
 
+  // A login is a separate action. Never attach a folder, task, or initial message to it.
+  async function offerWindowsLogin(preset, ctx) {
+    const current = () => ui.start.ctx() === ctx && presetEl.value === preset;
+    if (!current() || !await ui.confirm(t("sessionops.windows_login"), { ok: t("common.log_in") }) || !current()) return;
+    const meta = await withUnlockRetry(() => api("/codex-auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "windows" }),
+    })).catch((e) => {
+      ui.toast(t("common.could_not_start_login_err", { err: e.message }), { error: true });
+      return null;
+    });
+    if (!meta || !current()) return;
+    ui.start.close(true);
+    await refreshSessions();
+    chatNow.open(meta);
+  }
+
   createBtn.addEventListener("click", async () => {
     // A cold remote tmux server (first session after it
     // was last idle) can now take up to a
@@ -83,14 +100,14 @@
     // flight created a second, duplicate session -- confirmed 2026-08-14 as
     // exactly why "the first tap did nothing, the second one worked, then a
     // failure showed up later" was actually two sessions racing, not one
-    // session failing. The button text is the only feedback a plain
-    // disabled button gives, so it says so explicitly.
-    if (createBtn.disabled) return;
-    createBtn.disabled = true;
-    const originalLabel = createBtn.textContent;
-    createBtn.textContent = t("sessionops.starting");
-    try {
-      let preset = presetEl.value;
+    // session failing. 処理中 from the press to the end, presses in between
+    // doing nothing (ui.busy, the deployment notes; until 2026-12-10 the
+    // button was off and said 起動中…).
+    await ui.busy(createBtn, async () => {
+      let preset = ({
+        "claude-tui": "claude-chat", "codex-tui": "codex-chat",
+        "claude-host": "claude-chat-host", "claude-root": "claude-chat-root",
+      })[presetEl.value] || presetEl.value;
       const label = document.getElementById("label").value;
       const body = { preset, label, cols: computeScreenCols(), rows: computeScreenRows() };
       // The backend rejects these outright for the plain shells rather than
@@ -114,31 +131,32 @@
         // an absolute path for "host-shell"/"root-shell").
         body.cwd = shellCwdByPreset[preset];
       }
-      // 🪟: the same preset on the machine's desktop variant
-      // (the deployment notes) -- cwd/resume above stay valid as-is, since the
-      // variant is the same machine and filesystem.
-      // Only while a toggle is actually on screen (the Claude preset's
-      // #ssh-resume row, or #ssh-shell-opts for "Shell"): a 🪟 left on from
-      // before must not silently apply to a preset that doesn't show it.
-      const variant = sshDesktop[currentMachine];
-      const toggleShown = sshCwdOptsEl.classList.contains("visible") || sshShellOptsEl.classList.contains("visible");
-      if (desktopMode && variant && toggleShown && preset.endsWith(`-${currentMachine}`)) {
-        preset = preset.slice(0, -currentMachine.length) + variant;
-        body.preset = preset;
-      }
+      // The desktop variant uses the same machine and filesystem, so the
+      // working directory and conversation stay valid.
+      preset = body.preset = ui.start.launchPreset(preset);
       // Only the claude-tui presets honor this (see aiza-backend's
       // CLAUDE_TUI_PRESETS/create_session) -- the headless "claude" preset
       // hardcodes it unconditionally already, and the plain shells have no
       // such flag at all.
       if (form.skip || preset.startsWith("claude-tui-")) {
-        body.skip_permissions = skipPermissionsEl.checked;
+        body.skip_permissions = (preset === "codex-chat" || preset === "codex-tui")
+          ? true : skipPermissionsEl.checked;
+      }
+      if (form.skip === "home") {
+        const mode = document.getElementById("home-mode").value;
+        body.skip_permissions = mode === "skip";
+        if (mode !== "skip") body.home_mode = mode;
+        body.screen = document.getElementById("home-screen").checked;
       }
       // Made from a folder's ＋ (the deployment notes): the backend picks the
       // directory from the folder, unless a conversation to resume was
       // chosen (that one's own folder stands).
-      if (newSessionFolder) {
-        body.folder = newSessionFolder;
-        if (folderEffectiveWorkdir(newSessionFolder) && !body.resume) delete body.cwd;
+      // In no folder: the top's 作業ディレクトリ, when it has one ("" = the top).
+      const folderWd = folderEffectiveWorkdir(newSessionFolder);
+      if (newSessionFolder || folderWd) {
+        body.folder = newSessionFolder || "";
+        // ... and the picker shows it (form.js applyFolderWd); a directory picked there by hand stands.
+        if (folderWd && !body.resume && !(ui.start.cwdChosen && ui.start.cwdChosen())) delete body.cwd;
       }
       // What the start screen was opened from (the deployment notes 段3): a tree
       // item, an issue, someone's item to take on -- unless 結びつける was cleared.
@@ -152,7 +170,12 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      }))).catch((e) => {
+      }))).catch(async (e) => {
+        if (e.devboxCodexConsentSession) return offerRequiredDevboxConsent(e);
+        if (e.windowsLoginRequired && preset.startsWith("codex-win-")) {
+          await offerWindowsLogin(preset, ctx);
+          return null;
+        }
         ui.toast(t("common.could_not_create_session_err", { err: e.message }), { error: true });
         return null;
       });
@@ -165,10 +188,7 @@
       setNewSessionFolder(null);
       await refreshSessions();
       chatNow.open(meta);
-    } finally {
-      createBtn.disabled = false;
-      createBtn.textContent = originalLabel;
-    }
+    }).catch(() => {});
   });
 
   // ← is a link to the list (its href kept on the selected machine's list);
@@ -177,7 +197,7 @@
   backLinkEl.addEventListener("click", (e) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    chatNow.close();
+    ui.drawer.toggle();
   });
   const syncBackHref = () => {
     backLinkEl.href = `${appPath()}${location.search}${listHash() ? "#" + listHash() : ""}`;
@@ -196,20 +216,40 @@
   // The chat header's status dot: on one's own ended, resumable session a
   // tap offers to resume it (same as the list row's grey dot); its
   // long-press force-stop does nothing once the session has ended.
+  // The open chat holds the response from launch. Only the unlocked,
+  // stopped owner's list supplies a fresh Email Codex selection.
+  ui.refreshMailResume = (rows) => {
+    const m = chatNow.meta;
+    if (!m || chatNow.owner || !isMailCodexSession(m)) return;
+    const row = rows.find(x => x.id === m.id && !x.owner);
+    const same = row && row.created_ts === m.created_ts && isMailCodexSession(row);
+    if (same && row.alive === false && row.stopped) {
+      m.alive = false;
+      chatDotEl.className = "dot stopped";
+    }
+    if (m.alive !== false) return;
+    m.mail_codex_lifecycle = !!(same && !row.read_only && row.stopped && row.mail_codex_lifecycle);
+    if (same && row.alive === false && row.stopped && !row.locked && canResumeEnded(row, true))
+      m.mail_codex_resume = row.mail_codex_resume;
+    else delete m.mail_codex_resume;
+    updateChatResumeBtn();
+  };
   function chatDotResumable() {
     const m = chatNow.meta;
-    return !!m && m.alive === false && !chatNow.owner && canResumeEnded(m);
+    // a co-worker's too (共同作業; read-only stays as it is): the owner's backend resumes it
+    return !!m && m.alive === false && (!chatNow.owner || currentShareMode === "write") && canResumeEnded(m, !chatNow.owner);
   }
   function updateChatResumeBtn() {
     const m = chatNow.meta;
     const ended = !!m && m.alive === false;
     const resumable = chatDotResumable();
     chatDotEl.classList.toggle("resumable", resumable);
-    chatDotEl.title = resumable ? t("common.tap_resume") : ended ? t("sessionops.ended") : t("common.tap_stop");
+    chatDotEl.title = resumable ? t("common.tap_resume") : ended ? (resumeBlockedReason(m) || t("sessionops.ended")) : t("common.tap_stop");
   }
   chatDotEl.addEventListener("click", () => {
-    if (chatDotResumable()) { resumeEndedSession(chatNow.meta); return; }
-    if (chatNow.meta && chatNow.meta.alive !== false && currentShareMode !== "read") {
+    if (chatDotResumable()) { resumeEndedSession(chatNow.owner ? { ...chatNow.meta, owner: chatNow.owner } : chatNow.meta); return; }
+    if (chatNow.meta && chatNow.meta.alive === false && !chatNow.owner) { const why = resumeBlockedReason(chatNow.meta); if (why) ui.toast(why); return; }
+    if (chatNow.meta && chatNow.meta.alive !== false && currentShareMode !== "read" && !chatNow.meta.send_only) {
       stopSessionConfirmed(chatNow.id, chatNow.owner, true);
     }
   });
@@ -223,14 +263,20 @@
   async function stopSessionConfirmed(sessionId, owner, fromChat) {
     if (!(await ui.confirm(t("sessionops.stop_session_if_claude_running"), { danger: true }))) return;
     try {
-      await withUnlockRetry(() => api(sessionPath(sessionId, "/stop", owner), { method: "POST" }));
+      const own = !owner && lastSessions.find(x => x.id === sessionId && !x.owner);
+      if (own && isMailCodexSession(own) && own.mail_codex_lifecycle)
+        await mailCodexState(sessionId, "stop");
+      else await withUnlockRetry(() => api(sessionPath(sessionId, "/stop", owner), { method: "POST" }));
     } catch (e) {
       ui.toast(t("sessionops.could_not_stop_err", { err: e.message }), { error: true });
       return;
     }
-    // Close only the chat it was stopped from, not one the user went to meanwhile.
-    if (fromChat && chatNow.id === sessionId && chatNow.owner === (owner || null)) chatNow.close();
-    else await refreshSessions();
+    if (fromChat && chatNow.id === sessionId && chatNow.owner === (owner || null)) {
+      chatNow.meta.alive = false;
+      chatDotEl.className = "dot stopped";
+      updateChatResumeBtn();
+    }
+    await refreshSessions();
   }
 
   // Which ended sessions get ↻: the presets create_session accepts `resume`
@@ -238,38 +284,126 @@
   // ssh machine's Claude once a folder was chosen), and only once the
   // conversation id is known. The backend re-checks all of it (the log must
   // still exist in that folder), so this only decides whether to offer it.
-  function canResumeEnded(s) {
+  function mailCodexState(sid, action) {
+    return api(sessionPath(sid, "/mail-codex-state"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
+    });
+  }
+  function isMailCodexSession(s) {
+    return s.preset === "mail-shell" && s.launch === "codex" && s.tmux_location === "host";
+  }
+
+  function canResumeEnded(s, manual = false) {
+    if (s.send_only) return false;      // an Email 会話だけ chat's co-worker only sends text
+    if (isMailCodexSession(s)) return manual && !s.owner && !s.read_only && (s.mail_codex_lifecycle || (!s.locked && !!s.mail_codex_resume?.generation));
     // Codex run in a shell: its own conversation (codex_resume_id).
     const k = sessionKind(s);
-    if (k.ai === "codex" && k.localShell) return !!s.codex_resume_id;
+    if (k.ai === "codex" && (k.localShell || s.preset === "codex-tui" || s.preset === "codex-chat")) return !!s.codex_resume_id;
     if (!s.claude_session_id) return false;
+    // the agent: ↻ opens the same session again (the backend, no process between turns)
+    if (s.preset === "agent") return true;
     if (FORM_PRESETS[s.preset] && FORM_PRESETS[s.preset].resume && FORM_PRESETS[s.preset].picker !== "ssh") return true;
     // A shell (incl. root) where `claude` was run by hand: the backend
     // records the folder that conversation ran in as claude_cwd (null when
     // it never ran), and on ↻ opens the same shell there and types
     // `claude --resume <id>` (the deployment notes).
-    if (k.localShell) return !!s.claude_cwd;
-    return s.preset.startsWith("claude-tui-") && !!s.cwd;
+    if (k.localShell) return !!(s.claude_cwd || s.claude_ran);     // claude_ran: a locked row's, with no folder
+    // A drives-capable machine's Claude: with no folder chosen too -- the backend finds the folder the
+    // conversation's own log ran in (ssh_conversation_cwd; a member got no ↻ and no reason, 2026-12-07)
+    if (!s.preset.startsWith("claude-tui-")) return false;
+    return !!s.cwd || presetForm(s.preset).picker === "ssh";
+  }
+
+  // Why a stopped session offers no ↻ (null when it does): the grey dot says it on hover and on a tap,
+  // instead of doing nothing (2026-12-14). Mirrors canResumeEnded's branches.
+  function resumeBlockedReason(s) {
+    if (!s || s.alive !== false || canResumeEnded(s, true)) return null;
+    if (isMailCodexSession(s)) return t("common.cant_resume");
+    const k = sessionKind(s);
+    if (k.ai === "codex" && !s.codex_resume_id) return t("sessionops.no_resume_no_conv");
+    if (k.localShell && !k.ai && !s.claude_session_id) return t("sessionops.no_resume_shell");
+    if (String(s.preset || "").startsWith("claude-tui-") && !s.cwd && s.claude_session_id) return t("sessionops.no_resume_no_folder");
+    if (!s.claude_session_id && !s.codex_resume_id) return t("sessionops.no_resume_no_conv");
+    return t("common.cant_resume");
+  }
+  ui.resumeBlockedReason = resumeBlockedReason;
+
+  function devboxCodexNeedsConsent(s) {
+    return !s.owner && (s.preset === "codex-chat" || s.preset === "codex-tui") && s.skip_permissions !== true;
+  }
+
+  async function offerRequiredDevboxConsent(error, session) {
+    const sid = error.devboxCodexConsentSession;
+    if (!sid || session?.owner || (session?.id && session.id !== sid)) throw error;
+    return resumeDevboxWithConsent({id: sid});
+  }
+
+  async function resumeDevboxWithConsent(s) {
+    const path = sessionPath(s.id, "/codex-devbox-consent");
+    const request = (body) => api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const prepared = await request({action: "prepare"});
+    const agreed = await ui.confirm(t("sessionops.codex_devbox_consent", {label: prepared.label, sid: prepared.sid})
+                                     + (prepared.coworked ? "\n" + t("sessionops.codex_devbox_coworked") : ""),
+                                   {ok: t("sessionops.codex_devbox_continue")});
+    if (!agreed) {
+      await request({action: "cancel", nonce: prepared.nonce}).catch(() => {});
+      return null;
+    }
+    // Never retry a consumed consent, including when the response is lost.
+    return request({action: "commit", nonce: prepared.nonce});
   }
 
   let resumingSession = false;
   async function resumeEndedSession(s, confirmed) {
     if (resumingSession) return;
-    if (!confirmed && !(await ui.confirm(t("sessionops.resume_label", { label: s.label })))) return;
+    const mailCodex = isMailCodexSession(s);
+    if (mailCodex && !canResumeEnded(s, !confirmed)) return;
+    const label = mailCodex && s.mail_codex_resume ? `${s.label} (${s.mail_codex_resume.resume})` : s.label;
+    if (!confirmed && !(await ui.confirm(t("sessionops.resume_label", { label })))) return;
     resumingSession = true;
     try {
-      const body = resumeBody(s);
+      if (devboxCodexNeedsConsent(s)) {
+        try {
+          const meta = await resumeDevboxWithConsent(s);
+          if (meta) { await refreshSessions(); chatNow.open(meta); }
+        } catch (e) { ui.toast(t("sessionops.could_not_resume_err", {err: e.message}), {error: true}); }
+        return;
+      }
+      if (mailCodex && s.mail_codex_lifecycle) {
+        try {
+          await mailCodexState(s.id, "resume");
+          const fresh = (await refreshSessions()).find(x => x.id === s.id && !x.owner);
+          if (fresh && fresh.alive && !fresh.locked) chatNow.open(fresh);
+        } catch (e) { ui.toast(t("sessionops.could_not_resume_err", { err: e.message }), { error: true }); }
+        return;
+      }
+      // A co-worker's ↻: the owner's backend resumes it from the session's own record (…/resume).
+      const req = s.owner
+        ? () => api(sessionPath(s.id, "/resume", s.owner), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cols: computeScreenCols(), rows: computeScreenRows() }),
+          }).then((m) => m && { ...m, owner: s.owner, share_mode: "write" })
+        : () => api(mailCodex ? sessionPath(s.id, "/mail-codex-resume") : "/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(mailCodex ? {
+              ...s.mail_codex_resume, cols: computeScreenCols(), rows: computeScreenRows(),
+            } : resumeBody(s)),
+          });
       // Same passkey handling as 開始 (Email and host/root presets).
-      const meta = await withUnlockRetry(() => api("/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      })).catch(async (e) => {
+      const meta = await withUnlockRetry(req).catch(async (e) => {
+        if (e.devboxCodexConsentSession) {
+          try { return await offerRequiredDevboxConsent(e, s); }
+          catch (failure) { ui.toast(t("sessionops.could_not_resume_err", {err: failure.message}), {error: true}); return null; }
+        }
         // Already running elsewhere (e.g. resumed by the server while this
         // page still showed the stopped one): go there instead.
         if (e.runningSession) {
           const list = await refreshSessions().catch(() => lastSessions);
-          const other = (list || []).find((x) => x.id === e.runningSession);
+          // One's own row, as resumeToSend looks (aiza-verbs B33): the backend's
+          // ConversationRunning counts only the user's own sessions
+          const other = (list || []).find((x) => x.id === e.runningSession && !x.owner);
           if (other) {
             showUndoToast(t("sessionops.conversation_already_running_in_another"), false);
             chatNow.open(other);
@@ -289,11 +423,45 @@
 
   // A send to a stopped session (compose.js's sendResuming, 2026-11-27):
   // resumed as ↻ would, without asking (the send was the ask), and opened
-  // if its chat is still the one shown. The id it runs under now; throws,
+  // if its chat is still the one shown. Someone else's (co-worked): their
+  // backend does it (…/resume, by the chat's place). The id it runs under now; throws,
   // with why for the user, when it is not resumed (then nothing is sent).
-  async function resumeToSend(sid, owner, here) {
+  async function resumeToSend(sid, owner, here, delivery = {}) {
     const m = (here() && chatNow.meta) || lastSessions.find((x) => x.id === sid && (x.owner || null) === (owner || null));
-    if (owner || !m || !canResumeEnded(m)) throw new Error(t("compose.stopped_cannot_resume"));
+    if (owner) return resumeSharedToSend(sid, owner, m, here);
+    if (m && isMailCodexSession(m)) {
+      if (resumingSession || m.owner || m.read_only) throw new Error(t("compose.stopped_cannot_resume"));
+      resumingSession = true;
+      try {
+        const row = (await refreshSessions()).find(x => x.id === sid && !x.owner);
+        if (!row || !isMailCodexSession(row) || row.created_ts !== m.created_ts ||
+            !row.stopped || row.alive !== false || !canResumeEnded(row, true))
+          throw new Error(t("compose.stopped_cannot_resume"));
+        if (!row.mail_codex_lifecycle) throw new Error(t("compose.mail_codex_resume_first"));
+        if (m.mail_codex_resume && row.mail_codex_resume && row.mail_codex_resume.resume !== m.mail_codex_resume.resume)
+          throw new Error(t("compose.stopped_cannot_resume"));
+        showUndoToast(t("compose.resuming_then_sending"), false);
+        const result = await mailCodexState(sid, "resume");
+        if (!result?.mail_run) throw new Error(t("compose.stopped_cannot_resume"));
+        const fresh = (await refreshSessions()).find(x => x.id === sid && !x.owner);
+        if (!fresh?.alive || !isMailCodexSession(fresh)) throw new Error(t("compose.stopped_cannot_resume"));
+        delivery.mail_run = result.mail_run;
+        if (here() && !fresh.locked) chatNow.open(fresh);
+        return sid;
+      } finally { resumingSession = false; }
+    }
+    if (m && devboxCodexNeedsConsent(m)) {
+      if (resumingSession) throw new Error(t("compose.stopped_cannot_resume"));
+      resumingSession = true;
+      try {
+        const meta = await resumeDevboxWithConsent(m);
+        if (!meta) throw new Error(t("compose.stopped_cannot_resume"));
+        await refreshSessions();
+        if (here()) chatNow.open(meta);
+        return meta.id;
+      } finally { resumingSession = false; }
+    }
+    if (!m || !canResumeEnded(m)) throw new Error(t("compose.stopped_cannot_resume"));
     showUndoToast(t("compose.resuming_then_sending"), false);
     let meta;
     try {
@@ -303,8 +471,13 @@
         body: JSON.stringify(resumeBody(m)),
       }));
     } catch (e) {
-      if (!e.runningSession) throw new Error(t("compose.could_not_resume_err", { err: e.message }));
-      meta = { id: e.runningSession };   // already running elsewhere: that one takes it
+      if (e.devboxCodexConsentSession) {
+        meta = await offerRequiredDevboxConsent(e, m);
+        if (!meta) throw new Error(t("compose.stopped_cannot_resume"));
+      } else {
+        if (!e.runningSession) throw new Error(t("compose.could_not_resume_err", { err: e.message }));
+        meta = { id: e.runningSession };
+      }   // already running elsewhere: that one takes it
     }
     const wasHere = here();
     const list = await refreshSessions().catch(() => lastSessions);
@@ -313,12 +486,42 @@
     return meta.id;
   }
 
+  async function resumeSharedToSend(sid, owner, m, here) {
+    if (resumingSession || (m && (m.read_only || m.share_mode === "read")))
+      throw new Error(t("compose.stopped_cannot_resume"));
+    resumingSession = true;
+    try {
+      showUndoToast(t("compose.resuming_then_sending"), false);
+      let meta;
+      try {
+        meta = await api(sessionPath(sid, "/resume", owner), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cols: computeScreenCols(), rows: computeScreenRows(), for_send: true }),
+        });
+      } catch (e) {
+        // already running (someone else resumed it a moment ago): that one takes it
+        if (!e.runningSession) throw new Error(t("compose.could_not_resume_err", { err: e.message }));
+        meta = { id: e.runningSession };
+      }
+      const wasHere = here();
+      const list = await refreshSessions().catch(() => lastSessions);
+      const full = (list || lastSessions).find((x) => x.id === meta.id && x.owner === owner) ||
+        (meta.preset ? { ...meta, owner, share_mode: "write" } : null);
+      if (wasHere && here() && full) chatNow.open(full);
+      return meta.id;
+    } finally {
+      resumingSession = false;
+    }
+  }
+
   function resumeBody(s) {
     const body = {
       preset: s.preset,
       label: s.label,
       cwd: s.claude_cwd || s.cwd || "",
-      resume: s.launch === "codex" && s.codex_resume_id ? s.codex_resume_id : s.claude_session_id,
+      resume: (s.launch === "codex" || s.preset === "codex-tui" || s.preset === "codex-chat") && s.codex_resume_id
+        ? s.codex_resume_id : s.claude_session_id,
       // The backend resumes this same session (same id, its history goes
       // on); only if that cannot be done safely does it copy the history
       // into a new one and delete this (the deployment notes).
@@ -326,11 +529,10 @@
       cols: computeScreenCols(),
       rows: computeScreenRows(),
     };
-    // The same permission option as it started with (2026-11-15, the user:
-    // 再開時にももとと同じオプションになるように): Claude/Codex in a TUI preset,
+    // The same permission option as it started with (2026-11-15, the user): Claude/Codex in a TUI preset,
     // or run in a shell by its launcher (claude-root, codex-root, ...).
     const kind = sessionKind(s);
-    if (kind.tui || kind.launch) {
+    if (kind.tui || kind.launch || s.preset === "codex-chat" || s.preset === "codex-tui") {
       body.skip_permissions = s.skip_permissions !== false;
     }
     return body;

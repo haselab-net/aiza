@@ -45,6 +45,31 @@ class UsageTest(unittest.TestCase):
         B._split_assistant_text_events(buf, "aaaaaaaaaa01")
         self.assertEqual(B.usage_summary("aaaaaaaaaa01")["output"], 2000)
 
+    def test_replay_snapshot(self):
+        from unittest.mock import patch
+        count = 2000
+        path = self.root / "aaaaaaaaaa01" / B.USAGE_FILENAME
+        path.write_text(json.dumps({"ids": [f"msg_{i}" for i in range(count)],
+                                    "by_model": {"claude-opus-5-5": {"output": count}}}))
+        payload = b"".join(json.dumps(line(f"msg_{i}")).encode() + b"\n" for i in range(count))
+        before = path.read_bytes()
+        read = B.sb_read_text
+        reads = []
+        def tracked(p, *args, **kwargs):
+            if Path(p) == path:
+                reads.append(p)
+            return read(p, *args, **kwargs)
+        with patch.object(B, "sb_read_text", side_effect=tracked):
+            rest, events = B._split_assistant_text_events(payload, "aaaaaaaaaa01")
+        self.assertEqual(rest, b"")
+        self.assertEqual(len([e for e in events if e["type"] == "agent_output"]), count)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(path.read_bytes(), before)
+        new = json.dumps(line("fresh")).encode() + b"\n"
+        B._split_assistant_text_events(new * 2, "aaaaaaaaaa01")
+        data = json.loads(path.read_text())
+        self.assertEqual(data["by_model"]["claude-opus-5-5"]["output"], count + 1000)
+
     def test_unknown_model_counts_tokens_only(self):
         B.usage_note("aaaaaaaaaa01", line("m", model="something-else"))
         s = B.usage_summary("aaaaaaaaaa01")

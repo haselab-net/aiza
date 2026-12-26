@@ -29,12 +29,13 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
@@ -44,7 +45,7 @@
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -74,149 +75,130 @@
 <nav class="langs" aria-label="Language"><a href="../docker.html" lang="ja">日本語</a><a href="../en/docker.html" lang="en">English</a><a href="docker.html" lang="zh-CN" class="here" aria-current="page">简体中文</a></nav>
 <div class="editions"><a href="index.html">入口</a><a href="docker.html" class="here">用 Docker 试用</a><a href="basic.html">基础篇</a><a href="advanced.html">进阶篇</a></div>
 
-<p class="lead">在自己的电脑（或自己管理的服务器）上，用一个 Docker 容器运行并试用 AI座 的步骤。不需要服务器管理员，大约 15 分钟就能在浏览器里用上 Shell 和 Claude Code 会话。</p>
+<p class="lead">这份步骤说明如何在自己的电脑上，用一个 Docker 容器运行并试用 AI座。不需要服务器，也不需要管理员。</p>
 
-<p>基础篇和进阶篇面向管理员搭建的正式服务器（用 Google 登录，每个用户有自己的容器）。这个演示是“在本地运行一人份 AI座”的临时构成，有些功能无法使用（<a href="#limits">第 8 章</a>）。</p>
+<p>这是供一个人试用的形式。正式服务器上的部分功能无法使用（<a href="#limits">第 8 章</a>）。</p>
 
 <nav class="toc">
 <strong>目录</strong>
 <ol>
   <li><a href="#need">需要准备的东西</a></li>
-  <li><a href="#build">获取代码并构建镜像</a></li>
+  <li><a href="#build">下载并构建镜像</a></li>
   <li><a href="#run">启动</a></li>
   <li><a href="#login">打开并登录</a></li>
-  <li><a href="#shell">使用 Shell 会话</a></li>
-  <li><a href="#claude">使用 Claude Code</a></li>
-  <li><a href="#stop">停止、删除与数据存放位置</a></li>
-  <li><a href="#limits">演示中不能做的事</a></li>
-  <li><a href="#next">接下来读什么</a></li>
+  <li><a href="#shell">试用 Shell</a></li>
+  <li><a href="#claude">使用 Claude</a></li>
+  <li><a href="#stop">停止、删除和更新</a></li>
+  <li><a href="#limits">Docker 版不能做的事</a></li>
+  <li><a href="#next">接下来阅读</a></li>
 </ol>
 </nav>
 
-<!-- ===================================================================== -->
 <h2 id="need">1. 需要准备的东西</h2>
 <ul>
-  <li><strong>Docker</strong>：Windows、Mac 用 Docker Desktop，Linux 用 Docker Engine。能运行 <code>docker run hello-world</code> 就可以。</li>
-  <li><strong>git</strong>（用于获取仓库；下载 ZIP 也可以）。</li>
-  <li><strong>浏览器</strong>：Chrome、Edge、Firefox。<strong>Safari 无法登录</strong>（<a href="#login">第 4 章</a>）。</li>
-  <li>约 3 GB 的磁盘空间（构建完成的含 Claude Code 的镜像约 940 MB，但构建过程中基础镜像和中间层也会占用空间）。</li>
-  <li>如果使用 Claude Code，需要 Claude 账号（Pro、Max 等套餐，或 API 密钥）。只用 Shell 则不需要。</li>
+  <li><strong>Docker</strong>：Windows 和 Mac 用 Docker Desktop，Linux 用 Docker Engine。能运行 <code>docker run hello-world</code> 就可以。</li>
+  <li><strong>git</strong>：用来下载程序。</li>
+  <li><strong>浏览器</strong>：Chrome、Edge 或 Firefox。<strong>用 Safari 无法登录。</strong></li>
+  <li><strong>Claude 账号</strong>：只在使用 Claude 时需要。只用 Shell 则不需要。</li>
+  <li>约 3GB 的可用磁盘空间。</li>
 </ul>
 
-<!-- ===================================================================== -->
-<h2 id="build">2. 获取代码并构建镜像</h2>
+<h2 id="build">2. 下载并构建镜像</h2>
 <pre><code>git clone https://github.com/haselab-net/aiza.git
 cd aiza
 docker build -f docker/Dockerfile -t aiza-demo .</code></pre>
-<p>需要几分钟（安装 Debian、Python、tmux 以及 Claude Code 的原生版本）。不需要 Claude Code 的话，用 <code>docker build --build-arg WITH_CLAUDE=0 -f docker/Dockerfile -t aiza-demo .</code> 可以构建得更小更快。</p>
+<p>需要几分钟。如果不使用 Claude，在 <code>docker build</code> 后面加上 <code>--build-arg WITH_CLAUDE=0</code>，镜像会更小。</p>
 
-<!-- ===================================================================== -->
 <h2 id="run">3. 启动</h2>
-<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo aiza-demo</code></pre>
+<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo -v aiza-demo-tree:/var/lib/aiza-tree aiza-demo</code></pre>
 <div class="scroll"><table>
   <tr><th>参数</th><th>含义</th></tr>
-  <tr><td><code>-d --name aiza-demo</code></td><td>在后台运行，命名为 <code>aiza-demo</code></td></tr>
-  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>只能从这台电脑上通过 <code>8878</code> 端口打开。<strong>请不要去掉 <code>127.0.0.1:</code></strong>（去掉后，同一网络中的任何人都能进入演示）</td></tr>
-  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>把演示用户的主目录（你的文件、Claude Code 的登录）放在 Docker 卷里，重建容器后也会保留</td></tr>
+  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>只允许从这台电脑打开</td></tr>
+  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>保留文件、对话和 Claude 的登录</td></tr>
+  <tr><td><code>-v aiza-demo-tree:/var/lib/aiza-tree</code></td><td>保留工作树</td></tr>
 </table></div>
-<p>如果 <code>8878</code> 端口已被占用，把左边的数字改掉，例如 <code>-p 127.0.0.1:18878:8878</code>，下面的 URL 也改用这个端口。</p>
-<div class="note"><strong>在远程服务器上运行时</strong>：不要对外开放端口，而是在自己的电脑上用 <code>ssh -L 8878:127.0.0.1:8878 &lt;服务器&gt;</code> 连接后，在本地浏览器中打开。</div>
+<div class="warn"><strong>请不要去掉 <code>127.0.0.1:</code>。</strong>去掉后，同一网络中的任何人都能以您的身份使用容器中的 Shell。</div>
+<p>如果 8878 端口已被占用，请像 <code>-p 127.0.0.1:18878:8878</code> 这样更改左边的数字，打开时也使用该数字。</p>
+<p>在远程服务器上运行时，先在手边的电脑上执行 <code>ssh -L 8878:127.0.0.1:8878 &lt;服务器&gt;</code>，再用手边的浏览器打开。</p>
 
-<!-- ===================================================================== -->
 <h2 id="login">4. 打开并登录</h2>
 <div class="shot">
-  <figure><img src="../img/21-docker-login.png" alt="演示的登录页面"><figcaption>登录前的页面</figcaption></figure>
+  <figure><img src="img/21-docker-login.png" alt="Docker 版的登录页面，有“Log in as the demo user”按钮" width="390" height="844" loading="lazy"><figcaption>登录页面</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>在浏览器中打开 <code>http://localhost:8878/agents/</code>。</li>
-      <li>点击“<strong>Log in as the demo user</strong>”，就会显示工作界面。</li>
-    </ol>
-    <div class="warn"><strong>演示没有 Google 登录。</strong>能打开这个页面的任何人都会成为唯一的演示用户（<code>demo</code>），并能在容器中使用 Shell。请不要让不可信的人使用；在登录了演示的浏览器中，也不要一直开着不可信的网页。</div>
-    <p>只有用 <code>localhost</code> 或 <code>127.0.0.1</code> 地址打开时才能登录。想用其他名字打开时，在 <code>docker run</code> 中加上 <code>-e AIZA_DEMO_HOSTS=名字</code>。</p>
-    <p>Safari 在这种形式（http 的 localhost）下不接受登录的 Cookie，登录后也进不了列表。请使用 Chrome、Edge 或 Firefox。</p>
+<ol class="steps">
+  <li>在浏览器中打开 <code>http://localhost:8878/agents/</code>。</li>
+  <li>按 <strong>Log in as the demo user</strong>，会显示工作界面。</li>
+</ol>
+<p>没有 Google 登录。能打开这个页面的人，都会成为同一个用户（<code>demo</code>）。</p>
+<div class="warn">在已登录 AI座 的浏览器中，请不要一直开着不可信的页面。</div>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="shell">5. 使用 Shell 会话</h2>
+<h2 id="shell">5. 试用 Shell</h2>
 <div class="shot">
-  <figure><img src="img/22-docker-list.png" alt="工作界面。上方一排 ＋ 🤖 AI 等按钮下面，是 Shell 会话和 Claude 登录会话的行"><figcaption>工作界面（创建了两个会话之后）</figcaption></figure>
+  <figure><img src="img/22-docker-list.png" alt="工作界面。有一个 Shell，最下方是“开始对话”和 ☰" width="390" height="844" loading="lazy"><figcaption>创建一个 Shell 后的工作界面</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>按上方一排的“<strong>＋ 🤖 AI</strong>”，开始会话的界面会在它正下方打开。</li>
-      <li>“运行什么”选“<strong>Shell</strong>”，“在哪里运行”选“<strong>devbox</strong>”，确认名称（已预先填入候选）后按“<strong>开始</strong>”。</li>
-      <li>会进入聊天界面。用 <code>←</code> 回到工作，会多出一行。点按该行可再次打开。</li>
-    </ol>
-    <p>“在哪里运行”中，演示版只能用 devbox（主机和 root 需要用通行密钥解锁，演示版没有这个机制）。</p>
-    <p>行右侧的 ⋯ 里有重命名、与其他会话联动（进阶篇）、归档、删除。会话只要不停止，就会在容器中一直运行，关掉浏览器后也能接着看。</p>
+<ol class="steps">
+  <li>按列表最下方“开始对话 →”右侧的 ☰，选择<strong>开始对话</strong>。</li>
+  <li>运行什么选择 <strong>Shell</strong>，在哪里运行选择 <strong>devbox</strong>。</li>
+  <li>按<strong>开始</strong>，对话界面就会打开。</li>
+</ol>
   </div>
 </div>
 <div class="shot">
-  <figure><img src="img/23-docker-shell.png" alt="Shell 会话。发送的命令在右边，结果在左边"><figcaption>发送命令之后</figcaption></figure>
+  <figure><img src="img/23-shell.png" alt="Shell 界面。右侧是输入的命令，左侧是结果" width="390" height="844" loading="lazy"><figcaption>右侧是输入的命令，左侧是结果</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>在下方输入框写入命令并按“<strong>执行</strong>”（带回车发送）。“发送”只发送文字，不带回车。</li>
-      <li>发送的内容在右边，终端输出的结果在左边，像聊天一样排列。</li>
-      <li>用输入框上方的 <kbd>Ctrl</kbd>、<kbd>Alt</kbd>、方向键等按钮，在手机上也能发送特殊按键（先按 <kbd>Ctrl</kbd> 再按 <kbd>C</kbd> 等）。</li>
-      <li>用上方的 🖥️ 可以查看终端画面本身。</li>
-    </ol>
-    <p>Shell 在容器中以 <code>demo</code> 身份运行，主目录是 <code>/home/demo/sandhome</code>（代替正式环境中的“自己专用的容器”）。</p>
+<p>在下方的框中输入 <code>ls</code> 这样的命令，按 ↑ 就会执行。结果显示在左侧。</p>
+<p>Shell 在容器中的 <code>/home/demo/sandhome</code> 运行。关闭浏览器后仍会继续运行。</p>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="claude">6. 使用 Claude Code</h2>
+<h2 id="claude">6. 使用 Claude</h2>
 <div class="shot">
-  <figure><img src="img/24-docker-claude.png" alt="“Claude ログイン”（Claude 登录）的聊天。上方是步骤说明，下面是登录用的 URL"><figcaption>第一次开始 Claude 时打开的登录聊天</figcaption></figure>
+  <figure><img src="img/20-login.png" alt="登录用的对话，显示网址，并要求粘贴代码" width="390" height="844" loading="lazy"><figcaption>第一次启动 Claude 时打开的登录用对话</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>用“<strong>＋ 🤖 AI</strong>”，“运行什么”选“<strong>Claude</strong>”，“在哪里运行”选“<strong>devbox</strong>”（默认就是这个组合），按“<strong>开始</strong>”。在带灰色 <strong>&gt;_</strong> 标记的行中可以选择工作目录（<code>sandhome</code> 之下）。</li>
-      <li><strong>第一次</strong>时 Claude Code 还没有登录，所以会改为打开“<strong>Claude ログイン</strong>”（Claude 登录）的聊天。点按出现的 URL 在浏览器中打开，用 Claude 账号授权，再把显示的代码粘贴到聊天的输入框并按“<strong>执行</strong>”。</li>
-      <li>登录完成后，再从“＋ 🤖 AI”开始 Claude。第一次时 Claude Code 可能会询问一些设置（文字配色等）：用 🖥️ 打开画面，用输入框上方的 <kbd>↑</kbd> <kbd>↓</kbd> 选择，在输入框为空时按“执行”确定。</li>
-      <li>之后只需在聊天中写下指示并按“执行”。Claude Code 会在 <code>sandhome</code> 中创建文件、运行命令。</li>
-    </ol>
-    <p>登录信息保存在 <code>/home/demo</code>，所以只要加上 <code>-v aiza-demo-home:/home/demo</code>，重建容器后也会保留。</p>
-    <p>勾选“不逐一确认 AI 的操作”时，Claude Code 会不经确认直接执行命令。它只在容器中运行，但取消勾选后每次都会要求确认。</p>
+<ol class="steps">
+  <li>从同一个 ☰ 选择<strong>开始对话</strong>，保持 <strong>Claude</strong> 和 <strong>devbox</strong>，按<strong>开始</strong>。</li>
+  <li>第一次会打开登录用的对话。打开显示的网址，授权 Claude 账号。</li>
+  <li>把显示的代码粘贴到对话的输入框并发送。</li>
+  <li>完成后，按照第 1 步再次开始。</li>
+</ol>
+<p>之后只需写下想做的事并发送。Claude 会在 <code>sandhome</code> 中创建文件、执行命令。</p>
+<p>如果勾选了不逐一确认 AI 操作的选项，Claude 会不经确认就执行命令。命令只在容器中运行，但保留在其中的文件可能会被删除。</p>
   </div>
 </div>
-<p>界面说明、按键输入、聊天与终端画面的关系，<a href="basic.html">基础篇</a>的第 2、3、5、6 章同样适用。</p>
 
-<!-- ===================================================================== -->
-<h2 id="stop">7. 停止、删除与数据存放位置</h2>
+<h2 id="stop">7. 停止、删除和更新</h2>
 <div class="scroll"><table>
   <tr><th>想做的事</th><th>命令</th></tr>
-  <tr><td>停止 / 再次启动</td><td><code>docker stop aiza-demo</code> / <code>docker start aiza-demo</code></td></tr>
-  <tr><td>更新到新版本</td><td><code>git pull</code> 后，执行第 2 章的 <code>docker build</code>、<code>docker rm -f aiza-demo</code>、第 3 章的 <code>docker run</code></td></tr>
+  <tr><td>停止</td><td><code>docker stop aiza-demo</code></td></tr>
+  <tr><td>再次启动</td><td><code>docker start aiza-demo</code></td></tr>
   <tr><td>删除容器（保留数据）</td><td><code>docker rm -f aiza-demo</code></td></tr>
-  <tr><td>连数据一起删除</td><td>在上面的基础上再执行 <code>docker volume rm aiza-demo-home</code></td></tr>
-  <tr><td>进入容器</td><td><code>docker exec -it -u demo aiza-demo bash</code></td></tr>
+  <tr><td>连数据一起删除（无法恢复）</td><td>删除容器后执行 <code>docker volume rm aiza-demo-home aiza-demo-tree</code></td></tr>
+  <tr><td>更新到新版本</td><td>执行 <code>git pull</code>，按第 2 章构建镜像，删除容器，再按第 3 章启动</td></tr>
 </table></div>
-<p>你创建的文件在 <code>/home/demo/sandhome</code>（卷 <code>aiza-demo-home</code> 中）。会话列表和记录也在 <code>/home/demo</code> 下，保留卷的话，下次启动时可以接着使用。重建容器后登录会失效，请再点一次“Log in as the demo user”。</p>
+<p>重新创建容器后，AI座 的登录会失效。请再按一次 <strong>Log in as the demo user</strong>。</p>
 
-<!-- ===================================================================== -->
-<h2 id="limits">8. 演示中不能做的事</h2>
+<h2 id="limits">8. Docker 版不能做的事</h2>
 <div class="scroll"><table>
-  <tr><th>功能</th><th>在演示中</th></tr>
-  <tr><td>Google 登录、多个用户、自助注册</td><td>没有。只有一个用户 <code>demo</code></td></tr>
-  <tr><td>“主机”“root”这两个位置、通行密钥</td><td>不能使用（没有安装通行密钥解锁的机制）。即使能选择也会失败</td></tr>
-  <tr><td>“mailbox”这个位置</td><td>没有配置，所以不会出现</td></tr>
-  <tr><td>Codex</td><td>镜像中没有</td></tr>
-  <tr><td>通过 ssh 连接的其他机器、Windows 机器黑板</td><td>没有配置，不会显示</td></tr>
-  <tr><td>手机通知（Web Push）</td><td>没有密钥，不会发送</td></tr>
-  <tr><td>共享</td><td>没有可共享的其他用户，实际上无法使用</td></tr>
-  <tr><td>按用户分隔的容器</td><td>没有。会话和后端在同一个容器中运行</td></tr>
+  <tr><th>功能</th><th>在 Docker 版中</th></tr>
+  <tr><td>Google 登录、多人使用、共享</td><td>只有一个用户，因此不能使用</td></tr>
+  <tr><td>Codex</td><td>没有包含</td></tr>
+  <tr><td>root、通行密钥</td><td>不能使用</td></tr>
+  <tr><td>主机、mailbox</td><td>可以选择，但与 devbox 在同一个容器中运行</td></tr>
+  <tr><td>其他机器、家里的电脑</td><td>没有连接，因此不显示</td></tr>
+  <tr><td>手机通知</td><td>不会发送</td></tr>
 </table></div>
-<p>与正式构成的差别汇总在 <code>docker/README.md</code> 中。</p>
+<p>与正式服务器不同，AI 的工作区没有与其他部分隔开。请不要放入重要文件，也不要让不可信的人使用。详细的区别见 <code>docker/README.md</code>。</p>
 
-<!-- ===================================================================== -->
-<h2 id="next">9. 接下来读什么</h2>
+<h2 id="next">9. 接下来阅读</h2>
 <ul>
-  <li><a href="basic.html">基础篇</a>：界面说明、日常 AI 编程、按键输入、终端画面与聊天（第 1 章创建账号和第 4 章共享不适用于演示）。</li>
-  <li><a href="advanced.html">进阶篇</a>：文件夹、等待确认与巡览、通知列表、会话连接等（主机、root、通行密钥、其他机器在演示中不能使用）。</li>
-  <li>要按正式构成运行，请看仓库 <code>README.md</code> 中的“導入時に必要な設定”（安装设置）。</li>
+  <li><a href="basic.html#screens">基础篇</a>：第 3 章以后的内容都适用（共享除外）。</li>
+  <li><a href="advanced.html">进阶篇</a>：整理、搜索、对话之间的连接。</li>
+  <li>要安装到自己的服务器，请阅读仓库中的 <code>README.md</code>。</li>
 </ul>
 
-<footer>AI座 教程 用 Docker 试用 · 2026-11-27 · 截图按手机宽度拍摄，运行的是本演示（<code>docker/</code>）</footer>
+<footer>AI座 教程 用 Docker 试用 · 2026-12-26 · 界面截图为手机宽度，内容均为虚构数据</footer>
 </div>
 </body>
 </html>

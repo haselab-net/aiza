@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import tempfile
 import threading
 import time
@@ -13,6 +14,11 @@ from test_ask_hook import H, B, CONV, page_answer
 
 
 class CodexApprovalTest(unittest.TestCase):
+    def setUp(self):
+        # The host's case unless a test says otherwise: these also run in the
+        # box (tryflow's keeper, a lab tool that runs the full tests later), where /.dockerenv exists.
+        p=patch.object(H,'in_container',return_value=False);p.start();self.addCleanup(p.stop)
+
     def test_output_contract(self):
         for answer, expected in [
             ({'behavior':'allow','session':True}, {'behavior':'allow'}),
@@ -46,8 +52,11 @@ class CodexApprovalTest(unittest.TestCase):
                 patches=[patch.dict(os.environ,{'AIZA_TALKTO':str(talkto),'TMUX_PANE':'%99'}),
                          patch.object(H.os,'geteuid',return_value=0), patch.object(H.signal,'signal'),
                          patch.object(H,'root_window_open',return_value=True),patch.object(H,'POLL',0.01),patch.object(B,'session_dir',lambda _:sd),
-                         patch.object(B,'load_meta',lambda _:{'id':sid}),patch.object(B,'send_push_notification'),
-                         patch.object(B,'_ask_open',{}),patch.object(B,'set_task')]
+                         patch.object(B,'load_meta',lambda _:{'id':sid,'tmux_location':'root'}),
+                         patch.object(B,'require_unlock_if_outside_sandbox',return_value='pin'),
+                         patch.object(B,'_window_still_authorized',side_effect=lambda t,g:(t,g)==('root','pin')),
+                         patch.object(B,'send_push_notification'),
+                         patch.object(B,'_ask_open',{}),patch.object(B,'_ask_sent',{}),patch.object(B,'set_task')]
                 with contextlib.ExitStack() as stack:
                     for p in patches:stack.enter_context(p)
                     buf=io.StringIO();errors=[]
@@ -70,8 +79,11 @@ class CodexApprovalTest(unittest.TestCase):
                     t.join(5);self.assertFalse(t.is_alive());self.assertFalse(errors)
                     if answer.get('terminal'):self.assertEqual(buf.getvalue(),'')
                     else:self.assertEqual(json.loads(buf.getvalue())['hookSpecificOutput']['decision'],answer)
+                    # the hook's word that Codex has it (the deployment notes) closes the card
+                    B._relay_talkto_items(sid,str(talkto),B._parse_talkto_lines(talkto.read_bytes().splitlines()[1:]))
                     events=[json.loads(x) for x in (sd/'events.jsonl').read_text().splitlines()]
-                    self.assertEqual([e['type'] for e in events],['ask','ask_done'])
+                    if answer.get('terminal'):self.assertEqual([e['type'] for e in events],['ask','ask_done'])
+                    else:self.assertEqual([(e['type'],e.get('how')) for e in events],[('ask',None),('ask_sent',None),('ask_done','phone')])
                 B._next_seq.pop(sid,None)
 
     def test_legacy_store_never_supplies_root_approval(self):
@@ -118,11 +130,11 @@ class CodexApprovalTest(unittest.TestCase):
             for unlocked in [False,True]:
                 buf=io.StringIO()
                 with patch.object(H.os,'geteuid',return_value=0),patch.object(H,'root_window_open',return_value=unlocked),contextlib.redirect_stdout(buf),contextlib.redirect_stderr(io.StringIO()):
-                    H.emit_answer('/unused',mode,{},answer)
+                    H.emit_answer('/unused',mode,{},dict(answer,_unlock_generation_source='browser',unlock_generation='pin'))
                 self.assertEqual(bool(buf.getvalue()),unlocked)
         with patch.object(H.os,'geteuid',return_value=0),patch.object(H,'root_window_open',return_value=False),contextlib.redirect_stdout(io.StringIO()) as buf:
             H.emit_answer('/unused','codex',{}, {'behavior':'deny','message':'no'})
-            self.assertEqual(json.loads(buf.getvalue())['hookSpecificOutput']['decision']['behavior'],'deny')
+            self.assertEqual(buf.getvalue(),'')  # unmarked decisions cannot reach a protected hook
 
     def stores(self, talkto, container, euid=1001):
         fd=os.open('/tmp',os.O_RDONLY | os.O_DIRECTORY)
@@ -151,9 +163,9 @@ class CodexApprovalTest(unittest.TestCase):
             buf=io.StringIO()
             with patch.object(H.os,'geteuid',return_value=1001),patch.object(H,'in_container',return_value=False),\
                     patch.object(H,'root_window_open',return_value=unlocked) as win,contextlib.redirect_stdout(buf),contextlib.redirect_stderr(io.StringIO()):
-                H.emit_answer('/unused','codex',payload,allow,'ask-1')
+                H.emit_answer('/unused','codex',payload,dict(allow,_unlock_generation_source='browser',unlock_generation='pin'),'ask-1')
             self.assertEqual(bool(buf.getvalue()),unlocked)
-            self.assertEqual(win.call_args.args[1],('host','root'))
+            win.assert_called_once_with('/unused', tiers=('host',), generation='pin')
         # A devbox: only what the backend recorded for this card, never the file's word.
         for given,out in [(None,False),({'behavior':'deny'},False),({'behavior':'allow'},True)]:
             buf=io.StringIO()
@@ -162,12 +174,15 @@ class CodexApprovalTest(unittest.TestCase):
                 H.emit_answer('/unused','codex',payload,allow,'ask-1',ask={'kind':'permission','summary':'pwd'})
             self.assertEqual(bool(buf.getvalue()),out)
             rec.assert_called_once_with('/unused','ask-1',H.ask_hash({'kind':'permission','summary':'pwd'}))
-        # A refusal needs no check anywhere.
+        # Only the container accepts an unmarked refusal.
         for container in [False,True]:
             with patch.object(H.os,'geteuid',return_value=1001),patch.object(H,'in_container',return_value=container),\
                     patch.object(H,'root_window_open',return_value=False),patch.object(H,'backend_answer',return_value=None),contextlib.redirect_stdout(io.StringIO()) as buf:
                 H.emit_answer('/unused','codex',payload,{'behavior':'deny','message':'no'},'ask-1')
-                self.assertEqual(json.loads(buf.getvalue())['hookSpecificOutput']['decision']['behavior'],'deny')
+                if container:
+                    self.assertEqual(json.loads(buf.getvalue())['hookSpecificOutput']['decision']['behavior'],'deny')
+                else:
+                    self.assertEqual(buf.getvalue(),'')
 
     def test_wait_failure_closes_card(self):
         appended=[]
@@ -188,15 +203,19 @@ class NoTimeLimitTest(unittest.TestCase):
     def test_no_limit_anywhere(self):
         self.assertEqual((H.WAIT_PERM, H.WAIT_PRE, H.WAIT_CODEX), (None, None, None))
 
-    def wait(self, ppids, grands):
+    def wait(self, ppids, grands, limit=20):
         ppids, grands = iter(ppids), iter(grands)
         last = {}
+        until = time.monotonic() + limit
         def nxt(it, key):
+            if time.monotonic() > until:        # the hook has no limit of its own: a test that goes wrong must end
+                raise AssertionError(f"the hook still waits after {limit} s")
             last[key] = next(it, last.get(key))
             return last[key]
         with patch.object(H.os, 'getppid', side_effect=lambda: nxt(ppids, 'p')), \
              patch.object(H, '_ppid_of', side_effect=lambda pid: nxt(grands, 'g')), \
-             patch.object(H, 'POLL', 0.01):
+             patch.object(H.signal, 'signal'), \
+             patch.object(H, 'POLL', 0.01):     # signal: its handlers would stay in the test run, which then ignores SIGTERM
             return H.wait_answer(self.talkto, {'kind': 'permission'}, None)
 
     def done_lines(self):
@@ -206,23 +225,32 @@ class NoTimeLimitTest(unittest.TestCase):
         # sh -c stays, Claude Code under it goes: the sh's parent changes.
         ask_id, answer = self.wait([100] * 1000, [50, 50, 50, 1])
         self.assertIsNone(answer)
-        self.assertEqual(self.done_lines(), [{'ask_done': ask_id, 'how': 'terminal'}])
+        self.assertEqual(self.done_lines(), [{'ask_done': ask_id, 'how': 'gone'}])
 
     def test_ends_when_codex_goes_away(self):
         ask_id, answer = self.wait([100, 100, 100, 1], [50] * 1000)
         self.assertIsNone(answer)
-        self.assertEqual(self.done_lines(), [{'ask_done': ask_id, 'how': 'terminal'}])
+        self.assertEqual(self.done_lines(), [{'ask_done': ask_id, 'how': 'gone'}])
+
+    def test_a_wait_nobody_answers_ends_the_test(self):
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaisesRegex(AssertionError, 'still waits'):
+            self.wait([100], [50], limit=0.2)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
     def test_waits_while_they_are_there(self):
         def answer_later():
             time.sleep(0.3)
-            line = Path(self.talkto).read_text().splitlines()[0]
-            ask_id = json.loads(line)['id']
+            end, text = time.monotonic() + 10, ''
+            while not text.endswith('\n') and time.monotonic() < end:     # the request may come later than that
+                text = Path(self.talkto).read_text() if Path(self.talkto).exists() else ''
+                time.sleep(0.01)
+            ask_id = json.loads(text.splitlines()[0])['id']
             with open(Path(self.talkto).with_name('talkto_status.jsonl'), 'a') as f:
                 f.write(json.dumps({'id': ask_id, 'status': 'answer', 'answer': {'behavior': 'allow'}}) + '\n')
-        th = threading.Thread(target=answer_later)
+        th = threading.Thread(target=answer_later, daemon=True)
         th.start()
-        ask_id, answer = self.wait([100] * 100000, [50] * 100000)
-        th.join()
+        ask_id, answer = self.wait([100], [50])
+        th.join(10)
         self.assertEqual(answer, {'behavior': 'allow'})
         self.assertEqual(self.done_lines(), [])

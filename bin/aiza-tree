@@ -10,65 +10,346 @@ import os as _aiza_os  # aigw-legacy: sessions started before the rename (2026-1
 for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
     _aiza_os.environ.setdefault("AIZA_" + _k[5:], _aiza_os.environ[_k].replace("/.aigw/", "/.aiza/").replace("/.aigw-state/", "/.aiza-state/"))
 import json
+import re
 import os
 import secrets
 import sys
 import time
 
 WAIT_SECONDS = 15
+NODE_RE = re.compile(r"^n[0-9a-f]{12}$")
+DECIDE = {"done": "done", "check": "check", "keep": "keep", "済み": "done", "確認待ち": "check", "続ける": "keep"}
 
 HELP = """\
 使い方:
-  aiza-tree                     このセッションのノードと、その下の枝を見る
-  aiza-tree split "<題>"         このセッションのノードの下に子を足す(ノードが無ければ、セッションの名前で作る)。題は要約して20字程度
-  aiza-tree split --under <ID> "<題>"
-                                その項目の下に子を足す。今の仕事と別の仕事を枝にするときは、find で合う親を探してこれで
-  aiza-tree find <語>…           開いている項目を題(と親の題)で探す(ID と道筋を出す)
-  aiza-tree link <ノードID>       その項目をこのセッションが担当する(ほかのセッションの項目なら、その下にこのセッションの子を作る)
-  aiza-tree done [<ノードID>]     ノードを済みにする(省くとこのセッションのノード)
-  aiza-tree reopen [<ノードID>]   済みにしたノードを開き直す(省くとこのセッションのノード)
+  aiza-tree                     このセッションの枝と、その下の枝を見る(自分の枝は説明もノートも全文、下の枝は先頭の1行)
+  aiza-tree split --desc "<説明>" "<題>"
+                                このセッションの枝の下に子を足す(枝が無ければ、一番上に作ってこのセッションが担当する)。題は要約して20字程度。
+                                作れるのは担当だけ: 協力(自分の協力を持たない)と子は断られる。範囲内の作業は今の枝のノートへ、
+                                範囲を超える物はノートに「提案: …」と書いて担当に知らせる。
+                                1本の大きさ = 利用者にできたことを1行で説明できる大きさ。細かい部品・試験・監査・配備・途中の問題は元の枝のノートへ。
+                                同じ親の下の同じ題は断られ、似た題の開いた枝は知らされる。テーマ以外の枝の直下が5本を超えたら、まとめる
+                                --desc の説明は必須(1万字まで、行も可): 長く残る物 = 何を・なぜ・済みの条件。
+                                その場の物(作業場・sha・手順・途中の結果・追加の依頼)はノートに。次の一手は書かない(状態の行=番に書く)。
+                                人の名前・メールアドレス・鍵の形があれば断られる。Email の箱のセッションでは任意で、
+                                書いた説明・ノートは「本人だけ」の印が付き、ほかの人には「(本人だけ)」と見える
+  aiza-tree split --under <ID> --desc "<説明>" "<題>"
+                                その枝の下に子を足す。今の仕事と別の仕事を枝にするときは、find で合う親を探してこれで
+                                作った子はこのセッションの予定(手を付けるなら link)
+  aiza-tree split … --source <セッションID> [--done|--plan] "<題>"
+                                過去の仕事から木を組み立てる(会議の準備など): 元のセッションを付ける(結ばない・番を移さない)。
+                                --done は済みで作る、--plan はだれの予定でもない予定で作る(画面で「予定 N 件」にたたまれる)
+  aiza-tree find <語>…           開いている枝を題(と親の題)で探す(ID と道筋を出す)
+  aiza-tree find --no-desc [<語>…]
+                                説明の無い、開いている枝(自分が説明を書ける物)を探す
+  aiza-tree desc <枝ID> "<説明>"  枝の説明を書く・書き直す(書いた人と木の持ち主だけ。自動で写した説明はその枝を書ける人なら。
+                                前の文は木の履歴に残る: aiza-tree history --desc <枝ID>)
+  aiza-tree link <枝ID> [--prev done|check|keep]
+                                その枝をこのセッションが担当する(閉じていれば開き直す)。ほかのセッションが担当する枝は、その協力・子なら
+                                加わり、ほかは断られる(担当から talkto --node で頼んでもらう)。
+                                --prev: 今までいた枝をどうするか = done(済み)・check(確認待ち)・keep(続ける)。
+                                書かずに 🤖 のまま残すと、決めるよう知らされる
+  aiza-tree prev <枝ID> done|check|keep ["<状態の文>"]
+                                離れた枝を、あとから 済み・確認待ち・続ける に決める
+  aiza-tree move <ID> --under <親ID>
+                                枝をほかの親の下へ移す(画面のドラッグと同じ。どちらも自分の枝、自分の枝の下へは不可、その他・GitHub・窓口は不可)
+  aiza-tree home <ID> | --off   この枝をこのセッションの居場所にする(新しい枝はその下にでき、状態の行は「— 枝 <ID>: 本文」でその下の枝を指せる)
+  aiza-tree theme <ID> [--off]  枝にテーマの印を付ける(外す)。画面の ✎ の「テーマにする」と同じ。根・その他には付けられない
+  aiza-tree done [<枝ID>]       枝を済みにする(省くとこのセッションの枝)。閉じられるのは担当と利用者だけ: 協力・子・加わった人の
+                                済みは報告として枝に残り、全員済んだら番が担当へ戻る
+  aiza-tree reopen [<枝ID>]     済みにした枝を開き直す(省くとこのセッションの枝。担当だけ)
+  aiza-tree note [<枝ID>] "<文>"
+                                枝に書き留める(1万字まで、行も可。作業場・sha・手順・途中の結果・追加の依頼など。足すだけ。
+                                人の名前・メールアドレス・鍵の形があれば断られる)
+  aiza-tree helper add <セッション名|ID>
+                                そのセッションを、このセッション(担当)の 🐝 協力にする(画面で担当に落とすのと同じ)。
+                                自分の、アーカイブされていないセッションだけ。担当の木の外で持っている枝は手放させ、
+                                木の中の枝はそのまま持たせる。外れた協力を戻すのにも
+  aiza-tree helper rm <セッション名|ID>
+                                協力から外す(talkto のつながりは残る)
+  aiza-tree helper list         このセッションの協力を見る
+  aiza-tree redact <枝ID> [<番号>]
+                                木の履歴の文を消す(番号なしで履歴の番号・時刻・操作・だれを見る。文は出さない)。
+                                文だけ「(利用者の依頼で削除)」に置き換え、行は残る。書いた人か木の持ち主だけ
+  aiza-tree desk [show <ID> | note|close|return <ID> "<文>"]
+                                窓口の報告を、一覧・読む・書き留める・閉じる(自動の報告だけ)・送った人へ返す(人の報告だけ)。
+                                root が決めた窓口の担当のチャットだけが使える
+  aiza-tree issue …              論点(決める前の意見・案・決定)。aiza-tree issue --help
+  aiza-tree meet-show <ファイル> [<ID>] [--off]
+                                このセッションの outbox の図・表・ファイルに「会議で見せる」を付ける(外す)。
+                                研究室の会議で、会議室の画面に出せるのは印の付いた物だけ
+  aiza-tree history [<枝ID>]    その枝を受け持ったセッション(受け持ったセッション: 担当・依頼・協力、期間、最後の状態の行)を見る
+  aiza-tree history --desc [<枝ID>]
+                                その枝の説明の前の版を、古い順に全部見る
+                                (省くとこのセッションの枝。直しを頼むのは木の画面の枝のペン ✎ の 🕘 から)
 
-仕事を子に分けたら split で枝にしてください。talkto で別のセッションに引き継ぎ、返事を
-「済み — 〈相手〉へ引き継ぎ」で終えると、引き継ぎも自動でこのセッションのノードの枝になります。
-ボール(🙋 人・🤖 AI・💤 寝かせ)は、結びついたセッションの状態の行から自動で決まります。
+仕事を子に分けたら split で枝にしてください。split の親は、省くとこのセッションの枝です。
+古い枝に結ばれたままのことがあるので、先に aiza-tree で確かめ、違えば find で親を探して --under で。
+利用者の発言から枝が自動でできることはありません(Email の箱を除く)。作業内容を書けない枝は作りません。
+依頼は枝付きで: 別のセッションに頼むときは、talkto --to 〈相手〉 --node 〈枝のID〉(子を作るなら aiza-spawn --node 〈枝のID〉)。
+今の枝の一部を頼むなら、今の枝をそのまま --node で渡します(相手はその枝に加わり、担当は変わりません。1本に何人でも)。
+相手の済みは報告で、確かめて枝を閉じるのは担当です。同じ依頼の追加も同じ --node で(閉じていれば同じ枝が開き直ります)。
+枝を丸ごと渡すなら talkto に --hand-over を足します(相手が担当になります)。--node の無い talkto は連絡です。
+🐝 協力が担当の木の中(担当の枝の下、どの深さでも)の枝を link しても協力のままです。木の外の枝を
+担当すると協力から外れ、本人と担当に知らせが届きます(戻すには担当が aiza-tree helper add)。
+番(🙋 人・🤖 AI・💤 寝かせ)は、結びついたセッションの状態の行から自動で決まります。
 木は AI座 の ✅ の画面で見られます。最初は本人だけに見え、座の中に広げるのは画面から。
 
 オプション: -h, --help  この説明
 """
 
 
+ISSUE_HELP = """\
+論点(the deployment notes): 決める前から、意見・案・決定を木に残す。人に記法を書かせず、AI が下書きする。
+  aiza-tree issue new "<題>" [--under <ID>] [--decider <人>] [--ask <人>,<人>] [--informed <人>,..] [--due YYYY-MM-DD] [--text "<説明>"]
+                                  論点を作る(--under を省くとこのセッションの枝の下)。決める人を省くと本人
+  aiza-tree issue show <ID>       段階・決める人・意見待ち・意見・案・決定を見る
+  aiza-tree issue ask <ID> <人> [<人>…]
+                                  意見を頼む(論点の場で。相手には「意見を頼まれました」の知らせとリンクだけ。頼んだ人は木のメンバーになる)
+  aiza-tree issue opinion <ID> "<意見>" --source <根拠>
+                                  本人の意見の下書き(本人だけに見せ、本人が1回押して出す。ほかの人のセッションは読まない)
+  aiza-tree issue option <ID> "<案>" [--pros "<良い点>"] [--cons "<悪い点>"] --source <根拠>
+  aiza-tree issue decide <ID> "<決めたこと>" [--reason "<理由>"] [--alternatives "<ほかの案>"] [--where session|meeting|discord|slack] --source <根拠>
+                                  決まったことを記録し、決める人に知らせる(決める人が直す・取り消す)。検討中のことは記録しない
+  aiza-tree issue revise <ID> --reason-kind premise|mistake|other      見直しにする(前提が変わった・誤り・ほか)
+  aiza-tree issue supersede <ID> --reason-kind premise|mistake|other ["<新しい題>"]
+                                  決定を置き換える新しい論点を作る(前のは「置き換え済み」で残る)
+根拠(--source、何度でも): here(このセッション)、session:<ID>、discord:<リンク>、slack:<リンク>、meeting:<書き起こし>、url:<リンク>。
+AI が書く意見・案・決定には根拠が要る。根拠は会話・発言・会議のどこか。外の文書を混ぜない。理由が無い決定は、決める人に「なぜ」を一言聞く。
+"""
+ISSUE_OPTS = {"--under": "under", "--decider": "decider", "--ask": "ask", "--informed": "informed", "--due": "due",
+              "--text": "text", "--pros": "pros", "--cons": "cons", "--reason": "reason", "--alternatives": "alternatives",
+              "--where": "where", "--reason-kind": "reason_kind"}
+
+
+def issue_req(args):
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(ISSUE_HELP, end="")
+        return None
+    action, rest = args[0], args[1:]
+    req = {"cmd": "issue", "action": action, "sources": []}
+    pos = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--source" and i + 1 < len(rest):
+            req["sources"].append(rest[i + 1])
+            i += 2
+        elif a in ISSUE_OPTS and i + 1 < len(rest):
+            req[ISSUE_OPTS[a]] = rest[i + 1]
+            i += 2
+        elif a.startswith("--"):
+            print(f"aiza-tree issue: 知らないオプション {a}(aiza-tree issue --help)", file=sys.stderr)
+            return None
+        else:
+            pos.append(a)
+            i += 1
+    if action == "new":
+        if len(pos) != 1:
+            print('aiza-tree issue new "<題>" の形で', file=sys.stderr)
+            return None
+        req["title"] = pos[0]
+    elif action in ("show", "ask", "opinion", "option", "decide", "revise", "supersede"):
+        if not pos or not NODE_RE.match(pos[0]):
+            print(f"aiza-tree issue {action} <ID> …(ID は n で始まる13文字)", file=sys.stderr)
+            return None
+        req["id"] = pos[0]
+        if action == "ask":
+            req["who"] = pos[1:]
+        elif action in ("opinion", "option", "decide"):
+            if len(pos) != 2:
+                print(f'aiza-tree issue {action} <ID> "<文>" の形で', file=sys.stderr)
+                return None
+            req["text"] = pos[1]
+        elif action == "supersede" and len(pos) > 1:
+            req["title"] = pos[1]
+    else:
+        print(f"aiza-tree issue: 知らない指示 {action}(aiza-tree issue --help)", file=sys.stderr)
+        return None
+    return req
+
+
+def split_req(args):
+    """`aiza-tree split …`'s request, or None (told on stderr)."""
+    # --source / --done / --plan (aiza-tree-grow G5, 2026-12-06): a tree put together from past work
+    rest, under, source, done, plan, words = list(args), None, None, False, False, []
+    desc = None
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--under", "--source", "--desc"):
+            if i + 1 >= len(rest):
+                print(f"aiza-tree: {a} の後に ID がありません", file=sys.stderr)
+                return None
+            if a == "--under":
+                under = rest[i + 1]
+            elif a == "--desc":
+                desc = rest[i + 1]
+            else:
+                source = rest[i + 1]
+            i += 2
+            continue
+        if a.startswith("--under="):
+            under = a.split("=", 1)[1]
+        elif a.startswith("--source="):
+            source = a.split("=", 1)[1]
+        elif a.startswith("--desc="):
+            desc = a.split("=", 1)[1]
+        elif a == "--done":
+            done = True
+        elif a == "--plan":
+            plan = True
+        else:
+            words.append(a)
+        i += 1
+    title = " ".join(words).strip()
+    if not title:
+        print('aiza-tree: 題がありません(aiza-tree split [--under <ID>] [--source <セッションID>] [--done|--plan] "<題>")', file=sys.stderr)
+        return None
+    if source is not None and not re.match(r"^[0-9a-f]{12}$", source):
+        print("aiza-tree: --source はセッションの ID(12桁)です", file=sys.stderr)
+        return None
+    if done and plan:
+        print("aiza-tree: --done と --plan は一緒に使えません", file=sys.stderr)
+        return None
+    # 2026-12-15 (the user): a branch an AI makes says what it is, why, and
+    # when it is done -- the backend refuses one without (but from the Email box's sessions).
+    if desc is not None and not desc.strip():
+        print('aiza-tree: --desc の説明が空です(aiza-tree split --desc "<何を・なぜ・済みの条件>" "<題>")', file=sys.stderr)
+        return None
+    if desc is not None and len(desc.strip()) > 10000:
+        print(f"aiza-tree: 説明は 10000 字までです(今 {len(desc.strip())} 字)", file=sys.stderr)
+        return None
+    req = {"cmd": "split", "title": title}
+    if desc is not None:
+        req["desc"] = desc.strip()
+    if under:
+        req["under"] = under
+    if source:
+        req["source"] = source
+    if done:
+        req["done"] = True
+    if plan:
+        req["plan"] = True
+    return req
+
+
 def main(argv):
-    if not argv or argv[0] in ("show", "list"):
+    # `show` is the tree, as `list`; 「会議で見せる」 is meet-show only (the two
+    # once shared "show", so the tree never showed and the mark never came:
+    # 2026-12-04, #31). `show <file>` was still taken as meet-show until
+    # 2026-12-05 (B#24): one word, one meaning -- it now says to use meet-show.
+    if not argv or argv[0] == "list" or argv == ["show"]:
         req = {"cmd": "show"}
+    elif argv[0] == "show":
+        print("aiza-tree: show は木を見るだけです(引数なし)。会議で見せるのは aiza-tree meet-show <outbox のファイル名> [<ID>] [--off]", file=sys.stderr)
+        return 2
     elif argv[0] in ("-h", "--help", "-help", "help"):
         print(HELP, end="")
         return 0
     elif argv[0] == "split":
-        rest, under = argv[1:], None
-        if rest and rest[0] == "--under" or rest and rest[0].startswith("--under="):
-            if rest[0] == "--under":
-                if len(rest) < 2:
-                    print("aiza-tree: --under の後にノードの ID がありません", file=sys.stderr)
-                    return 2
-                under, rest = rest[1], rest[2:]
-            else:
-                under, rest = rest[0].split("=", 1)[1], rest[1:]
-        title = " ".join(rest).strip()
-        if not title:
-            print('aiza-tree: 題がありません(aiza-tree split [--under <ID>] "<題>")', file=sys.stderr)
+        req = split_req(argv[1:])
+        if req is None:
             return 2
-        req = {"cmd": "split", "title": title}
-        if under:
-            req["under"] = under
     elif argv[0] == "find":
-        req = {"cmd": "find", "q": " ".join(argv[1:])}
+        words = [a for a in argv[1:] if a != "--no-desc"]
+        req = {"cmd": "find", "q": " ".join(words)}
+        if "--no-desc" in argv[1:]:
+            req["no_desc"] = True
+    elif argv[0] == "desc":
+        if len(argv) < 3 or not NODE_RE.match(argv[1]) or not " ".join(argv[2:]).strip():
+            print('aiza-tree: aiza-tree desc <枝ID> "<説明>" の形で(ID は n で始まる13文字)', file=sys.stderr)
+            return 2
+        req = {"cmd": "desc", "id": argv[1], "text": " ".join(argv[2:]).strip()}
     elif argv[0] == "link":
         if len(argv) < 2:
-            print("aiza-tree: ノードの ID がありません(aiza-tree link <ノードID>)", file=sys.stderr)
+            print("aiza-tree: 枝の ID がありません(aiza-tree link <枝ID>)", file=sys.stderr)
             return 2
-        req = {"cmd": "link", "id": argv[1]}
+        rest, how = argv[1:], None
+        k = next((i for i, a in enumerate(rest) if a == "--prev" or a.startswith("--prev=")), None)
+        if k is not None:
+            word = rest[k][len("--prev="):] if "=" in rest[k] else rest[k + 1] if k + 1 < len(rest) else ""
+            how = DECIDE.get(word)
+            rest = rest[:k] + rest[k + (1 if "=" in rest[k] else 2):]
+        if len(rest) != 1 or (k is not None and how is None):
+            print("aiza-tree: aiza-tree link <枝ID> [--prev done|check|keep] の形で(済み・確認待ち・続ける)", file=sys.stderr)
+            return 2
+        req = dict({"cmd": "link", "id": rest[0]}, **({"prev": how} if how else {}))
+    elif argv[0] == "prev":
+        if len(argv) < 3 or not NODE_RE.match(argv[1]) or argv[2] not in DECIDE:
+            print('aiza-tree: aiza-tree prev <枝ID> done|check|keep ["<状態の文>"] の形で(済み・確認待ち・続ける)', file=sys.stderr)
+            return 2
+        text = " ".join(argv[3:]).strip()
+        req = dict({"cmd": "prev", "id": argv[1], "how": DECIDE[argv[2]]}, **({"text": text} if text else {}))
+    elif argv[0] == "move":
+        rest = argv[1:]
+        under = None
+        if "--under" in rest:
+            k = rest.index("--under")
+            under = rest[k + 1] if k + 1 < len(rest) else None
+            rest = rest[:k] + rest[k + 2:]
+        if len(rest) != 1 or not under or not NODE_RE.match(rest[0]) or not NODE_RE.match(under):
+            print("aiza-tree: aiza-tree move <ID> --under <親ID> の形で(ID は n で始まる13文字)", file=sys.stderr)
+            return 2
+        req = {"cmd": "move", "id": rest[0], "under": under}
+    elif argv[0] == "home":
+        rest = [a for a in argv[1:] if a != "--off"]
+        if ("--off" in argv[1:]) != (not rest) or len(rest) > 1 or (rest and not NODE_RE.match(rest[0])):
+            print("aiza-tree: aiza-tree home <ID> か aiza-tree home --off の形で(ID は n で始まる13文字)", file=sys.stderr)
+            return 2
+        req = {"cmd": "home", "id": rest[0] if rest else None, "off": "--off" in argv[1:]}
+    elif argv[0] == "theme":
+        rest = [a for a in argv[1:] if a != "--off"]
+        if len(rest) != 1 or not NODE_RE.match(rest[0]):
+            print("aiza-tree: aiza-tree theme <ID> [--off] の形で(ID は n で始まる13文字)", file=sys.stderr)
+            return 2
+        req = {"cmd": "theme", "id": rest[0], "on": "--off" not in argv[1:]}
     elif argv[0] == "done":
         req = {"cmd": "done", "id": argv[1] if len(argv) > 1 else None}
+    elif argv[0] == "note":
+        rest = argv[1:]
+        nid = None
+        if len(rest) >= 2 and NODE_RE.match(rest[0]):
+            nid, rest = rest[0], rest[1:]
+        text = " ".join(rest).strip()
+        if not text:
+            print('aiza-tree: 書き留める文がありません(aiza-tree note [<ID>] "<文>")', file=sys.stderr)
+            return 2
+        req = {"cmd": "note", "id": nid, "text": text}
+    elif argv[0] == "helper":
+        verb = argv[1] if len(argv) > 1 else "list"
+        if verb not in ("add", "rm", "list") or (verb != "list" and len(argv) != 3):
+            print("aiza-tree: aiza-tree helper add|rm <セッション名|ID>、または aiza-tree helper list", file=sys.stderr)
+            return 2
+        req = {"cmd": "helper", "verb": verb, "session": argv[2] if verb != "list" else None}
+    elif argv[0] == "history":
+        rest = [a for a in argv[1:] if a != "--desc"]
+        req = dict({"cmd": "history", "id": rest[0] if rest else None},
+                   **({"desc": True} if "--desc" in argv[1:] else {}))
+    elif argv[0] == "redact":
+        if len(argv) < 2 or not NODE_RE.match(argv[1]) or (len(argv) > 2 and not argv[2].isdigit()):
+            print("aiza-tree: aiza-tree redact <ID> で履歴の番号を見て、aiza-tree redact <ID> <番号> で消す", file=sys.stderr)
+            return 2
+        req = {"cmd": "redact", "id": argv[1], "index": int(argv[2]) if len(argv) > 2 else None}
+    elif argv[0] == "meet-show":
+        rest = [a for a in argv[1:] if a != "--off"]
+        nid = rest.pop() if len(rest) == 2 and NODE_RE.match(rest[-1]) else None
+        if len(rest) != 1:
+            print("aiza-tree: aiza-tree meet-show <outbox のファイル名> [<ID>] [--off]", file=sys.stderr)
+            return 2
+        req = {"cmd": "meet_show", "file": rest[0], "id": nid, "off": "--off" in argv}
+    elif argv[0] == "issue":
+        req = issue_req(argv[1:])
+        if req is None:
+            return 2
+    elif argv[0] == "desk":
+        action = argv[1] if len(argv) > 1 else "list"
+        nid, text = argv[2] if len(argv) > 2 else None, " ".join(argv[3:]).strip()
+        if not (action == "list" and len(argv) <= 2 or nid and NODE_RE.match(nid)
+                and (action == "show" and len(argv) == 3 or action in ("note", "close", "return") and text)):
+            print('aiza-tree: aiza-tree desk、aiza-tree desk show <ID>、aiza-tree desk note|close|return <ID> "<文>" の形で', file=sys.stderr)
+            return 2
+        req = {"cmd": "desk", "action": action, "id": nid, "text": text or None}
     elif argv[0] == "reopen":
         req = {"cmd": "reopen", "id": argv[1] if len(argv) > 1 else None}
     else:

@@ -10,8 +10,9 @@ server match:
 - a category for the tree, and one for what is over (done or no longer shared);
 - for each root shared with someone (lab, or members named), a text channel
   in the category, seen only by who sees the root in aiza: the owner and the
-  members, or with "lab" everyone of the lab group -- those who have a
-  Discord ID in the roster. @everyone does not see it;
+  members (each by the Discord ID in the roster), or with "lab" whoever has
+  the lab's role on the server (LAB_ROLE, "meeting"; 2026-12-02, the user)
+  and the owner. @everyone does not see it;
 - in it, a thread for each node right under the root, archived while that
   node is done and opened again when it is not;
 - a root that is done, or no longer shared, or gone: its channel moves to the
@@ -36,7 +37,6 @@ import importlib.util
 import json
 import os
 import re
-import socket
 import sys
 import time
 import urllib.error
@@ -61,6 +61,8 @@ LINKS = STATE_DIR / "links.json"
 CATEGORY = "AI座の木"
 OVER = "AI座の木(済み)"
 NAME_MAX = 90
+LAB_ROLE = os.environ.get("AIZA_DISCORD_LAB_ROLE", "meeting")   # the server's role for the lab
+LAB = "@lab"            # in want(): "the lab's role"; sync() puts the role's ID ("role:<id>") in its place
 LOG = Path("/var/log/aiza-discord-tree.log")
 
 # permission bits (Discord)
@@ -97,17 +99,15 @@ def want(nodes, people, in_lab):
     for r in nodes.values():
         if r.get("parent") or not STORE.shared(r):
             continue
-        if r.get("visibility") == "lab":
-            users = {u for u in did if in_lab(u)} | {r["owner"]}
-        else:
-            users = {r["owner"], *(r.get("members") or [])}
+        lab = r.get("visibility") == "lab"
+        users = {r["owner"]} if lab else {r["owner"], *(r.get("members") or [])}
         kids = sorted((n for n in nodes.values() if n.get("parent") == r["id"]),
                       key=lambda n: (n.get("order", 0), n.get("created_ts", 0)))
         out[r["id"]] = {
             "name": name_of(r.get("title")),
             "owner": did.get(r["owner"], ""),
             "open": r.get("state") != "done",
-            "viewers": sorted(did[u] for u in users if u in did),
+            "viewers": sorted([did[u] for u in users if u in did] + ([LAB] if lab else [])),
             "threads": {k["id"]: {"name": name_of(k.get("title")), "open": k.get("state") != "done"} for k in kids},
         }
     return out
@@ -133,9 +133,19 @@ class Discord:
 
 
 def overwrites(guild, bot, viewers):
+    """viewers: Discord user IDs, and "role:<id>" for a role (the lab's)."""
     return ([{"id": guild, "type": 0, "allow": "0", "deny": str(VIEW)},
              {"id": bot, "type": 1, "allow": str(BOT), "deny": "0"}]
-            + [{"id": v, "type": 1, "allow": str(MEMBER), "deny": "0"} for v in viewers if v != bot])
+            + [{"id": v[5:], "type": 0, "allow": str(MEMBER), "deny": "0"} for v in viewers if v.startswith("role:")]
+            + [{"id": v, "type": 1, "allow": str(MEMBER), "deny": "0"}
+               for v in viewers if v != bot and not v.startswith("role:")])
+
+
+def lab_role(api, guild):
+    """The ID of the server's LAB_ROLE, or None when there is none (or two):
+    the lab's roots are then seen by their owner alone, never by more."""
+    ids = [r["id"] for r in api("GET", f"/guilds/{guild}/roles") if r.get("name") == LAB_ROLE]
+    return ids[0] if len(ids) == 1 else None
 
 
 def sync(api, state, wanted, dry=False, check=False):
@@ -162,6 +172,13 @@ def sync(api, state, wanted, dry=False, check=False):
         state["guild"] = guilds[0]["id"]
         state["bot"] = api("GET", "/users/@me")["id"]
     guild, bot = state["guild"], state["bot"]
+    if any(LAB in w["viewers"] for w in wanted.values()):
+        role = lab_role(api, guild)
+        if role is None:
+            log({"result": "no-lab-role"})
+        for w in wanted.values():
+            if LAB in w["viewers"]:
+                w["viewers"] = sorted([v for v in w["viewers"] if v != LAB] + ([f"role:{role}"] if role else []))
     cats = state.setdefault("categories", {})
     for key, name in (("tree", CATEGORY), ("over", OVER)):
         if key not in cats:

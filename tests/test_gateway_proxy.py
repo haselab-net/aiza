@@ -62,6 +62,9 @@ class FakeBackend(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 out = json.dumps({"ok": True}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                if self.path.endswith("/codex-display"):
+                    self.send_header("Cache-Control", "no-store, max-age=0")
+                    self.send_header("Pragma", "no-cache")
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
@@ -85,7 +88,8 @@ class ProxyTest(unittest.TestCase):
         for user in (ME, OTHER):
             b = FakeBackend(str(d / f"{user}.sock"), self.seen)
             b.name = user
-            threading.Thread(target=b.serve_forever, daemon=True).start()
+            threading.Thread(target=b.serve_forever,
+                             kwargs={"poll_interval": 0.05}, daemon=True).start()
             self.backends[user] = b
 
         def sock_for(user):
@@ -94,7 +98,8 @@ class ProxyTest(unittest.TestCase):
             return self.backends[user].server_address
         G.backend_socket_path_for = sock_for
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         cookie, _ = G.make_session_cookie(ME)
         self.cookie = cookie
         self.chain = G.check_and_rotate_session(cookie)[3]
@@ -119,13 +124,14 @@ class ProxyTest(unittest.TestCase):
             h["Content-Type"] = "application/json"
         c.request(method, G.BASE_PATH + path, body=body, headers=h)
         r = c.getresponse()
+        self.reply_headers = r.headers
         data = r.read()
         out = (r.status, [v for k, v in r.getheaders() if k.lower() == "set-cookie"], data)
         c.close()
         return out
 
     def test_a_stream_the_backend_ends_ends_for_the_phone_too(self):
-        # 2026-11-25 (user report "書き込んだあと、チャット欄になかなか出ない"):
+        # 2026-11-25 (user report):
         # the backend restarted under an open chat; the gateway saw its
         # stream end but kept the phone's connection open, so the page
         # never noticed, never reopened it, and showed nothing new. The
@@ -158,6 +164,30 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertEqual(self.seen, [])
 
+    def test_codex_display_no_store_reaches_the_browser(self):
+        path = "/sessions/aaaaaaaaaa00/codex-display"
+        for method in ("GET", "POST"):
+            with self.subTest(method=method):
+                body = b"{}" if method == "POST" else None
+                status, _, _ = self.req(method, "/api" + path, body=body)
+                self.assertEqual(status, 200)
+                self.assertEqual(self.reply_headers.get("Cache-Control"), "no-store, max-age=0")
+                self.assertEqual(self.reply_headers.get("Pragma"), "no-cache")
+                for owner in (ME, OTHER):
+                    self.assertEqual(self.req(method, f"/api/shared/{owner}" + path, body=body)[0], 403)
+        self.assertEqual(len(self.seen), 2)
+        self.req("GET", "/api/sessions")
+        self.assertIsNone(self.reply_headers.get("Cache-Control"))
+
+    def test_checked_with_own_owner_keeps_browser_unlock(self):
+        path = "/sessions/aaaaaaaaaa00/checked"
+        status, _, _ = self.req("POST", f"/api/shared/{ME}{path}")
+        self.assertEqual(status, 200)
+        [(who, method, route, headers, _)] = self.seen
+        self.assertEqual((who, method, route), (ME, "POST", path))
+        self.assertNotIn("X-Aiza-On-Behalf-Of", headers)
+        self.assertEqual(headers["X-Aiza-Unlock-Key"], G.unlock_key_for(self.chain))
+
     def test_ones_own_api_goes_to_ones_own_backend(self):
         status, _, _ = self.req("GET", "/api/sessions?x=1")
         self.assertEqual(status, 200)
@@ -167,7 +197,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(xh.get("X-Aiza-Unlock-Key"), G.unlock_key_for(self.chain))
 
     def test_the_callers_own_aiza_headers_never_pass(self):
-        forged = {"X-Aiza-On-Behalf-Of": "root", "X-Aiza-Unlock-Key": "k" * 40, "X-Aiza-User": "root"}
+        forged = {"X-Aiza-On-Behalf-Of": "root", "X-Aiza-Unlock-Key": "k" * 40,
+                  "X-Aiza-User": "root", "X-Aiza-Root-Cli": "test-cli-secret"}
         self.req("POST", "/api/sessions/aaaaaaaaaa00/messages", headers=forged, body=b'{"text":"x"}')
         self.req("GET", f"/api/shared/{OTHER}/sessions", headers=forged)
         [(_, _, _, own, body), (_, _, _, shared, _)] = self.seen
@@ -177,8 +208,7 @@ class ProxyTest(unittest.TestCase):
 
     def test_a_shared_session_goes_to_the_owners_backend_on_behalf_of_the_caller(self):
         for method, path in (("GET", "/sessions"), ("GET", "/sessions/aaaaaaaaaa00/events/page"),
-                             ("GET", "/sessions/aaaaaaaaaa00/files/a.png"), ("POST", "/sessions/aaaaaaaaaa00/messages"),
-                             ("POST", "/sessions/aaaaaaaaaa00/join")):
+                             ("GET", "/sessions/aaaaaaaaaa00/files/a.png"), ("POST", "/sessions/aaaaaaaaaa00/messages")):
             self.seen.clear()
             status, _, _ = self.req(method, f"/api/shared/{OTHER}{path}", body=b"{}" if method == "POST" else None)
             self.assertEqual(status, 200, path)
@@ -210,8 +240,9 @@ class ProxyTest(unittest.TestCase):
         self.clock.now += G.SESSION_ROTATE_INTERVAL
         status, cookies, _ = self.req("GET", "/api/sessions")
         self.assertEqual(status, 200)
-        self.assertEqual(len(cookies), 1)
         self.assertTrue(cookies[0].startswith(G.SESSION_COOKIE + "="))
+        # and the same under the name before, for that version (OLD_SESSION_COOKIE)
+        self.assertEqual(cookies[1:], [G.OLD_SESSION_COOKIE + cookies[0][len(G.SESSION_COOKIE):]])
 
 
 if __name__ == "__main__":

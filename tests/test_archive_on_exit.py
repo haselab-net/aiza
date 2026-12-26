@@ -21,7 +21,7 @@ class ArchiveOnExitTest(unittest.TestCase):
         stubs = {
             "session_roots": lambda: [self.root],
             "_unlockd_call": lambda verb, **fields: {"ok": True, "unlocked": True, "tier": "root"},
-            "list_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [],
             "list_host_tmux_sessions": lambda: [],
             "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None,

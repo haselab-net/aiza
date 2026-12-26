@@ -25,7 +25,7 @@ def sess(i, label, task, **kw):
 
 
 SESSIONS = {"sessions": [
-    sess(Y, "あなた", {"state": "you", "ts": T0 - 60, "text": "見てください", "seen": False, "declared": True}, waiting=True),
+    sess(Y, "あなた", {"state": "you", "ts": T0 - 60, "text": "見てください 📁", "seen": False, "declared": True}, waiting=True),
     sess(Y2, "黙った", {"state": "you", "ts": T0 - 30, "declared": False}),
     sess(DUE, "期限", {"state": "snooze", "ts": T0 - 9000, "until": T0 - 3600, "text": "待った"}),
     sess(SN, "寝た", {"state": "snooze", "ts": T0 - 9000, "until": T0 + 86400, "text": "返事待ち"}, alive=False, stopped=True),
@@ -42,27 +42,40 @@ TASK = lambda sid, task: {f"POST /sessions/{sid}/task": [{"every": True, "body":
 REFUSED = lambda key: {key: [{"every": True, "status": 500, "body": {"error": "だめ"}}]}
 
 HELPERS = r"""
-  const entries = () => [...document.querySelectorAll('#todo-modal .item')].map((e) => [
+  const entries = () => [...document.querySelectorAll('#state-results .item')].map((e) => [
     (e.querySelector('.who') || {}).textContent || '', (e.querySelector('.msg') || {}).textContent || '',
     (e.querySelector('.when') || {}).textContent || '', [...e.querySelectorAll('.btns button')].map((b) => b.textContent)]);
-  const entry = (who) => [...document.querySelectorAll('#todo-modal .item')].find((e) => (e.querySelector('.who') || {}).textContent.includes(who));
+  const entry = (who) => [...document.querySelectorAll('#state-results .item')].find((e) => (e.querySelector('.who') || {}).textContent.includes(who));
   const press = (who, text) => { const e = entry(who); const b = e && [...e.querySelectorAll('.btns button')].find((x) => x.textContent === text);
     if (b) b.click(); else out.missing = text + " on " + who; };
   const toast = () => { const e = document.querySelector('.undo-toast span'); return e ? e.textContent : null; };
 """
-OPEN = ("document.querySelector('#work-views a[data-view=ball]').click()", 1200)
+OPEN = ("document.querySelector('#work-views a[data-view=search]').click()", 1200)
 ASK = "window.prompt = (m, d) => { (out.asked = out.asked || []).push(m); return %s; }; "
 
 # name: (faults, [(js, wait ms)])
 CASES = {
     "the groups": (BASE, [
         OPEN,
-        ("out.groups = [...document.querySelectorAll('#todo-modal .group')].map((e) => e.textContent); out.entries = entries();"
-         " out.badge = document.getElementById('todo-badge').textContent", 100),
+        ("out.groups = [...document.querySelectorAll('#state-results .group')].map((e) => e.textContent); out.entries = entries();"
+         " out.badge = document.getElementById('todo-badge').textContent;"
+         " const group = document.querySelector('button.group.you');"
+         " out.before = group.getAttribute('aria-expanded');"
+         " out.icons = [group.querySelectorAll('.ficon svg').length,"
+         " entry('あなた').querySelectorAll('.msg svg').length,"
+         " entry('あなた').querySelectorAll('.btns button svg').length];"
+         " entry('あなた').dataset.kept = 'yes'; group.click()", 100),
+        ("const group = document.querySelector('button.group.you'); const panel = document.getElementById(group.getAttribute('aria-controls'));"
+         " out.closed = [group.getAttribute('aria-expanded'), panel.hidden, entry('あなた').getClientRects().length];"
+         " out.otherOpen = entry('期限').getClientRects().length > 0;"
+         " out.closedBadge = document.getElementById('todo-badge').textContent;"
+         " group.click()", 100),
+        ("out.reopened = [document.querySelector('button.group.you').getAttribute('aria-expanded'), entry('あなた').dataset.kept];"
+         " out.reopenedEntries = entries();", 100),
     ]),
     "✓ and 元に戻す": ({**BASE, **TASK(Y, {"state": "done", "ts": T0, "by_hand": True})}, [
         OPEN, ("press('あなた', '✓')", 1200),
-        ("out.toast = toast(); document.querySelector('.undo-toast button').click()", 1200),
+        ("out.toast = toast(); document.querySelector('.undo-toast button:not(.toast-key)').click()", 1200),
         ("out.toast2 = toast()", 100),
     ]),
     "✓ on one done: seen": ({**BASE, **TASK(DN, {"state": "done", "ts": T0, "seen": True})}, [
@@ -84,11 +97,15 @@ CASES = {
         ("const P = (q) => document.querySelector('.aiza-pop-ask ' + q); " + "P('.close').click()", 500),
         ("out.open = document.querySelectorAll('.aiza-pop').length", 100),
     ]),
+    # ⏰ asks what it needs of you (B6), 要判断 first when it had none
     "⏰ on a snoozed one": ({**BASE, **TASK(SN, {"state": "you", "ts": T0})}, [
-        OPEN, ("press('寝た', '⏰')", 1000),
+        OPEN, ("window.__popManual = true; press('寝た', '⏰')", 800),
+        ("const P = (q) => document.querySelector('.aiza-pop-ask ' + q); out.labels = [...document.querySelectorAll('.aiza-pop-ask .pop-choice')].map((b) => b.textContent);"
+         " document.querySelectorAll('.aiza-pop-ask .pop-choice')[1].click(); P('.pop-ok').click()", 1000),
     ]),
     "a task not saved": ({**BASE, **REFUSED(f"POST /sessions/{SN}/task")}, [
-        OPEN, ("press('寝た', '⏰')", 1000),
+        OPEN, ("window.__popManual = true; press('寝た', '⏰')", 800),
+        ("document.querySelector('.aiza-pop-ask .pop-ok').click()", 1000),
     ]),
     "a handoff closed": (BASE, [
         OPEN, ("const e = entry('作業 → 済んだ'); e.querySelector('.btns button').click()", 1000),
@@ -107,9 +124,9 @@ CASES = {
     ]),
     # 番ごと has no 一覧 | 木 of its own any more (the deployment notes 段5): 仕事's 🌳 木 is the tree.
     "the tree and back": (BASE, [
-        OPEN, ("out.views = !!document.querySelector('#todo-modal .todo-views'); out.head = !!document.querySelector('#todo-modal .head');"
+        OPEN, ("out.views = !!document.querySelector('#state-results .todo-views'); out.head = !!document.querySelector('#state-results .head');"
                " document.querySelector('#work-views a[data-view=tree]').click()", 1000),
-        ("out.tree = !!document.querySelector('.wtree'); document.querySelector('#work-views a[data-view=ball]').click()", 800),
+        ("out.tree = !!document.querySelector('.wtree'); document.querySelector('#work-views a[data-view=search]').click()", 800),
         ("out.entries = entries().length", 100),
     ]),
 }
@@ -119,8 +136,8 @@ def probe(steps):
     return F.PROBE.replace(STEPS, HELPERS + "  const steps = " + steps_js(steps) + ";")
 
 
-def run_case(faults, steps, static=None):
-    return run_page(probe(steps), {"faults": faults}, 4000 + sum(w for _, w in steps), static=static)
+def run_case(faults, steps, static=None, width=420):
+    return run_page(probe(steps), {"faults": faults}, 4000 + sum(w for _, w in steps), static=static, width=width)
 
 
 def at9(days):
@@ -147,10 +164,11 @@ class PageTodoTest(unittest.TestCase):
         out = self.got("the groups")
         # ...then the work tree's items no session here holds (人と AI's, 段5): nobody's, folded.
         self.assertEqual(out["groups"], ["🙋 あなたの番 (2)", "⏰ 期限が来た寝かせ (1)", "⚙️ AI 作業中 (1)",
-                                         "💤 待ち(寝かせ) (1)", "✓ 済み(未確認) (1)", "🔁 引き継ぎ中 (3)",
-                                         "▸ ○ まだ誰も持っていない (1)"])
+                                         "💤 寝かせ (1)", "✓ 済み(未確認) (1)", "🔁 引き継ぎ中 (3)",
+                                         "○ まだ誰も持っていない (1)"])
         rows = {e[0].replace("🛠️ ", ""): e for e in out["entries"]}
-        self.assertEqual(rows["あなた"][1], "確認待ち — 見てください")
+        self.assertEqual(out["icons"], [2, 0, 2])
+        self.assertEqual(rows["あなた"][1], "あなたの番 — 見てください 📁")
         self.assertEqual(rows["あなた"][3], ["✓", "💤"])
         self.assertEqual(rows["済んだ"][3], ["✓", "💤"])
         self.assertEqual(rows["黙った"][1], "止まりました(状態の申告なし)")
@@ -164,9 +182,19 @@ class PageTodoTest(unittest.TestCase):
         hand = [e for e in out["entries"] if e[0].startswith("🔁")]
         self.assertEqual([e[0] for e in hand], ["🔁 作業 → 済んだ", "🔁 作業 → 消えた", "🔁 作業 → あなた"])
         self.assertTrue(hand[0][2].startswith("片付いた — 確かめて閉じてください"))
-        self.assertTrue(hand[1][2].startswith("相手のセッションはもうありません"))
+        self.assertTrue(hand[1][2].startswith("相手のチャットはもうありません"))
         self.assertTrue(hand[2][2].startswith("相手が作業中"))
         self.assertEqual(out["badge"], "3")   # you ×2 and the due one
+
+    def test_folding_keeps_the_rows_status_and_order(self):
+        out = self.got("the groups")
+        self.assertEqual(out["before"], "true")
+        self.assertEqual(out["closed"], ["false", True, 0])
+        self.assertTrue(out["otherOpen"])
+        self.assertEqual(out["closedBadge"], out["badge"])
+        self.assertEqual(out["reopened"], ["true", "yes"])
+        self.assertEqual(out["reopenedEntries"], out["entries"])
+        self.assertFalse([p for m, p, _ in out["log"] if m == "POST" and ("/task" in p or "/handoffs" in p)])
 
     def test_check_and_undo_put_the_task_back(self):
         out = self.got("✓ and 元に戻す")
@@ -191,13 +219,15 @@ class PageTodoTest(unittest.TestCase):
         now = datetime.now()
         x = datetime(now.year, 12, 31, 18, 30)
         self.assertEqual(sent[1], (x if x >= now else x.replace(year=now.year + 1)).timestamp())
-        self.assertEqual(out["alerts"], ["日付が読めませんでした"])   # a time gone by: said, not sent
+        # each 💤 sent says so with its undo (now one of the page's notes, 2026-12-05); a time gone by: said, not sent
+        self.assertEqual(out["alerts"], ["「黙った」を寝かせました"] * 2 + ["日付が読めませんでした"])
         self.assertEqual(out["open"], 0)                              # ✕ closed it, nothing written to lose
         self.assertTrue(all(b["state"] == "snooze" for b in posted(out, f"POST /sessions/{Y2}/task")))
 
     def test_wake_a_snoozed_one(self):
         out = self.got("⏰ on a snoozed one")
-        self.assertEqual(posted(out, f"POST /sessions/{SN}/task"), [{"state": "you"}])
+        self.assertEqual(out["labels"], ["🙋 要判断", "👀 要確認", "✋ 要手伝い"])
+        self.assertEqual(posted(out, f"POST /sessions/{SN}/task"), [{"state": "you", "need": "check"}])
 
     def test_a_task_not_saved_is_said(self):
         out = self.got("a task not saved")
@@ -228,6 +258,51 @@ class PageTodoTest(unittest.TestCase):
         self.assertFalse(out["head"])
         self.assertTrue(out["tree"])
         self.assertEqual(out["entries"], 9)
+
+
+LONG = "とても長い題のセッションで、番ごとの行に ⋯ を付けたときに題がどれだけ詰まるかを確かめるための名前"
+MENU_SESSIONS = {"sessions": [sess(Y, LONG, {"state": "you", "ts": T0 - 60, "text": "見てください", "declared": True}),
+                              sess(DN, "済んだ", {"state": "done", "ts": T0 - 120, "text": "終わり", "seen": False})]}
+MENU_FAULTS = {"GET /sessions": [{"every": True, "body": MENU_SESSIONS}], "GET /handoffs": [{"every": True, "body": {"handoffs": []}}]}
+MEASURE = r"""
+  const it = entry('とても長い題'), r = it.getBoundingClientRect(), more = it.querySelector(':scope > .row-more');
+  out.has_more = !!more;
+  out.btns = [...it.querySelectorAll('.btns button')].map((b) => b.textContent);
+  out.who_w = Math.round(it.querySelector('.who').getBoundingClientRect().width);
+  out.more_right = more ? Math.round(r.right - more.getBoundingClientRect().right) : null;
+  out.overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  out.vw = document.documentElement.clientWidth;
+  out.row_w = Math.round(r.width);
+  // a session's ✎ (share.js drawSessionMenu, drawn when it opens): the same parts here as in the list's row
+  const parts = (m) => [...m.querySelectorAll('button')].map((b) => (b.dataset.act || b.className.split(' ')[0]) + ':' + b.textContent);
+  if (more) { more.click(); out.menu = parts(it.querySelector(':scope > .row-acts')); } else out.menu = [];
+  const lr = document.querySelector('.session-row[data-session-id="%s"]');
+  if (lr) { lr.querySelector(':scope > .row-more').click(); out.list_menu = parts(lr.querySelector(':scope > .row-acts')); }
+  document.body.click();
+""" % Y
+
+
+@unittest.skipUnless(CHROME, "headless Chrome is needed for the page tests")
+class PageTodoMenuTest(unittest.TestCase):
+    """番ごとの行の ⋯ (2026-12-04, the user): the list's row's ⋯, the same entries, at the row's right; the buttons
+    on the row stay; at 390 wide the title keeps room (it wraps, nothing runs off the page)."""
+
+    def test_the_rows_menu_at_390(self):
+        out = run_case(MENU_FAULTS, [OPEN, (MEASURE, 100),
+                                     ("entry('とても長い題').querySelector(':scope > .row-more').click(); out.open = !entry('とても長い題').querySelector(':scope > .row-acts').hidden", 100)],
+                       width=390)
+        self.assertEqual(out["errors"], [])
+        self.assertTrue(out["has_more"])
+        self.assertEqual(out["menu"], out["list_menu"])
+        self.assertIn("patrol-archive", [x.split(":")[0] for x in out["menu"]])
+        self.assertEqual(out["btns"], ["✓", "💤"])
+        self.assertTrue(out["open"])
+        self.assertEqual(out["overflow"], 0)
+        self.assertLess(out["more_right"], 12)
+        # headless Chrome's window is at least 500 wide: the row spans the page and the title takes what
+        # is left (flex: 1), so at 390 it is narrower by the difference
+        self.assertGreater(out["row_w"], out["vw"] - 80, out)   # in 探す: the list's side margins
+        self.assertGreaterEqual(out["who_w"] - (out["vw"] - 390), 150, out)
 
 
 if __name__ == "__main__":

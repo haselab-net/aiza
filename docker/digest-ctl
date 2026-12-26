@@ -1,0 +1,37 @@
+#!/bin/sh
+# The 新着まとめ's page and its checks in aiza's Docker version (docker/README.md),
+# what the lab's hosts do with the systemd units mailbox-digest@<user> and the
+# check timer. Run as the user by the backend ($AIZA_DIGEST_CTL, ext/digest):
+#   digest-ctl on      start the page (digest/start.sh) and the checks (every
+#                      $DIGEST_CHECK_MINUTES, default 30) if they are not running
+#   digest-ctl status  exit 0 while both run
+#   digest-ctl off     stop both
+set -eu
+box="$HOME/mailbox"                      # /etc/aiza/mailbox.json's dir
+data="$box/digest"
+run="/tmp/aiza-digest-$(id -u)"
+mkdir -p -m 700 "$run"
+# ours and only ours (not one another user made first in /tmp)
+[ "$(stat -c '%u %a' "$run")" = "$(id -u) 700" ] || { echo "$run is not this user's own" >&2; exit 1; }
+export DIGEST_HOST=127.0.0.1 HOME="$box" MAILBOX_HOME="$box" DIGEST_DATA="$data" DIGEST_VIEWER_KEY="$box/.aiza/viewer.key" \
+       DIGEST_NOTIFY_URL="http://127.0.0.1:$((23000 + $(id -u) - 1000))/notify" PATH="$box/bin:$PATH"
+alive() { [ -s "$run/$1.pid" ] && kill -0 "$(cat "$run/$1.pid")" 2>/dev/null; }
+page() { curl -s -m 2 -o /dev/null "http://127.0.0.1:${DIGEST_PORT:-9100}/" 2>/dev/null; }
+case "${1:-}" in
+  on)
+    [ -f "$data/start.sh" ] || { echo "新着まとめの準備がまだです(📨 の準備の画面から)" >&2; exit 1; }
+    [ -s "$DIGEST_VIEWER_KEY" ] || { echo "AI座 の画面の鍵がまだありません(📨 新着を一度開いてから)" >&2; exit 1; }
+    # the page: start.sh starts it when it does not answer (each check runs it too)
+    sh "$data/start.sh" >/dev/null 2>&1 || true
+    i=0; until page; do i=$((i + 1)); [ $i -gt 20 ] && { echo "新着まとめのページが起きません($data/server.log)" >&2; exit 1; }; sleep 0.5; done
+    if ! alive check; then
+      setsid sh -c 'while :; do sh "$0/run-check.sh" >/dev/null 2>&1; sleep $(( ${DIGEST_CHECK_MINUTES:-30} * 60 )); done' "$data" </dev/null >/dev/null 2>&1 &
+      echo $! > "$run/check.pid"
+    fi
+    ;;
+  status) page && alive check ;;
+  off)
+    alive check && kill -- -"$(cat "$run/check.pid")" 2>/dev/null || true; rm -f "$run/check.pid"
+    pkill -u "$(id -u)" -f "node server.mjs" 2>/dev/null || true ;;
+  *) echo "usage: digest-ctl on|status|off" >&2; exit 2 ;;
+esac

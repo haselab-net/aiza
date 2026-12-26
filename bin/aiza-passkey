@@ -236,7 +236,7 @@ def cmd_register(args):
     if not resp.get("ok"):
         _fail(resp, "could not mint a registration token")
     token = resp["token"]
-    url = f"{_register_url_base()}?user={args.user}&token={token}"
+    url = f"{_register_url_base()}?user={args.user}#token={token}"   # the fragment: in no server's log
     print(f"One-time {args.tier}-tier registration token minted for '{args.user}' (valid 5 minutes, single use).")
     print(f"Have {args.user} open this URL in a browser to register a passkey:")
     print(url)
@@ -360,6 +360,20 @@ def cmd_lock(args):
     print(f"{args.user}: locked.")
 
 
+def cmd_first_key_window(args):
+    """Root only: let the user register their first host passkey from the web (aiza-unlockd checks root
+    and that they have none; the window closes on that first registration or its deadline)."""
+    if os.geteuid() != 0:
+        print("aiza-passkey: first-key-window needs root", file=sys.stderr)
+        sys.exit(1)
+    resp = _call({"verb": "open-first-key-window", "user": args.user, "hours": args.hours})
+    if not resp.get("ok"):
+        _fail(resp, "could not open the first-key window")
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(resp["until"]))
+    note = " (they already have a passkey: the web way stays shut)" if resp.get("has_credentials") else ""
+    print(f"{args.user}: may register a first host passkey from the web until {until}{note}.")
+
+
 def main():
     # No blanket _require_root() any more: who may run
     # which subcommand, and against which target user, is now decided
@@ -404,6 +418,12 @@ def main():
     )
     p.add_argument("user", nargs="?", default=None)
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("first-key-window",
+                       help="root: let USER register a first host passkey from the web for a while (default 24 h)")
+    p.add_argument("user")
+    p.add_argument("--hours", type=float, default=24.0)
+    p.set_defaults(func=cmd_first_key_window)
 
     p = sub.add_parser("lock", help="close the unlock window now (your own, unless root)")
     p.add_argument("user")

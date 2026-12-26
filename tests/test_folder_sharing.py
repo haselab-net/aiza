@@ -54,6 +54,28 @@ class FolderSharingTest(unittest.TestCase):
         B.apply_folder_ops([{"op": "unshare", "id": "fa", "username": OTHER}])
         self.assertIsNone(self.mode("s1"))
 
+    def test_co_work_refused_when_made_if_it_holds_a_read_only_one(self):
+        # B34 (2026-12-05): as for a session, refused when made; read-only is fine,
+        # and one put in later still only reads (share_mode).
+        S = "aaaaaaaaaa01"
+        B.apply_folder_ops([{"op": "assign", "session": S, "folder": "fb"}])
+        metas = {S: {"id": S, "preset": "root-shell", "tmux_location": "root"}}
+        saved = B.load_meta
+        B.load_meta = lambda sid: metas.get(sid)
+        try:
+            with self.assertRaisesRegex(ValueError, "root shell"):
+                B.apply_folder_ops([{"op": "share", "id": "fa", "username": OTHER, "mode": "write"}])
+            B.apply_folder_ops([{"op": "share", "id": "fa", "username": OTHER, "mode": "read"}])
+            B.apply_folder_ops([{"op": "share", "id": "fc", "username": OTHER, "mode": "write"}])   # nothing of the kind in it
+            metas[S] = {"id": S, "preset": "mail-shell"}
+            with self.assertRaisesRegex(ValueError, "Email box"):
+                B.apply_folder_ops([{"op": "share", "id": "fb", "username": OTHER, "mode": "write"}])
+            metas[S] = {"id": S, "preset": "claude-tui"}
+            B.apply_folder_ops([{"op": "share", "id": "fb", "username": OTHER, "mode": "write"}])
+        finally:
+            B.load_meta = saved
+        self.assertEqual(self.mode("s1", preset="root-shell"), "read")
+
     def test_everyone_read_only(self):
         B.apply_folder_ops([{"op": "share", "id": "fb", "username": "*", "mode": "read"}])
         self.assertEqual(self.mode("s3", user="anyone"), "read")

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Relay an interactive Codex conversation to its aiza session."""
 import os as _aiza_os  # aigw-legacy: sessions started before the rename (2026-11-23) only have AIGW_*
 for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
@@ -19,7 +19,7 @@ if not (_lib / 'aiza_session_io.py').is_file():
     _lib = Path('/opt/sandbox-shared/tools/lib')
 sys.path.insert(0, str(_lib))
 from codex_chat import parse_chunk
-from aiza_status import RULE, rule
+from aiza_status import rule
 from aiza_session_io import open_output_directory, open_private, read_json, open_talkto
 
 
@@ -41,7 +41,7 @@ def transcript(path, sid):
         meta = first.get('payload', {})
         if (first.get('type') != 'session_meta' or not isinstance(meta, dict)
                 or (meta.get('id') or meta.get('session_id')) != sid
-                or meta.get('source') != 'cli'):
+                or not (meta.get('source') == 'cli' or (meta.get('source') == 'vscode' and chat_relay() is not None))):
             source.close()
             return None
         return source
@@ -156,6 +156,76 @@ def pane_foreground(pid, info):
         return False
 
 
+def chat_relay():
+    """The pid of this session's aiza-codex-chat (Codex without a screen) when it is what runs us:
+    AIZA_CODEX_CHAT_RELAY names it (pid:starttime), it is alive as that very process, it is that
+    program, and its stdin is this session's own chat.in. Its app-server's rollout says source
+    "vscode" and has no tty, so this stands where the pane's tty check stands for the TUI."""
+    binding = os.environ.get('AIZA_CODEX_CHAT_RELAY', '')
+    directory = session_dir()
+    if directory is None or not re.fullmatch(r'[1-9][0-9]*:[0-9]+', binding): return None
+    # Never in the Email box: its Codex has no chat without a screen (only the host's and root's do)
+    if mailbox_session() or os.environ.get('AIZA_CODEX_MAILBOX_PROCESS'): return None
+    pid, start = (int(x) for x in binding.split(':'))
+    info = process_info(pid)
+    if info is None or info['starttime'] != start: return None
+    try:
+        if not relay_process(pid): return None
+        if not stat.S_ISFIFO(os.stat(f'/proc/{pid}/fd/0').st_mode): return None
+        if os.readlink(f'/proc/{pid}/fd/0') == str(directory / 'chat.in'): return pid
+        return pid if root_chat_relay(info['ppid'], directory.name) else None
+    except OSError:
+        return None
+
+
+CODEX_CHAT_BIN = b'/opt/sandbox-shared/tools/bin/aiza-codex-chat'
+PYTHON = '/usr/bin/python3'
+CODEX_BIN = '/usr/local/bin/codex'
+RELAY_FLAGS = {b'--bypass': 0, b'--resume': 1, b'--model': 1}
+
+
+def relay_process(pid):
+    """The process is the installed aiza-codex-chat, run as its #! line runs it: argv exactly
+    [python3, -I, the relay's path] and then only its own flags, its exe python3 itself."""
+    argv = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+    if argv and argv[-1] == b'': argv = argv[:-1]
+    if argv[:3] != [PYTHON.encode(), b'-I', CODEX_CHAT_BIN]: return False
+    if os.readlink(f'/proc/{pid}/exe') != os.path.realpath(PYTHON): return False
+    rest = argv[3:]
+    while rest:
+        n = RELAY_FLAGS.get(rest[0])
+        if n is None or len(rest) <= n: return False
+        rest = rest[1 + n:]
+    return True
+
+
+def codex_exe(pid):
+    """The process runs the shared Codex itself (not something else named codex)."""
+    try:
+        return os.readlink(f'/proc/{pid}/exe') == os.path.realpath(CODEX_BIN)
+    except OSError:
+        return False
+
+
+ROOT_CHAT_RELAY = b'/usr/local/sbin/aiza-chat-relay'
+
+
+def root_chat_relay(pid, sid):
+    """root's Codex without a screen: its relay's stdin is root's aiza-chat-relay's pipe, so instead of
+    chat.in that process must be root's, be that relay, and run for this very session (<user> <id> --)."""
+    if os.geteuid() != 0 or not re.fullmatch(r'[0-9a-f]{12}', sid): return False
+    try:
+        if os.stat(f'/proc/{pid}').st_uid != 0: return False
+        argv = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+    except OSError:
+        return False
+    for i, a in enumerate(argv[:3]):
+        if a == ROOT_CHAT_RELAY:
+            rest = argv[i + 1:i + 4]
+            return len(rest) == 3 and rest[1] == sid.encode() and rest[2] == b'--'
+    return False
+
+
 def codex_parent():
     pid = os.getppid()
     for _ in range(40):
@@ -164,6 +234,10 @@ def codex_parent():
         if info['name'] == 'codex':
             # Noninteractive exec, tool children and background agents are not the pane.
             if pane_foreground(pid, info):
+                return pid, info['starttime']
+            # Codex without a screen: the app-server this session's relay started itself
+            relay = chat_relay()
+            if relay is not None and info['ppid'] == relay and codex_exe(pid):
                 return pid, info['starttime']
             return None
         if info['name'].startswith('tmux'): return None
@@ -261,7 +335,7 @@ def missing_status(payload):
     lines = [line.strip() for line in last.splitlines() if line.strip()]
     for line in lines[-3:]:
         line = re.sub(r'^[>\-\s]+', '', line.replace('**', '').replace('`', '')).strip()
-        if re.match(r'^状態\s*[:：]\s*(要判断|済み|寝かせ)\s*', line):
+        if re.match(r'^状態\s*[:：]\s*(要判断|要確認|要手伝い|済み|寝かせ)\s*', line):
             return False
     return True
 

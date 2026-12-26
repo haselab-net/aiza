@@ -1,0 +1,930 @@
+/* Licences: vendor/LICENSE-tailwindcss, vendor/LICENSE-shadcn (both MIT).
+   The page's Tailwind: tools/tailwind-build builds it into the block at the top of style.css, which is
+   committed (no build when serving; the gateway serves style.css only). The look follows shadcn/ui (neutral, dark): its colours as Tailwind's theme, so bg-background,
+   text-muted-foreground, border-input, ring-ring ... are its values. In layers, so style.css's own rules
+   (outside any layer) still win wherever both say something.
+   With Tailwind's preflight (its reset, in the base layer; style.css's own rules outside any layer still win). */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme) source(none);
+@import "tailwindcss/preflight.css" layer(base);   /* M10a */
+@import "tailwindcss/utilities.css" layer(utilities) source(none);   /* only the @source below: not tests/ or docs */
+@source "./index.html";
+@source "./*.js";
+/* the page's own names for "shown" (.visible) and "in its place, not a pop-up" (.speak-pop.inline): never utilities */
+@source not inline("visible inline");
+/* dark: is the page's default (html.light turns it light), as shadcn's .dark would be */
+@custom-variant dark (&:where(html:not(.light), html:not(.light) *));
+
+/* After the preflight (M10a): what the page was made with, where the reset would break it */
+@layer base {
+  /* a tab row's height, one value for every row (12/16, the user) */
+  :root { --tab-h: --spacing(11); }
+  /* shadcn/ui's globals.css base (12/16): a line without a colour of its own is the theme's border, an outline its ring */
+  * { @apply border-border outline-ring/50; }
+  html { line-height: normal; }                       /* rows and banners were laid out with it */
+  h1, h2, h3, h4, h5, h6 { font-weight: bold; }
+  a { text-decoration: revert-layer; }                  /* a link keeps its line unless its rule says otherwise */
+  button, select { font-size: var(--text-sm); }      /* a button without a size of its own stays small */
+  img, svg, video, canvas, audio, iframe, embed, object { display: revert-layer; vertical-align: revert-layer; }   /* in the line */
+  /* what a chat says (md-render: paragraphs, lists, headings, quotes) and AI座 とは's list: the browser's own */
+  .bubble :where(*), #about-modal ul, #about-modal li { all: revert-layer; }
+}
+
+/* Light and dark (2026-12-16, the user). Dark is the page as it was and stays the default;
+   html.light (set before the page draws: index.html's head) turns to shadcn/ui neutral's light set. The page's own
+   colours that have a shadcn twin follow the theme's (--bg = --color-background ...), so a theme below turns them
+   too. Only custom properties here: the page's own colours (style.css's rules name them) and the theme's (--color-*: bg-background ...). */
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg:            var(--color-background);   /* page background (shadcn/ui neutral's background, M8) */
+    --panel:         var(--color-card);   /* cards, bars, dialogs (its card) */
+    --panel-2:       var(--color-secondary);   /* raised panel: inputs, plain buttons, hover (its muted) */
+    --border:        var(--color-border);   /* lines between things (its border) */
+    --border-strong: var(--color-input);   /* a line that should stand out */
+    --text:          var(--color-foreground);   /* body text (its foreground) */
+    --text-strong:   var(--color-foreground);   /* headings and titles on panels */
+    --muted:         var(--color-muted-foreground);   /* secondary text (its muted-foreground) */
+    --grip-fill:     rgba(255, 255, 255, 0.62);   /* let the scrollbar show through */
+    --grip-pressed:  rgba(255, 255, 255, 0.72);
+    --link:          var(--color-foreground);   /* a link: the ground's text colour + underline (12/18, the user; replaces 12/16's primary: the blue theme's primary is hard to read on dark). The accent (primary) is for buttons, the chosen, the ring only */
+    --ok:            #81c995;   /* done / good */
+    --warn:          #f2c94c;   /* needs attention */
+    --danger:        var(--color-destructive);   /* destructive button */
+    --danger-text:   #f28b82;   /* error text */
+    --backdrop:      #0008;   /* behind a dialog */
+    --lock:          #b45309;   /* the passkey lock: its badge and bar */
+    --fold-bg:       #18212c;   /* a folder's / a tree's root row */
+    --warn-text:     #fcd34d;   /* words that need attention, on --warn-bg or --lock-bg */
+    --warn-bg:       rgba(234, 179, 8, 0.2);
+    --lock-bg:       rgba(180, 83, 9, 0.15);   /* the passkey lock's bar */
+    --hover:      var(--color-accent);   /* the ground under a pointer (its accent) */
+    --shadow-pop: 0 8px 24px #000a;     /* menus and dialogs */
+    --shadow-toast: 0 4px 12px #0000001a;   /* Sonner's toast */
+    --st-free: #6fcf97; --st-busy: #f2c078; --st-sleep: #8fb8de;   /* the board's and the issue states' words: pale on dark, a darker step on light */
+    --st-using-bg: #1e4d2b; --st-using: #a6f0b9; --st-idle-bg: #5a4410; --st-idle: #ffd98a; --st-asleep-bg: #1f3550; --st-asleep: #a9cdf0;
+    --is-n-b: #5b6672; --is-n: #c3ccd5; --is-bl-b: #d9822b; --is-bl: #f0a35e; --is-rv-b: #2f9e6e; --is-rv: #5fd0a0;
+    --is-ip-b: #3d7fd9; --is-ip: #7fb0f0; --is-dn-b: #4a525b; --is-dn: #7d8790;
+  }
+  html.light {
+    color-scheme: light;
+    --st-free: #188038; --st-busy: #92400e; --st-sleep: #1d5fa8;
+    --st-using-bg: #d6f0de; --st-using: #14532d; --st-idle-bg: #fdeccb; --st-idle: #7a4a00; --st-asleep-bg: #dbe8f7; --st-asleep: #1e4a7a;
+    --is-n-b: #9aa4af; --is-n: #3f4a55; --is-bl-b: #c2680f; --is-bl: #9a4a00; --is-rv-b: #1f8558; --is-rv: #146c45;
+    --is-ip-b: #2c6cc4; --is-ip: #1d52a0; --is-dn-b: #b8c0c8; --is-dn: #6b747d;
+    --grip-fill:     rgba(0, 0, 0, 0.35);
+    --grip-pressed:  rgba(0, 0, 0, 0.5);
+    --ok:            #188038;
+    --warn:          #b06000;
+    --danger-text:   #c5221f;
+    --backdrop:      #0006;
+    --lock:          #b45309;
+    --fold-bg:       #eef1f5;
+    --warn-text:     #92400e;
+    --warn-bg:       rgba(234, 179, 8, 0.18);
+    --lock-bg:       #fff7ed;
+    --shadow-pop:    0 8px 24px #0003;
+    /* shadcn/ui neutral, its light values */
+    --color-background: oklch(1 0 0);
+    --color-foreground: oklch(0.145 0 0);
+    --color-card: oklch(1 0 0);
+    --color-card-foreground: oklch(0.145 0 0);
+    --color-popover: oklch(1 0 0);
+    --color-popover-foreground: oklch(0.145 0 0);
+    --color-primary: oklch(0.205 0 0);
+    --color-primary-foreground: oklch(0.985 0 0);
+    --color-secondary: oklch(0.97 0 0);
+    --color-secondary-foreground: oklch(0.205 0 0);
+    --color-muted: oklch(0.97 0 0);
+    --color-muted-foreground: oklch(0.556 0 0);
+    --color-accent: oklch(0.97 0 0);
+    --color-accent-foreground: oklch(0.205 0 0);
+    --color-destructive: oklch(0.577 0.245 27.325);
+    --color-border: oklch(0.922 0 0);
+    --color-input: oklch(0.922 0 0);
+    --color-ring: oklch(0.708 0 0);
+    --color-sidebar: oklch(0.985 0 0);
+    --color-sidebar-foreground: oklch(0.145 0 0);
+    --color-sidebar-accent: oklch(0.97 0 0);
+    --color-sidebar-accent-foreground: oklch(0.205 0 0);
+    --color-sidebar-border: oklch(0.922 0 0);
+    --color-sidebar-ring: oklch(0.708 0 0);
+  }
+}
+
+@theme {
+  /* shadcn/ui neutral, its dark values (the page is dark only) */
+  --color-background: oklch(0.145 0 0);
+  --color-foreground: oklch(0.985 0 0);
+  --color-card: oklch(0.205 0 0);
+  --color-card-foreground: oklch(0.985 0 0);
+  --color-popover: oklch(0.205 0 0);
+  --color-popover-foreground: oklch(0.985 0 0);
+  --color-primary: oklch(0.922 0 0);
+  --color-primary-foreground: oklch(0.205 0 0);
+  --color-secondary: oklch(0.269 0 0);
+  --color-secondary-foreground: oklch(0.985 0 0);
+  --color-muted: oklch(0.269 0 0);
+  --color-muted-foreground: oklch(0.708 0 0);
+  --color-accent: oklch(0.269 0 0);
+  --color-accent-foreground: oklch(0.985 0 0);
+  --color-destructive: oklch(0.704 0.191 22.216);
+  --color-border: oklch(1 0 0 / 10%);
+  --color-input: oklch(1 0 0 / 15%);
+  --color-ring: oklch(0.556 0 0);
+  /* its sidebar's (registry/themes.ts, neutral, at e6e247e855b0) */
+  --color-sidebar: oklch(0.205 0 0);
+  --color-sidebar-foreground: oklch(0.985 0 0);
+  --color-sidebar-accent: oklch(0.269 0 0);
+  --color-sidebar-accent-foreground: oklch(0.985 0 0);
+  --color-sidebar-border: oklch(1 0 0 / 10%);
+  --color-sidebar-ring: oklch(0.556 0 0);
+  /* shadcn's --radius 0.5rem: lg = it, md = -2px, sm = -4px, xl = +4px */
+  --radius-sm: calc(0.5rem - 4px);
+  --radius-md: calc(0.5rem - 2px);
+  --radius-lg: 0.5rem;
+  --radius-xl: calc(0.5rem + 4px);
+}
+
+/* Themes (2026-12-16, the user): shadcn/ui's colour sets as they are, from github.com/shadcn-ui/ui
+   apps/v4/registry/_legacy-base-colors.ts at e6e247e855b0 (the sets ui.shadcn.com/docs/theming shows): the base
+   (baseColorsV4: stone, zinc, gray, slate; neutral is the theme's own above) and the accent (baseColorsOKLCH:
+   the keys where it differs from its base -- primary, its foreground, ring, the sidebar's). html[data-base] and
+   html[data-accent] are set before the page draws (index.html's head), from this browser's choice. Charts left out. */
+@layer base {
+  html:not(.light)[data-base="stone"] { --color-background: oklch(0.147 0.004 49.25); --color-foreground: oklch(0.985 0.001 106.423); --color-card: oklch(0.216 0.006 56.043); --color-card-foreground: oklch(0.985 0.001 106.423); --color-popover: oklch(0.216 0.006 56.043); --color-popover-foreground: oklch(0.985 0.001 106.423); --color-primary: oklch(0.923 0.003 48.717); --color-primary-foreground: oklch(0.216 0.006 56.043); --color-secondary: oklch(0.268 0.007 34.298); --color-secondary-foreground: oklch(0.985 0.001 106.423); --color-muted: oklch(0.268 0.007 34.298); --color-muted-foreground: oklch(0.709 0.01 56.259); --color-accent: oklch(0.268 0.007 34.298); --color-accent-foreground: oklch(0.985 0.001 106.423); --color-destructive: oklch(0.704 0.191 22.216); --color-border: oklch(1 0 0 / 10%); --color-input: oklch(1 0 0 / 15%); --color-ring: oklch(0.553 0.013 58.071); --color-sidebar: oklch(0.216 0.006 56.043); --color-sidebar-foreground: oklch(0.985 0.001 106.423); --color-sidebar-primary: oklch(0.488 0.243 264.376); --color-sidebar-primary-foreground: oklch(0.985 0.001 106.423); --color-sidebar-accent: oklch(0.268 0.007 34.298); --color-sidebar-accent-foreground: oklch(0.985 0.001 106.423); --color-sidebar-border: oklch(1 0 0 / 10%); --color-sidebar-ring: oklch(0.553 0.013 58.071); }
+  html.light[data-base="stone"] { --color-background: oklch(1 0 0); --color-foreground: oklch(0.147 0.004 49.25); --color-card: oklch(1 0 0); --color-card-foreground: oklch(0.147 0.004 49.25); --color-popover: oklch(1 0 0); --color-popover-foreground: oklch(0.147 0.004 49.25); --color-primary: oklch(0.216 0.006 56.043); --color-primary-foreground: oklch(0.985 0.001 106.423); --color-secondary: oklch(0.97 0.001 106.424); --color-secondary-foreground: oklch(0.216 0.006 56.043); --color-muted: oklch(0.97 0.001 106.424); --color-muted-foreground: oklch(0.553 0.013 58.071); --color-accent: oklch(0.97 0.001 106.424); --color-accent-foreground: oklch(0.216 0.006 56.043); --color-destructive: oklch(0.577 0.245 27.325); --color-border: oklch(0.923 0.003 48.717); --color-input: oklch(0.923 0.003 48.717); --color-ring: oklch(0.709 0.01 56.259); --color-radius: 0.625rem; --color-sidebar: oklch(0.985 0.001 106.423); --color-sidebar-foreground: oklch(0.147 0.004 49.25); --color-sidebar-primary: oklch(0.216 0.006 56.043); --color-sidebar-primary-foreground: oklch(0.985 0.001 106.423); --color-sidebar-accent: oklch(0.97 0.001 106.424); --color-sidebar-accent-foreground: oklch(0.216 0.006 56.043); --color-sidebar-border: oklch(0.923 0.003 48.717); --color-sidebar-ring: oklch(0.709 0.01 56.259); }
+  html:not(.light)[data-base="zinc"] { --color-background: oklch(0.141 0.005 285.823); --color-foreground: oklch(0.985 0 0); --color-card: oklch(0.21 0.006 285.885); --color-card-foreground: oklch(0.985 0 0); --color-popover: oklch(0.21 0.006 285.885); --color-popover-foreground: oklch(0.985 0 0); --color-primary: oklch(0.92 0.004 286.32); --color-primary-foreground: oklch(0.21 0.006 285.885); --color-secondary: oklch(0.274 0.006 286.033); --color-secondary-foreground: oklch(0.985 0 0); --color-muted: oklch(0.274 0.006 286.033); --color-muted-foreground: oklch(0.705 0.015 286.067); --color-accent: oklch(0.274 0.006 286.033); --color-accent-foreground: oklch(0.985 0 0); --color-destructive: oklch(0.704 0.191 22.216); --color-border: oklch(1 0 0 / 10%); --color-input: oklch(1 0 0 / 15%); --color-ring: oklch(0.552 0.016 285.938); --color-sidebar: oklch(0.21 0.006 285.885); --color-sidebar-foreground: oklch(0.985 0 0); --color-sidebar-primary: oklch(0.488 0.243 264.376); --color-sidebar-primary-foreground: oklch(0.985 0 0); --color-sidebar-accent: oklch(0.274 0.006 286.033); --color-sidebar-accent-foreground: oklch(0.985 0 0); --color-sidebar-border: oklch(1 0 0 / 10%); --color-sidebar-ring: oklch(0.552 0.016 285.938); }
+  html.light[data-base="zinc"] { --color-background: oklch(1 0 0); --color-foreground: oklch(0.141 0.005 285.823); --color-card: oklch(1 0 0); --color-card-foreground: oklch(0.141 0.005 285.823); --color-popover: oklch(1 0 0); --color-popover-foreground: oklch(0.141 0.005 285.823); --color-primary: oklch(0.21 0.006 285.885); --color-primary-foreground: oklch(0.985 0 0); --color-secondary: oklch(0.967 0.001 286.375); --color-secondary-foreground: oklch(0.21 0.006 285.885); --color-muted: oklch(0.967 0.001 286.375); --color-muted-foreground: oklch(0.552 0.016 285.938); --color-accent: oklch(0.967 0.001 286.375); --color-accent-foreground: oklch(0.21 0.006 285.885); --color-destructive: oklch(0.577 0.245 27.325); --color-border: oklch(0.92 0.004 286.32); --color-input: oklch(0.92 0.004 286.32); --color-ring: oklch(0.705 0.015 286.067); --color-radius: 0.625rem; --color-sidebar: oklch(0.985 0 0); --color-sidebar-foreground: oklch(0.141 0.005 285.823); --color-sidebar-primary: oklch(0.21 0.006 285.885); --color-sidebar-primary-foreground: oklch(0.985 0 0); --color-sidebar-accent: oklch(0.967 0.001 286.375); --color-sidebar-accent-foreground: oklch(0.21 0.006 285.885); --color-sidebar-border: oklch(0.92 0.004 286.32); --color-sidebar-ring: oklch(0.705 0.015 286.067); }
+  html:not(.light)[data-base="gray"] { --color-background: oklch(0.13 0.028 261.692); --color-foreground: oklch(0.985 0.002 247.839); --color-card: oklch(0.21 0.034 264.665); --color-card-foreground: oklch(0.985 0.002 247.839); --color-popover: oklch(0.21 0.034 264.665); --color-popover-foreground: oklch(0.985 0.002 247.839); --color-primary: oklch(0.928 0.006 264.531); --color-primary-foreground: oklch(0.21 0.034 264.665); --color-secondary: oklch(0.278 0.033 256.848); --color-secondary-foreground: oklch(0.985 0.002 247.839); --color-muted: oklch(0.278 0.033 256.848); --color-muted-foreground: oklch(0.707 0.022 261.325); --color-accent: oklch(0.278 0.033 256.848); --color-accent-foreground: oklch(0.985 0.002 247.839); --color-destructive: oklch(0.704 0.191 22.216); --color-border: oklch(1 0 0 / 10%); --color-input: oklch(1 0 0 / 15%); --color-ring: oklch(0.551 0.027 264.364); --color-sidebar: oklch(0.21 0.034 264.665); --color-sidebar-foreground: oklch(0.985 0.002 247.839); --color-sidebar-primary: oklch(0.488 0.243 264.376); --color-sidebar-primary-foreground: oklch(0.985 0.002 247.839); --color-sidebar-accent: oklch(0.278 0.033 256.848); --color-sidebar-accent-foreground: oklch(0.985 0.002 247.839); --color-sidebar-border: oklch(1 0 0 / 10%); --color-sidebar-ring: oklch(0.551 0.027 264.364); }
+  html.light[data-base="gray"] { --color-background: oklch(1 0 0); --color-foreground: oklch(0.13 0.028 261.692); --color-card: oklch(1 0 0); --color-card-foreground: oklch(0.13 0.028 261.692); --color-popover: oklch(1 0 0); --color-popover-foreground: oklch(0.13 0.028 261.692); --color-primary: oklch(0.21 0.034 264.665); --color-primary-foreground: oklch(0.985 0.002 247.839); --color-secondary: oklch(0.967 0.003 264.542); --color-secondary-foreground: oklch(0.21 0.034 264.665); --color-muted: oklch(0.967 0.003 264.542); --color-muted-foreground: oklch(0.551 0.027 264.364); --color-accent: oklch(0.967 0.003 264.542); --color-accent-foreground: oklch(0.21 0.034 264.665); --color-destructive: oklch(0.577 0.245 27.325); --color-border: oklch(0.928 0.006 264.531); --color-input: oklch(0.928 0.006 264.531); --color-ring: oklch(0.707 0.022 261.325); --color-radius: 0.625rem; --color-sidebar: oklch(0.985 0.002 247.839); --color-sidebar-foreground: oklch(0.13 0.028 261.692); --color-sidebar-primary: oklch(0.21 0.034 264.665); --color-sidebar-primary-foreground: oklch(0.985 0.002 247.839); --color-sidebar-accent: oklch(0.967 0.003 264.542); --color-sidebar-accent-foreground: oklch(0.21 0.034 264.665); --color-sidebar-border: oklch(0.928 0.006 264.531); --color-sidebar-ring: oklch(0.707 0.022 261.325); }
+  html:not(.light)[data-base="slate"] { --color-background: oklch(0.129 0.042 264.695); --color-foreground: oklch(0.984 0.003 247.858); --color-card: oklch(0.208 0.042 265.755); --color-card-foreground: oklch(0.984 0.003 247.858); --color-popover: oklch(0.208 0.042 265.755); --color-popover-foreground: oklch(0.984 0.003 247.858); --color-primary: oklch(0.929 0.013 255.508); --color-primary-foreground: oklch(0.208 0.042 265.755); --color-secondary: oklch(0.279 0.041 260.031); --color-secondary-foreground: oklch(0.984 0.003 247.858); --color-muted: oklch(0.279 0.041 260.031); --color-muted-foreground: oklch(0.704 0.04 256.788); --color-accent: oklch(0.279 0.041 260.031); --color-accent-foreground: oklch(0.984 0.003 247.858); --color-destructive: oklch(0.704 0.191 22.216); --color-border: oklch(1 0 0 / 10%); --color-input: oklch(1 0 0 / 15%); --color-ring: oklch(0.551 0.027 264.364); --color-sidebar: oklch(0.208 0.042 265.755); --color-sidebar-foreground: oklch(0.984 0.003 247.858); --color-sidebar-primary: oklch(0.488 0.243 264.376); --color-sidebar-primary-foreground: oklch(0.984 0.003 247.858); --color-sidebar-accent: oklch(0.279 0.041 260.031); --color-sidebar-accent-foreground: oklch(0.984 0.003 247.858); --color-sidebar-border: oklch(1 0 0 / 10%); --color-sidebar-ring: oklch(0.551 0.027 264.364); }
+  html.light[data-base="slate"] { --color-background: oklch(1 0 0); --color-foreground: oklch(0.129 0.042 264.695); --color-card: oklch(1 0 0); --color-card-foreground: oklch(0.129 0.042 264.695); --color-popover: oklch(1 0 0); --color-popover-foreground: oklch(0.129 0.042 264.695); --color-primary: oklch(0.208 0.042 265.755); --color-primary-foreground: oklch(0.984 0.003 247.858); --color-secondary: oklch(0.968 0.007 247.896); --color-secondary-foreground: oklch(0.208 0.042 265.755); --color-muted: oklch(0.968 0.007 247.896); --color-muted-foreground: oklch(0.554 0.046 257.417); --color-accent: oklch(0.968 0.007 247.896); --color-accent-foreground: oklch(0.208 0.042 265.755); --color-destructive: oklch(0.577 0.245 27.325); --color-border: oklch(0.929 0.013 255.508); --color-input: oklch(0.929 0.013 255.508); --color-ring: oklch(0.704 0.04 256.788); --color-radius: 0.625rem; --color-sidebar: oklch(0.984 0.003 247.858); --color-sidebar-foreground: oklch(0.129 0.042 264.695); --color-sidebar-primary: oklch(0.208 0.042 265.755); --color-sidebar-primary-foreground: oklch(0.984 0.003 247.858); --color-sidebar-accent: oklch(0.968 0.007 247.896); --color-sidebar-accent-foreground: oklch(0.208 0.042 265.755); --color-sidebar-border: oklch(0.929 0.013 255.508); --color-sidebar-ring: oklch(0.704 0.04 256.788); }
+  html:not(.light)[data-accent="blue"] { --color-primary: oklch(0.488 0.243 264.376); --color-primary-foreground: oklch(0.97 0.014 254.604); --color-ring: oklch(0.556 0 0); --color-sidebar-primary: oklch(0.623 0.214 259.815); --color-sidebar-primary-foreground: oklch(0.97 0.014 254.604); --color-sidebar-ring: oklch(0.439 0 0); }
+  html.light[data-accent="blue"] { --color-primary: oklch(0.488 0.243 264.376); --color-primary-foreground: oklch(0.97 0.014 254.604); --color-ring: oklch(0.708 0 0); --color-sidebar-primary: oklch(0.546 0.245 262.881); --color-sidebar-primary-foreground: oklch(0.97 0.014 254.604); --color-sidebar-ring: oklch(0.708 0 0); }
+  html:not(.light)[data-accent="green"] { --color-primary: oklch(0.648 0.2 131.684); --color-primary-foreground: oklch(0.986 0.031 120.757); --color-ring: oklch(0.405 0.101 131.063); --color-sidebar-primary: oklch(0.768 0.233 130.85); --color-sidebar-primary-foreground: oklch(0.986 0.031 120.757); --color-sidebar-ring: oklch(0.405 0.101 131.063); }
+  html.light[data-accent="green"] { --color-primary: oklch(0.648 0.2 131.684); --color-primary-foreground: oklch(0.986 0.031 120.757); --color-ring: oklch(0.841 0.238 128.85); --color-sidebar-primary: oklch(0.648 0.2 131.684); --color-sidebar-primary-foreground: oklch(0.986 0.031 120.757); --color-sidebar-ring: oklch(0.841 0.238 128.85); }
+  html:not(.light)[data-accent="orange"] { --color-primary: oklch(0.705 0.213 47.604); --color-primary-foreground: oklch(0.98 0.016 73.684); --color-ring: oklch(0.408 0.123 38.172); --color-sidebar-primary: oklch(0.705 0.213 47.604); --color-sidebar-primary-foreground: oklch(0.98 0.016 73.684); --color-sidebar-ring: oklch(0.408 0.123 38.172); }
+  html.light[data-accent="orange"] { --color-primary: oklch(0.646 0.222 41.116); --color-primary-foreground: oklch(0.98 0.016 73.684); --color-ring: oklch(0.75 0.183 55.934); --color-sidebar-primary: oklch(0.646 0.222 41.116); --color-sidebar-primary-foreground: oklch(0.98 0.016 73.684); --color-sidebar-ring: oklch(0.75 0.183 55.934); }
+  html:not(.light)[data-accent="red"] { --color-primary: oklch(0.637 0.237 25.331); --color-primary-foreground: oklch(0.971 0.013 17.38); --color-ring: oklch(0.396 0.141 25.723); --color-sidebar-primary: oklch(0.637 0.237 25.331); --color-sidebar-primary-foreground: oklch(0.971 0.013 17.38); --color-sidebar-ring: oklch(0.396 0.141 25.723); }
+  html.light[data-accent="red"] { --color-primary: oklch(0.577 0.245 27.325); --color-primary-foreground: oklch(0.971 0.013 17.38); --color-ring: oklch(0.704 0.191 22.216); --color-sidebar-primary: oklch(0.577 0.245 27.325); --color-sidebar-primary-foreground: oklch(0.971 0.013 17.38); --color-sidebar-ring: oklch(0.704 0.191 22.216); }
+  html:not(.light)[data-accent="rose"] { --color-primary: oklch(0.645 0.246 16.439); --color-primary-foreground: oklch(0.969 0.015 12.422); --color-ring: oklch(0.41 0.159 10.272); --color-sidebar-primary: oklch(0.645 0.246 16.439); --color-sidebar-primary-foreground: oklch(0.969 0.015 12.422); --color-sidebar-ring: oklch(0.41 0.159 10.272); }
+  html.light[data-accent="rose"] { --color-primary: oklch(0.586 0.253 17.585); --color-primary-foreground: oklch(0.969 0.015 12.422); --color-ring: oklch(0.712 0.194 13.428); --color-sidebar-primary: oklch(0.586 0.253 17.585); --color-sidebar-primary-foreground: oklch(0.969 0.015 12.422); --color-sidebar-ring: oklch(0.712 0.194 13.428); }
+  html:not(.light)[data-accent="violet"] { --color-primary: oklch(0.606 0.25 292.717); --color-primary-foreground: oklch(0.969 0.016 293.756); --color-ring: oklch(0.38 0.189 293.745); --color-sidebar-primary: oklch(0.606 0.25 292.717); --color-sidebar-primary-foreground: oklch(0.969 0.016 293.756); --color-sidebar-ring: oklch(0.38 0.189 293.745); }
+  html.light[data-accent="violet"] { --color-primary: oklch(0.541 0.281 293.009); --color-primary-foreground: oklch(0.969 0.016 293.756); --color-ring: oklch(0.702 0.183 293.541); --color-sidebar-primary: oklch(0.541 0.281 293.009); --color-sidebar-primary-foreground: oklch(0.969 0.016 293.756); --color-sidebar-ring: oklch(0.702 0.183 293.541); }
+  html:not(.light)[data-accent="yellow"] { --color-primary: oklch(0.795 0.184 86.047); --color-primary-foreground: oklch(0.421 0.095 57.708); --color-ring: oklch(0.421 0.095 57.708); --color-sidebar-primary: oklch(0.795 0.184 86.047); --color-sidebar-primary-foreground: oklch(0.987 0.026 102.212); --color-sidebar-ring: oklch(0.421 0.095 57.708); }
+  html.light[data-accent="yellow"] { --color-primary: oklch(0.852 0.199 91.936); --color-primary-foreground: oklch(0.421 0.095 57.708); --color-ring: oklch(0.852 0.199 91.936); --color-sidebar-primary: oklch(0.681 0.162 75.834); --color-sidebar-primary-foreground: oklch(0.987 0.026 102.212); --color-sidebar-ring: oklch(0.852 0.199 91.936); }
+}
+
+
+/* the page's own colours a rule names (style.css's :root keeps their values) */
+@theme inline {
+  --color-link: var(--link);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+  --color-sleep: #b39ddb;   /* 💤 */
+  --color-lock: var(--lock);   /* the passkey lock */
+}
+/* Fonts (2026-12-16, the user): Geist for Latin letters and digits only (its unicode-range),
+   Japanese and the rest from the device's own font, next in the list. Served from static/fonts (OFL); the address is relative to style.css, so a demo seat finds it too. */
+@font-face {
+  font-family: "Geist"; src: url("fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Geist Mono"; src: url("fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+20AC, U+2122;
+}
+@theme {
+  --font-sans: "Geist", -apple-system, system-ui, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", Meiryo, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK JP", monospace;
+}
+
+/* Button: shadcn/ui's, its cva strings copied as they are from github.com/shadcn-ui/ui
+   apps/v4/registry/new-york-v4/ui/button.tsx at e6e247e855b0 (2026-12-16, the user). The markup carries .btn, one kind (.btn-default, -secondary, -outline, -ghost,
+   -destructive) and one size (none = default, -xs, -sm, -lg, -icon, -icon-xs, -icon-sm, -icon-lg). Two changes, because tw.css takes
+   no arbitrary value: its 3px focus ring is ring-3, its px when an svg is a child is written as &:has(> svg). aiza adds
+   cursor-pointer (preflight v4 gives buttons the arrow). The older names stay as aliases: .btn alone = outline,
+   -primary = default, -danger = destructive. Made in scripts without classes, by their place: the tree's ⋯
+   menu, its actions outline and its main button (add, start …) default; the ✎'s actions outline, 削除
+   destructive and 共有する default (B2b); the chat's key row outline sm, its bar's chips outline xs (B2c); the
+   audio menu's, the outbox page's, the AI's question's, the speech settings', the ↕ row's, the pick band's outline,
+   their go default and no destructive (B2d). */
+@layer components {
+  .btn, .undo-toast button, .ask-name-btn, #new-msg-btn, :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn, #composer :is(#send-btn, #run-btn), .audio-menu button, .out-page .out-btns button:not(.ask-go, .ask-no), .bubble.ask button:not(.ask-send), #todo-modal .head button, :is(#todo-modal, .wtree) .tarrange-row button, .pick-band button, .speak-pop button, button.ttr, .out-page .out-btns button.ask-go, #login-lost button, .bubble.ask button.ask-send, .out-page .out-btns button.ask-no, #key-toolbar button, #cc-bar .cc-btn, :is(#share-pane, .session-menu) :is(.share-save, .share-acts) button, :is(#share-pane, .session-menu, .share-sec) .share-add button, :is(#todo-modal, .wtree, #name-results) .tmenu > button:not(.tadd button), :is(#todo-modal, .wtree) .tadd button, :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) > div > button, :is(#todo-modal, .wtree, #name-results) .tmenu .tpane > button {
+    @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40;
+    @apply cursor-pointer;
+  }
+  /* size default */
+  .btn:not(.btn-xs, .btn-sm, .btn-lg, .btn-icon, .btn-icon-xs, .btn-icon-sm, .btn-icon-lg), #composer #send-btn, .audio-menu button, .out-page .out-btns button:not(.ask-go, .ask-no), .bubble.ask button:not(.ask-send), .out-page .out-btns button.ask-go, #login-lost button, .bubble.ask button.ask-send, .out-page .out-btns button.ask-no, :is(#share-pane, .session-menu) :is(.share-save, .share-acts) button, :is(#share-pane, .session-menu, .share-sec) .share-add button, :is(#todo-modal, .wtree, #name-results) .tmenu > button:not(.tadd button), :is(#todo-modal, .wtree) .tadd button, :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) > div > button, :is(#todo-modal, .wtree, #name-results) .tmenu .tpane > button {
+    @apply h-9 px-4 py-2;
+    &:has(> svg) { @apply px-3; }
+  }
+  .btn-default, .btn-primary, .undo-toast button, #new-msg-btn, #composer :is(#send-btn, #run-btn), .out-page .out-btns button.ask-go, #login-lost button, .bubble.ask button.ask-send, :is(#share-pane, .session-menu, .share-sec) .share-add button, :is(#todo-modal, .wtree) .tadd button, :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) > div > button, :is(#todo-modal, .wtree, #name-results) .tmenu .tpane > button { @apply bg-primary text-primary-foreground hover:bg-primary/90; }
+  .btn-destructive, .btn-danger, .out-page .out-btns button.ask-no { @apply bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40; }
+  :is(#todo-modal, .wtree, #name-results) .tmenu > button:not(.tadd button), .ask-name-btn, .audio-menu button, .out-page .out-btns button:not(.ask-go, .ask-no), .bubble.ask button:not(.ask-send), #todo-modal .head button, :is(#todo-modal, .wtree) .tarrange-row button, .pick-band button, .speak-pop button, button.ttr, :is(#share-pane, .session-menu) :is(.share-save, .share-acts) button:not(.risky), #key-toolbar button, #cc-bar .cc-btn, .btn-outline, .btn:not(.btn-default, .btn-primary, .btn-destructive, .btn-danger, .btn-secondary, .btn-ghost, .btn-link) {
+    @apply border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50;
+  }
+  .btn-secondary { @apply bg-secondary text-secondary-foreground hover:bg-secondary/80; }
+  .btn-ghost, :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn { @apply hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50; }
+  .btn-link { @apply text-primary underline-offset-4 hover:underline; }
+  .btn-xs, button.ttr, #cc-bar .cc-btn { @apply h-6 gap-1 rounded-md px-2 text-xs; &:has(> svg) { @apply px-1.5; } }
+  .btn-sm, .undo-toast button, .ask-name-btn, #new-msg-btn, #todo-modal .head button, :is(#todo-modal, .wtree) .tarrange-row button, .pick-band button, .speak-pop button, #key-toolbar button { @apply h-8 gap-1.5 rounded-md px-3; &:has(> svg) { @apply px-2.5; } }
+  .btn-lg { @apply h-10 rounded-md px-6; &:has(> svg) { @apply px-4; } }
+  .btn-icon, :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn { @apply size-9 p-0; }
+  .btn-icon-sm, .btn-icon.btn-sm { @apply size-8 p-0; }
+  .btn-icon-lg { @apply size-10 p-0; }
+  .btn-icon-xs { @apply size-6 rounded-md p-0; }
+  #key-modrow button.mod.active, .audio-menu button.on, .bubble.ask button.ask-opt.on { @apply bg-accent text-accent-foreground; }   /* a held modifier: as a toggle that is on */
+  /* the picked answer's mark (style.css draws it): circle-dot, and a second layer that enlarges its dot, too small at this size (the user, 2026-12-24) */
+  .ask-radio button.ask-opt.on::before { --pick: var(--ic-circle-dot), radial-gradient(closest-side, #000 36%, transparent 40%); }
+  /* pops.js's buttons (an extension's page keeps a copy of it, so their names stay): button.tsx's strings, size lg;
+     OK = default, 削除 = destructive, the rest = outline */
+  .aiza-pop .pop-actions :is(.pop-cancel, .pop-more, .pop-ok, .pop-danger) {
+    @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50;
+    @apply h-10 px-6 cursor-pointer;
+  }
+  .aiza-pop .pop-actions :is(.pop-cancel, .pop-more) { @apply border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50; }
+  .aiza-pop .pop-actions .pop-ok { @apply bg-primary text-primary-foreground hover:bg-primary/90; }
+  .aiza-pop .pop-actions .pop-danger { @apply bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40; }
+  /* A field: shadcn/ui's input (and its select's trigger); the fields made in scripts by their place (M3) */
+  .input, .aiza-pop :is(input, textarea, select), :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) :is(textarea.tdesc-in, div input[type=text], div select),
+  :is(#todo-modal, .wtree) .tadd input, :is(#share-pane, .session-menu, .share-sec) .share-add :is(input, select), #composer textarea {
+    @apply min-w-0 rounded-md border border-input bg-transparent px-3 text-base md:text-sm font-sans text-foreground shadow-xs
+      transition-shadow outline-none placeholder:text-muted-foreground dark:bg-input/30
+      focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50
+      aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40;
+  }
+  .input:is(input, select) { @apply h-9 py-1; }
+  textarea.input { @apply py-2; }
+  /* A dialog: shadcn/ui's (the darkened page behind, a box with 8px corners, a line, 1.5rem inside, a large
+     shadow); 始める, AI座 とは, the board, the tree's page as a pop-up, everyone's logins, pops.js's (M4) */
+  :where(.dialog-backdrop, .aiza-pop) { @apply fixed inset-0 flex items-start justify-center overflow-y-auto bg-black/60 p-4; }
+  :where(.dialog, .aiza-pop .box) { @apply box-border rounded-lg border border-border bg-background p-6 text-foreground shadow-lg; }
+  /* A card: shadcn/ui's (the settings' cards) */
+  /* card.tsx's Card (C1, 12/16): the root's string as it is, but its gap-6 is the header's margin below, so the
+     settings' rows (not wrapped in a CardContent) keep their own spacing; the rows get CardContent's px-6 */
+  .card { @apply flex flex-col rounded-xl border bg-card py-6 text-card-foreground shadow-sm; }
+  .card > :not(h3) { @apply px-6; }
+  /* Tabs: shadcn/ui's tabs, its "line" kind (the user kept the underline, 12/15): muted words, the chosen one in
+     the foreground over a 2px line of it (M5) */
+  /* One kind for every tab row (12/16, the user): the top bar, 仕事's views,
+     表示するもの, 探す's 名前 / 全文, the meeting's 発表する / 聞く, the desk's 報告 / 配備, 利用's span, the tree menu's
+     題 / GitHub. A row of .tab-item in a .tabs; the chosen one .on. */
+  .tabs { @apply flex min-w-0 border-b border-border; }
+  #tabs.tabs { @apply border-b-0; }   /* the header's own edge is its line */
+  #tabs .tab-item { @apply mb-0; }   /* the header clips at its line: the 2px line all inside (新着 too: in #ext-slot-tabs) (12/16, the user) */
+  .tab-item {
+    @apply -mb-px inline-flex min-h-(--tab-h) min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-none border-x-0 border-t-0
+      border-b-2 border-transparent bg-transparent px-3 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline
+      transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50;
+    font-family: inherit;
+  }
+  .tab-item.on { @apply border-foreground text-foreground; }
+  :is(.meet-tabs, .desk-tabs, .ttabs, .usage-span, .view-tabs, .search-modes, .usage-tabs) > .tab-item { @apply flex-1; }   /* rows that fill their width */
+  .search-modes { @apply w-full; }
+  .meet-tabs { @apply my-2.5; }
+  .usage-span { @apply mb-2; }
+  /* 📊 利用 (the deployment notes), moved from style.css (2026-12-16, the user):
+     its section heads are 番ごと's (button.fold-row: 48px, the fold colour, 10px round, 0.8rem in), and its
+     rows have the list rows' height and line under them. */
+  #todo-modal .usage-sec { @apply mb-1.5 flex min-h-12 cursor-pointer list-none items-center gap-1 rounded-lg px-3 font-semibold text-foreground; background: var(--fold-bg); }
+  #todo-modal .usage-sec::-webkit-details-marker { display: none; }
+  #todo-modal .usage-fold[open] { @apply mb-4; }
+  /* AI's parts, one step down: a plain head with a line under it, not a second panel */
+  #todo-modal .usage-sub > .usage-sec { @apply mb-1 min-h-11 rounded-none border-b border-border px-1 text-sm; background: none; }
+  #todo-modal .usage-sub[open] { @apply mb-3; }
+  #todo-modal .usage-people {
+    & :is(.uh, .ur) { @apply grid items-center gap-1 px-3 text-sm; grid-template-columns: minmax(--spacing(24), 1fr) repeat(4, --spacing(18)); }
+    & .uh { @apply py-1 text-xs text-muted-foreground; }
+    & .ur { @apply min-h-11 border-b border-border py-2; }
+    & :is(.ur span:not(.un), .uh span:not(:first-child)) { @apply text-right tabular-nums; }
+    & .un { @apply relative truncate; }
+    & .un i { @apply absolute bottom-0 left-0 h-0.75 rounded-sm bg-link; }
+  }
+  #todo-modal .usage-weeks {
+    & .uw { @apply grid min-h-11 items-center gap-2 border-b border-border px-3 py-2 text-sm; grid-template-columns: --spacing(14) --spacing(28) 1fr; }
+    & .wd { @apply text-muted-foreground tabular-nums; }
+    & .wb { @apply relative h-4.5; }
+    & .wb i { @apply absolute top-0.5 left-0 h-3.5 rounded-sm bg-link opacity-45; }
+    & .wb b { @apply relative pl-1 font-semibold tabular-nums; }
+    & .wp { @apply truncate text-foreground/80; }
+  }
+  #todo-modal .usage-trees {
+    & details { @apply border-b border-border px-3 py-2.5; }
+    & summary { @apply flex cursor-pointer flex-wrap items-baseline gap-2.5; }
+    & .ut { @apply mr-2.5 font-semibold; }
+    & .us { @apply text-xs text-muted-foreground; }
+    & .uw2 { @apply mt-1 mb-1 ml-4 flex flex-wrap gap-x-3 gap-y-1 text-sm; }
+    & .up small { @apply text-muted-foreground; }
+    & .ub { @apply my-1.5 ml-4 border-l-2 border-border pl-2 text-sm; }
+  }
+  @media (max-width: 600px) {
+    #todo-modal .usage-people :is(.uh, .ur) { @apply text-xs; grid-template-columns: minmax(--spacing(18), 1fr) repeat(4, --spacing(14)); }
+    #todo-modal .usage-weeks .uw { grid-template-columns: --spacing(13) --spacing(20) 1fr; }
+  }
+  /* 表示するもの: a tab of two lines (🙋 あなたの番 / 自分), the row with ↕ at its right */
+  .view-tabs-row { @apply flex min-w-0 shrink grow basis-full items-end gap-1.5; }
+  .view-tabs { @apply flex-1; }
+  .view-tab { @apply flex-col gap-0 overflow-hidden px-0.5 py-0.5; font-size: --spacing(3.25); }
+  .view-tab .tab-main { @apply flex max-w-full items-center gap-1 whitespace-nowrap; }
+  .view-tab .tab-main > span:last-child { @apply truncate; }
+  .view-tab .tab-ico { @apply flex-none; }
+  .view-tab .tab-opt { @apply text-xs leading-none font-normal whitespace-nowrap opacity-85; }
+  /* A badge: shadcn/ui's (small, 6px corners, a line); its colours by what it says stay in style.css */
+  .badge { @apply inline-flex w-fit shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-transparent px-2 py-0.5 text-xs font-medium align-middle; }
+  .badge-outline { @apply border-border text-foreground; }   /* badge.tsx's outline */
+  /* A menu: shadcn/ui's dropdown-menu -- the popover's ground and words, 6px corners, 4px inside (its raised edge
+     and shadow: the user's rule for every menu in style.css, 12/08). Its rows (.menu-item, the top ⋯'s) as
+     shadcn's items, 44px tall (the user); the tree's framed buttons as an outline .btn (M6) */
+  .menu { @apply rounded-md bg-popover p-1 text-popover-foreground; }
+  .row-acts.session-menu.menu { @apply p-1; }
+  .menu-item, #top-more-menu :is(button, a.jump) {
+    @apply flex min-h-11 cursor-pointer select-none items-center gap-3 rounded-sm border-0 bg-transparent px-2 text-left text-sm font-sans
+      text-popover-foreground no-underline outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent;
+  }
+  /* A row of the list: shadcn/ui's card, small -- its ground, 12px corners, a line drawn inside (a row keeps its
+     size), a small shadow; a folder's row a step lighter. The chat's words: what the user said on the
+     primary's ground, the AI's on the muted one (as shadcn's chat examples) (M7) */
+  .row { @apply rounded-xl bg-card text-card-foreground shadow-sm ring-1 ring-inset ring-border; }
+  .bubble { @apply rounded-lg; }
+  .bubble.user { @apply bg-secondary text-secondary-foreground; }   /* 12/16 the user*/
+  .bubble.agent { @apply bg-transparent text-foreground; }   /* the AI's: on the page's own ground */
+
+  /* 週の流れ (12/17, the user): a tree = Card (rounded-xl, ring, shadow-sm), its head an Item row; the day's
+     and the stuck sections' heads = muted Typography with a line; an event = an Item row (hover accent/50, text-sm);
+     the counts = muted; ← → = outline Buttons (size sm); the week's label = font-medium. Words and lines: the theme's. */
+  .wf-nav { @apply flex items-center gap-2 py-2; }
+  .wf-week { @apply flex-1 text-center font-medium; }
+  .wf-only { @apply flex items-center gap-2 pb-2 text-sm text-muted-foreground; }
+  .wf-head { @apply sticky top-0 z-5 border-b border-border bg-background pt-4 pb-0.5; }
+  .wf-tree { @apply my-3 rounded-xl bg-card text-card-foreground shadow-sm ring-1 ring-inset ring-border; }
+  .wf-tree > summary { @apply flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-4 py-3 text-sm outline-none hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50; }
+  .wf-tree > summary::-webkit-details-marker { display: none; }
+  .wf-tt { @apply font-semibold; }
+  .wf-counts { @apply text-sm text-muted-foreground; }
+  .wf-body { @apply px-4 pb-4; }
+  .wf-sec > summary { @apply mt-2 mb-1 flex cursor-pointer list-none items-center gap-1.5 border-b border-border py-1 text-sm font-medium text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50; }
+  .wf-sec > summary::-webkit-details-marker, .wf-fold > summary::-webkit-details-marker { display: none; }
+  .wf-fold > summary { @apply flex cursor-pointer list-none items-center gap-1.5 py-1 pl-5 text-sm text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50; }
+  .wf-ev { @apply flex items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50; }
+  .wf-sec .wf-ev { @apply pl-4; }
+  .wf-fold .wf-ev { @apply pl-4; }
+  .wf-time { @apply min-w-11 pt-0.5 text-xs text-muted-foreground tabular-nums; }
+  .wf-ico { @apply w-5 text-center; }
+  .wf-main { @apply min-w-0 flex-1; }
+  .wf-title { @apply mr-1.5; }
+  .wf-what { @apply text-sm text-muted-foreground; }
+  .wf-text { @apply max-h-18 overflow-hidden text-sm whitespace-pre-wrap text-foreground/80 wrap-anywhere; }
+  .wf-open { @apply px-1.5 no-underline; }
+  /* Item: shadcn/ui's Item, its className strings copied as they are from
+     github.com/shadcn-ui/ui apps/v4/registry/new-york-v4/ui/item.tsx at e6e247e855b0 (2026-12-16; the
+     cva variants as classes of their own). The root is .item-row: plain .item is the notices' rows.
+     The parts carry data-slot as there (the list's rows). Not copied: group/item -- its one use,
+     the media's place beside a description, is written out with :has. The rows' own class names
+     (.session-row, .tnode ...) stay: the tests find rows by them. */
+  .item-group { @apply flex flex-col; }
+  .item-separator { @apply my-0 h-px w-full shrink-0 bg-border; }
+  .item-row {
+    @apply flex flex-wrap items-center rounded-md border border-transparent text-sm transition-colors duration-100 outline-none
+      focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50;   /* its 3px ring there as the theme's step ring-3 */
+  }
+  .item-row:is(a, .item-link) { @apply transition-colors hover:bg-accent/50; }   /* [a]: the list's rows open on a tap, as a link */
+  .item-default { @apply bg-transparent; }
+  .item-outline { @apply border-border; }
+  .item-muted { @apply bg-muted/50; }
+  .item-size-default { @apply gap-4 p-4; }
+  .item-sm { @apply gap-2.5 px-4 py-3; }
+  .item-media { @apply flex shrink-0 items-center justify-center gap-2; }
+  .item-row:has(.item-desc) .item-media { @apply translate-y-0.5 self-start; }
+  .item-media-icon { @apply size-8 rounded-sm border border-border bg-muted; }   /* border-border: shadcn's base gives every border it */
+  .item-media-image { @apply size-10 overflow-hidden rounded-sm; }
+  .item-content { @apply flex flex-1 flex-col gap-1; }
+  .item-content + .item-content { @apply flex-none; }
+  .item-title { @apply flex w-fit items-center gap-2 text-sm leading-snug font-medium; }
+  .item-desc { @apply line-clamp-2 text-sm leading-normal font-normal text-balance text-muted-foreground; }
+  .item-actions { @apply flex items-center gap-2; }
+  /* The list's own parts beside the Item (2026-12-16): .item-main holds ⠿, the media and the content with the
+     Item's gap; the media's emoji and the state's dot on its corner; a folder's and a tree's icon in the
+     same box; ⋯ a ghost button (its ground under the pointer only). */
+  .session-row .item-main { @apply flex min-w-0 flex-1 items-start gap-2; }   /* a folder's gap: its chevron, icon and name in line with theirs */
+  .session-row .item-main > .item-content { @apply min-w-0; }
+  .session-row .item-main > .drag-handle { @apply self-center; }
+  .session-row .item-title { @apply wrap-anywhere; }
+  /* a chat's row without a frame (2026-12-16, the user): Item's default variant, its title and one small muted line under it,
+     its left at the folders' (px-2) */
+  .session-row.item-default { @apply px-2 py-2; }
+  .session-row .item-desc { @apply line-clamp-1 text-xs; }
+  /* › on the description line opens its helpers and children under it, a step in, a line at their left under the
+     parent's icon (SidebarMenuSub's border-l; 2026-12-16, the user) */
+  /* a chat's left chevron: its own button (open / close only), sidebar.tsx's SidebarMenuAction — its ::after widens the place
+     to tap on a phone (after:-inset-2 md:after:hidden), not what is seen (案3a, 2026-12-16) */
+  .session-row .rel-tog { @apply relative flex size-4 flex-none translate-y-0.5 cursor-pointer items-center justify-center self-start rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground after:absolute after:-inset-2 md:after:hidden; }
+  .session-row .rel-tog > .ic { @apply transition-transform; }
+  .session-row .rel-tog.open > .ic { @apply rotate-90; }
+  /* its right end: a small ChevronRight, item.tsx's ItemActions (a link's) — a tap anywhere but the left chevron opens the chat */
+  .session-row .item-open { @apply flex-none self-center text-muted-foreground; }
+  .session-row .item-open > .ic { @apply size-4; }
+  .session-row[data-active] { @apply bg-accent; }
+  .session-row[data-active] .item-title { @apply font-semibold; }
+  .session-row .rel-tog-space { @apply size-4 flex-none; }   /* no helpers: its left kept, the names in line */
+  .item-title > .trole { @apply inline-flex size-4 flex-none items-center justify-center text-muted-foreground; }   /* the role, an icon before the name */
+  .rel-note { @apply relative px-2 py-1 text-xs text-muted-foreground; }
+  :is(.session-row.rel-kid, .rel-note)::before { content: ""; @apply pointer-events-none absolute top-0 -bottom-1 w-px bg-sidebar-border; left: calc(--spacing(4) - var(--tree-indent)); }   /* under the parent's chevron */
+  /* ...and on the parent's own row, from just under its chevron's mark (in a tree the box's line does it) */
+  .session-row:not(.wtree *, :hover, [data-active]):has(.rel-tog.open)::after { content: ""; @apply pointer-events-none absolute top-6.25 -bottom-1 left-4 w-px bg-sidebar-border; }
+  /* its icon not a button: size-4 without a box, as a folder's; the state's dot small on its corner (2026-12-16, the user) */
+  .session-row .item-media-icon { @apply size-4 rounded-none border-0 bg-transparent; }
+  .session-row .item-media-icon > .dot { @apply -right-0.5 -bottom-0.5 size-2 outline-1; }
+  .item-media-icon { @apply relative text-base leading-none; }
+  .item-media-icon > .dot { @apply absolute -right-1 -bottom-1 m-0 size-2.5 outline-2 outline-background; }
+  :is(.folder-main > .label, .folder-fold > .fold-row) > .ficon {
+    @apply inline-flex size-4 flex-none items-center justify-center p-0 align-middle text-base;   /* size-4, no box (sidebar-11) */
+  }
+  .session-row.folder-row { @apply gap-2 px-2 hover:bg-sidebar-accent; }   /* a SidebarMenuButton's p-2 and ground */
+  .session-row.folder-row .label { @apply gap-2 text-sm font-normal text-sidebar-foreground; }
+  /* 共有されたもの / アーカイブ: a SidebarGroupLabel (sidebar.tsx), no box */
+  .folder-fold > button.fold-row { @apply h-8! min-h-8! gap-2! rounded-md! bg-transparent! px-2! py-0! text-xs! font-medium! text-sidebar-foreground!; }
+  /* an open folder's contents hang from a line under its chevron (SidebarMenuSub's border-l), not a frame:
+     from just under the chevron's mark (2026-12-24, the user), a folder's row being higher than a fold-row */
+  .folder-frame { @apply ml-4 border-l border-sidebar-border; clip-path: inset(--spacing(5.5) 0 0 0); }
+  .folder-frames > .folder-frame { clip-path: inset(--spacing(6.75) 0 0 0); }
+  .row-more:hover::before, :is(#todo-modal, .wtree, #name-results) .tbtns .tmore:hover { @apply bg-accent; }
+  /* SidebarMenuButton and SidebarMenuSub: shadcn/ui's sidebar.tsx at e6e247e855b0, their className strings
+     copied (2026-12-16) -- without the collapsible-to-icons and menu-action parts (group-*, peer-*) and its
+     width/height/padding transition and data-state, which nothing here has; its data-active=true as data-active
+     (no arbitrary values here: the row carries data-active only when chosen). .sidebar-menu-button is its default variant and size; data-active="true" the chosen one. */
+  .sidebar-menu { @apply flex w-full min-w-0 flex-col gap-1; }
+  .sidebar-menu-button {
+    @apply flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm ring-sidebar-ring outline-hidden
+      hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2
+      active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50
+      aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:font-medium
+      data-active:text-sidebar-accent-foreground h-8;
+  }
+  .sidebar-menu-button > svg { @apply size-4 shrink-0; }
+  .sidebar-menu-sub { @apply mx-3.5 flex min-w-0 translate-x-px flex-col gap-1 border-l border-sidebar-border px-2.5 py-0.5; }
+  .item-header { @apply flex basis-full items-center justify-between gap-2; }
+  .item-footer { @apply flex basis-full items-center justify-between gap-2; }
+
+  /* 仕事's tree, its rows (M10c: from style.css, in the theme's steps) */
+  /* The tree's indent: one step per level, the same as far as the 4th level and no further (deeper
+     levels stay where the 4th is), so a deep tree does not squeeze a phone's width (2026-12-16). Change
+     the step here only. --tree-d is a row's level as drawn (set on the row, where its --d is). */
+  :root { --tree-indent: 12px; }   /* the same step for a folder's contents and a chat's helpers (2026-12-16, the user) */
+  :is(#todo-modal, .wtree) { & :is(.tnode, .tsession) { --tree-d: min(var(--d, 0), 4); } }
+  @media (min-width: 600px) { :root { --tree-indent: 16px; } }
+  :is(#todo-modal, .wtree) {
+    & .tree.grouped { @apply flex flex-col gap-2.5 border-0; }
+    & .tree.grouped .tgroup { @apply rounded-md text-sidebar-foreground; }   /* no frame, ground or shadow: sidebar-11 has none around a tree (2026-12-16, the user) */
+    & .tnode {
+      display: grid; grid-template-columns: --spacing(4) 1fr auto; @apply items-start gap-2 py-2 pr-2;   /* SidebarMenuButton: gap-2 p-2, its chevron size-4 first (sidebar-11) */
+      height: auto; min-height: --spacing(8);   /* a .sidebar-menu-button's h-8, at least: a branch may have two lines (its 説明) */
+      padding-left: calc(--spacing(2) + var(--tree-d) * var(--tree-indent));
+    }
+    & .tsession { padding-left: calc(var(--tree-d) * var(--tree-indent)); }   /* its row's own px-2 puts its chevron where a branch's is */   /* an item's session, indented as its children */
+    & .tree.arrange .tnode:not([data-id]) { padding-left: calc(--spacing(10) + var(--tree-d) * var(--tree-indent)); }
+    /* An open branch's children hang from a 1px line under its ▶ (a sidebar's nested list; no frames,
+       2026-12-16), from just under the chevron's mark, on the row itself (2026-12-24, the user).
+       .tbox carries the branch's own --d; past the 4th level the line stays put too. Drawn before the rows,
+       so a row's ground (chosen, under the pointer) lies over it. */
+    & .tbox { @apply relative; }
+    & .tbox::before {
+      content: ""; @apply pointer-events-none absolute top-5.5 bottom-0 w-px bg-sidebar-border;   /* SidebarMenuSub's border-l */
+      left: calc(--spacing(4) + min(var(--d, 0), 4) * var(--tree-indent));   /* under the chevron's middle */
+    }
+    & .tbox:has(> .tsession-wrap)::before { @apply top-6.25; }   /* a chat's chevron is a little lower */
+    & .tnode:is(:hover, [data-active]) { @apply relative; }
+    & .tree.arrange .tbox::before { left: calc(--spacing(12.5) + min(var(--d, 0), 4) * var(--tree-indent)); }
+    & .tree.arrange .tbox:has(> .tnode:not([data-id]))::before { left: calc(--spacing(12) + min(var(--d, 0), 4) * var(--tree-indent)); }
+    /* 『この枝から見る』's way down, above the tree: ↑, 全体 › … › the branch */
+    & .tree-path { @apply mb-2 flex flex-wrap items-center gap-1 text-sm text-muted-foreground; }
+    & .tree-path button { @apply min-h-8 rounded-md border-0 bg-transparent px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground; }
+    & .tree-path .tpath-up { @apply min-w-8 border border-input text-foreground; }
+    & .tree-path .tpath-here { @apply px-1.5 font-semibold text-foreground; }
+    & .tnode.tfocus { box-shadow: inset --spacing(0.75) 0 0 var(--color-sidebar-ring); }   /* its ground: data-active (.sidebar-menu-button) */
+    & .tree.arrange .tnode[data-id] { grid-template-columns: --spacing(6.5) --spacing(4) 1fr auto; }
+    & .tree.arrange .tnode[data-id].pick-on { grid-template-columns: --spacing(5.5) --spacing(6.5) --spacing(4) 1fr auto; }   /* ☐ first while picking (the deployment notes) */
+    & .tnode.pick-on .pick-check { @apply mr-0 self-center; }
+    & .tnode.picked { @apply ring-2 ring-inset ring-primary; }
+    & .tnode .tgrip { @apply cursor-grab touch-none select-none self-center px-1.5 text-lg text-muted-foreground; }
+    & .tnode.dragging { @apply relative z-5 bg-accent opacity-90 shadow-md; }
+    & .tnode.drop-before { box-shadow: inset 0 --spacing(0.75) 0 var(--color-ring); }
+    & .tnode.drop-after { box-shadow: inset 0 calc(--spacing(0.75) * -1) 0 var(--color-ring); }
+    & .tnode.drop-into { @apply bg-accent ring-2 ring-inset ring-ring; }
+    & .tnode .tog { @apply -m-2 flex size-8 items-center justify-center border-0 bg-transparent p-0 leading-none text-muted-foreground; }   /* a size-4 chevron, a size-8 place to tap */
+    & .tnode .ticon { @apply relative inline-flex size-4 items-center justify-center align-middle text-base leading-none; }   /* the icon after the chevron: size-4, no box (sidebar-11) */
+    & .tnode.tcan { @apply cursor-pointer; }
+    & .tmain { @apply block min-w-0 leading-relaxed; }
+    & .tmain > * + * { @apply ml-2; }
+    & .tmain > .tdesc {
+      @apply mt-0.5 mb-0.5 cursor-pointer overflow-hidden text-xs leading-normal break-words whitespace-pre-wrap text-muted-foreground line-clamp-2;
+    }
+    /* the 説明 opened, read in full: Typography's paragraph (F3: typography-p's leading-7) at typography-muted's size */
+    & .tmain > .tdesc.open { @apply block overflow-visible line-clamp-none text-sm leading-7 text-foreground; }
+    & .tnode.done .tmain > .tdesc { @apply opacity-70; }
+    & .tt { @apply inline-block max-w-full truncate align-bottom text-sm leading-snug text-sidebar-foreground no-underline; }   /* a menu button's text; font-medium when chosen */
+    & .tnode[data-active] .tt { @apply font-medium; }
+    & .tog > .tchev { @apply size-4 text-muted-foreground transition-transform; }
+    & .tnode .tog.done-toggle { @apply m-0 size-6 shrink-0 rounded-md border border-input bg-transparent text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground; }   /* shadcn outline Toggle: すぐ下の済んだ枝も出す */
+    & .tnode .tog.done-toggle .ic { @apply size-4; }
+    & .tholder { @apply max-w-40 truncate rounded-md px-1 hover:bg-accent hover:text-accent-foreground; }   /* a muted small mark: the chat now works elsewhere */
+    & .tnode.done .tt { @apply text-muted-foreground line-through; }
+    & .tt.tlink::after { content: ""; @apply ml-0.5 inline-block size-3.5 text-link; vertical-align: -0.125em; background-color: currentColor; -webkit-mask: var(--ic-chevron-right) center / contain no-repeat; mask: var(--ic-chevron-right) center / contain no-repeat; }
+    & :is(.tsum, .tvis) { @apply text-xs text-muted-foreground; }
+    & .tball { display: inline; @apply rounded-full bg-card px-2 box-decoration-clone; font-size: inherit; }
+    & .tball.whole { @apply whitespace-nowrap; }   /* a name alone: its › stays beside it */
+    & .tball.k-none, & .tball.k-ext { @apply text-muted-foreground; }
+    & .tball.k-person { @apply text-warn; }
+    & .tball.k-ai { @apply text-link; }
+    & .tball.k-sleep { @apply text-sleep; }
+    & .tball.k-done { @apply text-ok; }
+    & .tbtns .tdate { @apply mr-0.5 self-center text-xs whitespace-nowrap text-muted-foreground opacity-80; }   /* a branch's day: small and faint at the right end */
+  }
+  #todo-modal a.tball { @apply border border-border no-underline; }
+
+  /* The chat (M10c: from style.css, in the theme's steps) */
+  .bubble { @apply relative px-3.5 py-2.5 break-words whitespace-pre-wrap; max-width: 92%; }
+  .bubble-more { @apply absolute top-0.5 right-1 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-sm leading-none text-muted-foreground opacity-45 hover:opacity-100 focus:opacity-100; }
+  .bubble-more::before { content: ""; @apply block; width: 1em; height: 1em; background-color: currentColor; -webkit-mask: var(--ic-ellipsis) center / contain no-repeat; mask: var(--ic-ellipsis) center / contain no-repeat; }
+  .bubble-menu .share-acts button.risky { @apply text-destructive; }   /* 消す…: a destructive item */
+  .bubble.redacted { @apply text-muted-foreground italic; }
+  .bubble.speaking { @apply ring-2 ring-primary/60; }   /* being read aloud */
+  .bubble.user { @apply self-end; }
+  .bubble.user .nosubmit { @apply ml-2 text-xs whitespace-nowrap opacity-75; }   /* sent with 送信, no Enter */
+  .bubble.user .from { @apply font-bold opacity-85; }
+  .bubble.user .as-file { @apply mt-1 block text-xs opacity-75; }
+  .bubble.user.queued { @apply opacity-60; }   /* sent while Claude was busy, not taken yet */
+  .bubble.user .queue-mark { display: none; }
+  .bubble.user.queued .queue-mark { display: inline-block; @apply ml-1; }
+  /* talkto, folded to one line; a tap opens the whole (the deployment notes) */
+  .bubble.talk { @apply py-1; }
+  .bubble.talk-sent { @apply opacity-90; font-family: inherit; }
+  .talk-fold > summary { @apply cursor-pointer list-inside truncate text-xs; }
+  .talk-fold[open] > summary { @apply whitespace-normal; }
+  .talk-fold .talk-full { @apply mt-1.5 whitespace-pre-wrap wrap-anywhere; }
+  .bubble.agent { @apply self-start font-mono text-sm; }
+  .bubble.system { @apply self-center bg-transparent text-xs text-muted-foreground; }
+  /* Tool calls (one line each, a run folded into one): quieter than a reply */
+  :is(.toolline, .toolgroup) { @apply self-start shrink-0 truncate px-1 font-mono text-xs text-muted-foreground; max-width: 92%; }
+  .toolgroup summary { @apply cursor-pointer list-none truncate; }
+  .toolgroup summary::-webkit-details-marker { display: none; }
+  .toolgroup[open] { @apply whitespace-normal; }
+  .toolgroup .tg-body .toolline { @apply max-w-none p-0 whitespace-pre-wrap wrap-anywhere; }
+  .toolline.denied { @apply whitespace-normal text-destructive; }
+  /* ⎇ a fork point (the deployment notes): a line across the chat with links to the other ways from here */
+  .fork-mark { @apply flex flex-wrap items-center justify-center gap-x-3 gap-y-1 self-stretch border-t border-dashed border-muted-foreground px-2 py-1.5 text-xs text-muted-foreground; }
+  /* links in what is said: a long login URL wraps rather than widening the bubble */
+  .bubble a { @apply text-link wrap-anywhere; }
+  /* a link: the text colour + underline (12/18, the user; Typography's, with foreground for primary): the line goes darker on hover */
+  .bubble a, a.jump, .out-page .out-v a, #todo-modal .head a, #board-modal .m-head a.name, :is(#todo-modal, .wtree) .tree-back,
+  .tree-held-list .theld-jump { @apply font-medium text-foreground underline decoration-foreground/50 underline-offset-4 hover:decoration-foreground; }
+  /* the ≡ menu's branch and folder: rows of the menu, not links in words -- DropdownMenuItem's look even as <a> (foreground, no line, accent on hover) */
+  :is(#share-pane, .session-menu) .ties-top .tie-branch, :is(#share-pane, .session-menu) .tie-line a.tie-row { @apply rounded-sm text-sm font-normal text-popover-foreground no-underline outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent; }
+  #top-more-menu a.jump { @apply no-underline; }   /* a menu's item, not a link in words */
+  .bubble.thinking { @apply text-muted-foreground italic; animation: pulse 1.4s ease-in-out infinite; }
+  .bubble img { @apply block max-w-full cursor-pointer rounded-lg; }
+  /* a file that is not a picture (renderAttachment): a card to tap */
+  /* C4 (12/16): card.tsx's Card look (rounded-xl border bg-card text-card-foreground shadow-sm); a file is one line to tap, so
+     its own small padding and row instead of the Card's py-6 and column */
+  .attachment-card { @apply flex max-w-full cursor-pointer items-center gap-2 rounded-xl border bg-card px-3 py-2.5 text-sm text-card-foreground no-underline shadow-sm; }
+  .attachment-icon { @apply shrink-0 text-xl; }
+  .bubble.agent.live { @apply border-l-2 border-primary; }   /* an attach session's tail, still changing */
+  /* what Claude thought: three lines, faded, a tap opens it (flex-shrink 0: #messages is a flex column) */
+  .bubble.agent.thought {
+    @apply shrink-0 cursor-pointer overflow-hidden border border-dashed border-border bg-transparent text-xs leading-snug text-muted-foreground italic;
+    max-height: calc(3 * 1.375em + --spacing(5) + 2px);
+    -webkit-mask-image: linear-gradient(black 65%, transparent); mask-image: linear-gradient(black 65%, transparent);
+  }
+  .bubble.agent.thought > .ic:first-child { @apply mr-1; }
+  .bubble.agent.thought.open { @apply max-h-none; -webkit-mask-image: none; mask-image: none; }
+
+  /* The top bar (M10c: from style.css, in the theme's steps). Scrolls sideways rather than squeezing
+     (2026-11-09); the page's own top never does: what does not fit goes into ⋯ and the tabs narrow
+     (.tight, page.js fitTopHeader, 2026-12-05). */
+  header {
+    @apply flex shrink-0 items-center justify-between gap-3 overflow-x-auto overflow-y-hidden border-b border-border bg-background px-4 py-3 whitespace-nowrap;
+    scrollbar-width: none;
+  }
+  header::-webkit-scrollbar { display: none; }
+  .header-left { @apply flex shrink-0 items-center gap-2.5; }
+  .header-right { @apply flex shrink-0 items-center gap-3; }
+  header h1 { @apply m-0 text-lg; }
+  header .who { @apply cursor-pointer text-xs text-muted-foreground underline decoration-dotted; }   /* a tap logs out (app.js) */
+  header a { @apply text-xs text-muted-foreground no-underline; }
+  #top-header { @apply items-stretch overflow-x-hidden py-0; }
+  #top-header :is(.header-left, .header-right) { @apply self-center; }
+  #top-header .in-more { display: none !important; }
+  #top-header.tight { @apply gap-1.5 px-2.5; }
+  #top-header.tight #tabs .tab { @apply px-2 py-0; }
+  #top-header.tight .header-right { @apply gap-1.5; }
+  #top-header.tight .unlock-badge { @apply ml-0; }
+  #tabs { @apply flex min-w-0 flex-1 gap-1; justify-content: safe center; }
+  :is(#tabs, #ext-slot-tabs) .tab { @apply relative flex min-h-(--tab-h) items-center px-3.5 py-0 text-sm whitespace-nowrap; }   /* the look: .tab-item */
+  #ext-slot-tabs { display: contents; }
+  #tabs .tab .n { @apply ml-1 bg-amber-400 px-1.5 leading-none text-amber-950; font-size: --spacing(2.5); }   /* a small .badge, after the word: never over it */
+  #tabs .tab .n[hidden] { display: none; }
+  #top-more-btn { @apply relative cursor-pointer border-0 bg-transparent px-1.5 py-1 text-xl leading-none text-muted-foreground; }
+  #top-more-btn[hidden] { display: none; }
+  #top-more-btn[aria-expanded="true"] { @apply rounded-full; }
+  #top-more-btn.unlocked::after { content: ""; @apply absolute top-0.5 right-0.5 size-2 rounded-full bg-lock; }   /* a key is open */
+  #top-more-menu { @apply fixed z-50 flex flex-col gap-1; max-width: calc(100vw - --spacing(4)); }   /* its frame: .menu */
+  #top-more-menu[hidden] { display: none; }
+  #top-more-menu :is(button, a.jump) { @apply whitespace-nowrap no-underline; }   /* the look: .menu's rows */
+  #top-more-menu button.on { @apply bg-accent; }
+  #top-more-menu a.jump { @apply text-popover-foreground; }   /* an item, as the buttons: not the link's colour */
+  #top-more-menu .ico { @apply inline-flex w-5 justify-center; }
+  #top-more-menu .ico svg { @apply size-4; }   /* DropdownMenuItem's svg: size-4 */
+  /* a button's own menu laid out in ⋯ (speak.js 音声): its heading, then its buttons; a line over the heading
+     when there are entries above it, as the one under the part (2026-12-06) */
+  #top-more-menu .top-more-head { @apply px-2.5 pt-1 pb-0.5 text-xs text-muted-foreground; }
+  #top-more-menu .top-more-head:not(:first-child) { @apply mt-0.5 border-t border-input pt-1.5; }
+  #top-more-menu .top-more-part { @apply mb-0.5 flex flex-col gap-1 border-b border-input pb-1; }
+  #top-more-menu .top-more-part button[hidden] { display: none; }
+  #top-more-menu .top-more-part button.on { @apply bg-primary/15; }
+  #top-more-menu .top-more-part button.voice.on { @apply bg-destructive; }
+  /* 仕事's views: 木 · 番ごと · 探す · 利用 (its line: .tabs) */
+  #work-views { @apply flex shrink-0 bg-background; }
+  #work-views[hidden] { display: none; }
+  #work-views a { @apply flex min-h-(--tab-h) flex-1 items-center justify-center text-center text-sm whitespace-nowrap; }   /* the look: .tab-item */
+  #work-views .arrange-btn { @apply mx-2 flex-none self-center; }   /* ↕ at the right end of the tabs */
+  #work-views .arrange-btn[hidden] { display: none; }
+  #state-opts { @apply flex basis-full items-center gap-2; }
+  #state-opts[hidden] { display: none; }
+  #state-opts label { @apply text-sm font-medium text-muted-foreground; }
+  #state-opts select { @apply w-auto; }
+  .usage-tabs { @apply mb-3 w-full; }
+  .people-dot { @apply ml-1 inline-block size-2 rounded-full bg-destructive align-top; }
+  .people-dot[hidden] { display: none; }
+  #turn-scope-row { @apply flex shrink-0 px-4 pt-2; }   /* 8px (shadcn Tabs: gap-2) between the tabs above and this row */
+  #turn-scope-row[hidden] { display: none; }
+  #turn-scope-row .tabs { @apply flex-1; }
+  #turn-scope-row .tab-item { @apply min-h-8 flex-1 text-xs; }   /* a small Tabs: the tabs' look, shorter */
+
+  /* The dialogs, the page's pop-ups and its toasts (M10c: from style.css, in the theme's steps) */
+  #start-modal { z-index: 61; }   /* the rest: .dialog-backdrop */
+  :is(#board-modal, #about-modal) { z-index: 60; }
+  :is(#start-modal, #board-modal, #about-modal, .aiza-pop, #start-note)[hidden] { display: none; }
+  :is(#start-modal, .aiza-pop) .box { width: min(--spacing(140), 100%); }   /* the rest: .dialog */
+  .aiza-pop .box { margin-top: 8vh; }
+  :is(#start-modal .start-head, .aiza-pop :is(.pop-head, .desk-head)) { @apply flex items-center gap-2 font-bold; }
+  #start-modal .start-head { @apply mb-2.5; }
+  :is(#start-modal .start-head, .aiza-pop :is(.pop-head, .desk-head)) span { @apply flex-1; }
+  :is(#start-modal .start-head, .aiza-pop) .close { @apply min-h-11 min-w-11 cursor-pointer border-0 bg-transparent text-lg text-foreground; }
+  /* 送る前の確かめの窓 (C4, 12/16: the DOM as it is, CSS only): card.tsx's Card on .out-inner, CardContent's px-6 on it,
+     the title as CardHeader + CardTitle (its gap-6 as the space below), the buttons as the footer */
+  .out-page .out-inner { @apply flex flex-col rounded-xl border bg-card px-6 py-6 text-card-foreground shadow-sm; }
+  .out-page .out-inner > h3 { @apply m-0 mb-6 text-base leading-none font-semibold; }
+  .out-page .out-btns { @apply mt-6; }
+  #start-note { @apply mb-2.5 flex flex-col gap-6 rounded-xl border bg-card px-6 py-6 text-sm text-card-foreground shadow-sm; }   /* card.tsx's Card (C4); CardContent's px-6 on the root */
+  #start-note .what { @apply whitespace-pre-line; }
+  #start-modal #nsb-folder { display: none; }   /* 置く場所 says it */
+  #start-place-row { @apply mb-1.5; }
+  #start-place { @apply min-w-0 flex-1; }
+  #about-btn { @apply flex cursor-pointer items-center border-0 bg-transparent p-0; }
+  #about-btn img { @apply block size-7 rounded-md; }
+  /* ui.ask / ui.confirm and the desk's (pops.js; an extension's page keeps a copy, so the names stay) */
+  .aiza-pop { z-index: 80; }
+  .aiza-pop .pop-text { @apply mt-1 mb-2.5 leading-normal whitespace-pre-wrap; }
+  .aiza-pop .pop-field { @apply my-2 block; }
+  .aiza-pop :is(.pop-field > span, .pop-custom-label) { @apply mb-1 block text-sm whitespace-pre-wrap text-muted-foreground; }
+  .aiza-pop :is(input, textarea, select) { @apply box-border min-h-11 w-full p-2 text-base; }   /* the look: .input's */
+  .aiza-pop .pop-choices { @apply flex flex-wrap gap-1.5; }
+  .aiza-pop .pop-choice { @apply min-h-11 cursor-pointer rounded-lg border border-border bg-secondary px-3 text-foreground; }
+  .aiza-pop .pop-choice.on { @apply border-primary bg-primary font-bold text-primary-foreground; }
+  .aiza-pop .pop-custom-label { @apply mt-2; }
+  .aiza-pop :is(.pop-err, .desk-err) { @apply my-1.5 text-destructive; }
+  .aiza-pop .pop-actions { @apply mt-3 flex flex-wrap justify-end gap-2; }
+  .aiza-pop .pop-actions button { @apply cursor-pointer; }   /* the look: above, as .btn */
+  .aiza-pop .desk-send { font: inherit; @apply min-h-11 cursor-pointer rounded-md border border-primary bg-primary px-5 text-sm font-semibold text-primary-foreground; }
+  #desk-modal { z-index: 79; }
+  #desk-modal .desk-tabs { @apply mt-1 mb-2; }
+  #desk-modal :is(.desk-hint, .desk-pick-note) { @apply my-1 text-sm text-muted-foreground; }
+  #desk-modal .desk-deploy { @apply mt-2; }
+  #desk-modal .desk-deploy[hidden] { display: none; }
+  #desk-modal .desk-pick-label { @apply text-sm; }
+  #desk-modal .desk-actions { @apply mt-2.5 flex items-center gap-2; }
+  #desk-modal .desk-keep { @apply flex-1 text-xs text-muted-foreground; }
+  /* ui.toast: a few seconds at the bottom; an error's, tapped, opens whole; scrolled by hand, they step aside */
+  .aiza-toasts {
+    @apply pointer-events-none fixed left-1/2 flex -translate-x-1/2 flex-col gap-1.5;
+    z-index: 90; transition: opacity 0.2s, width 0.2s;
+    bottom: max(var(--toast-bottom, 0px), calc(--spacing(5) + env(safe-area-inset-bottom, 0px)));
+    width: min(--spacing(89), calc(100vw - --spacing(8)));   /* Sonner's --width, 356px */
+  }
+  .aiza-toasts.aside { @apply right-2 left-auto translate-x-0 opacity-45; width: min(45vw, --spacing(65)); }
+  /* a note: shadcn's Toaster (sonner.tsx at e6e247e855b0: the popover's ground and words, the border, --radius) on
+     Sonner's toast (its styles.css: 16px inside, 6px between, 13px words, a soft shadow); 12/16, the user */
+  .aiza-toast { @apply pointer-events-auto flex cursor-pointer touch-pan-y flex-wrap items-center gap-1.5 rounded-lg border bg-popover p-4 text-popover-foreground; font-size: --spacing(3.25); box-shadow: var(--shadow-toast); }
+  .aiza-toast:has(> .toast-key:focus-visible) { @apply ring-3 ring-ring/50; }   /* the note's ring while its button has the keyboard focus */
+  /* Tooltip (shadcn's TooltipContent: foreground on background, 12px, rounded-md, in the top layer) */
+  .aiza-tooltip { @apply pointer-events-none fixed inset-auto m-0 w-fit max-w-xs rounded-md border-0 bg-foreground px-3 py-1.5 text-xs text-balance text-background; }
+  .aiza-toast > .ic { @apply -order-1 size-4 self-start; }   /* the error's mark, before the words */
+  .aiza-toasts.aside .aiza-toast { @apply px-2.5 py-1.5 text-xs; }
+  .aiza-toast > span:not(.ic) { @apply block min-w-0 flex-1 truncate; }
+  .aiza-toast.open > span:not(.ic) { @apply whitespace-pre-wrap; }
+  .aiza-toast.explanation {
+    /* ⓘ's words: a paragraph of Typography (F3: typography-p's leading-7) */
+    @apply overflow-y-auto overscroll-contain px-4 py-3.5 text-base leading-7;
+    max-height: min(45dvh, calc(100dvh - var(--toast-bottom, 0px) - --spacing(12)));
+  }
+  .aiza-toast.explanation > span:not(.ic) { @apply overflow-visible text-clip whitespace-pre-wrap wrap-anywhere; }
+  .aiza-toast .detail { @apply m-0 mt-1.5 basis-full overflow-auto text-xs whitespace-pre-wrap text-foreground; max-height: 40vh; }
+  .ask-locked { @apply mt-1.5 text-sm text-destructive; }
+  .ask-locked .ask-resend { @apply ml-2; }
+  .ask-sending { @apply mt-1.5 text-sm text-muted-foreground; }
+  /* AI座 とは */
+  #about-modal .box { @apply w-full max-w-136 overflow-auto text-sm leading-relaxed; max-height: calc(100vh - --spacing(8)); }   /* its frame: .dialog */
+  #about-modal .banner { @apply block h-auto w-full rounded-lg; }
+  #about-modal ul { @apply my-3 pl-5; }
+  #about-modal li { @apply mb-1.5; }
+
+  /* 設定 (M10c: from style.css, in the theme's steps): its own page as the chat's, a head and what scrolls under it */
+  #view-auth { display: none; @apply min-h-0 flex-1 flex-col; }
+  #lang-select.input { @apply text-sm; }
+  #claude-auth-section { @apply min-h-0 flex-1 overflow-y-auto p-4; }   /* one ⟳ for every sign-in row */
+  .set-card { @apply mb-3; }   /* the rest: .card */
+  .set-card h3 { @apply m-0 mb-6 flex items-center gap-2 px-6 text-base leading-none font-semibold; }   /* CardHeader + CardTitle */
+  .set-card h3 > span { @apply flex-1; }
+  /* a fold (Accordion): the heading is the row to press, ChevronDown at the right turning over when open; closed, the card is only its heading */
+  .set-card h3.fold-head { @apply w-full cursor-pointer rounded-md select-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none; }
+  .set-card.fold-open > h3 { @apply mb-6; }
+  .set-card:not(.fold-open) > h3.fold-head { @apply mb-0; }
+  .set-card h3 > .fold-ic { @apply ml-auto flex size-4 flex-none text-muted-foreground transition-transform duration-200; }   /* (not the title's flex-1 span) */
+  .fold-ic svg { @apply size-4; }
+  .set-card.fold-open > h3 > .fold-ic { @apply rotate-180; }
+  .set-body[hidden] { display: none; }
+  .set-sub-sec + .set-sub-sec { @apply mt-6 border-t pt-6; }
+  .set-sub { @apply m-0 mb-3 flex w-full items-center justify-start gap-2 text-sm leading-none font-medium; }
+  .set-sub > span:not(.ic) { @apply flex-1; }
+  .set-row { @apply flex min-h-10 items-center justify-between gap-2.5 text-sm; }
+  .set-row > span { @apply text-foreground/85; }
+  #account-row .who { @apply cursor-default no-underline; }
+  .speak-pop.inline { position: static; z-index: auto; box-shadow: none; border: none; background: none; padding: 0; max-width: none; }
+  .set-note { @apply text-xs text-muted-foreground; }
+  #login-list-row { @apply mt-2.5; }
+  /* a sign-in row: its state on top, its buttons at the right under it, every row the same shape (a phone's
+     width cannot hold a name, an address and two buttons on one line) */
+  .auth-row { @apply flex max-w-full min-w-0 flex-col gap-2 rounded-lg bg-muted/50 px-3 py-2.5; }
+  .auth-row + .auth-row { @apply mt-2; }
+  .auth-line { @apply flex items-baseline gap-2; }
+  .auth-row .auth-status-text { @apply flex-1 text-xs break-all text-muted-foreground; }
+  .auth-row .auth-status-text.in { @apply text-foreground; }
+  .auth-row .auth-status-text:is(.out, .warn) { @apply text-warn; }
+  .auth-row .auth-status-text.err { @apply text-destructive; }
+  .auth-row .auth-keys-note { @apply m-0 mt-0.5 block; }
+  .auth-row .auth-label { @apply min-w-22 shrink-0 text-xs text-neutral-500; }
+  .auth-row .auth-sub { @apply m-0 mt-0.5 max-w-full text-xs wrap-anywhere text-neutral-500; }   /* the machines sharing one login */
+  .auth-actions { @apply flex justify-end gap-1.5; }
+  .auth-row button { @apply shrink-0; }   /* the look: .btn */
+  .auth-row a.auth-link { @apply inline-block shrink-0 rounded-md border border-input bg-input/30 px-3 py-1.5 text-xs text-foreground no-underline; }
+  /* root-shell users only (app.js applyCapabilities) */
+  #chrome-kill-all-btn { display: none; }
+  #chrome-kill-all-btn.visible { display: inline-block; }
+
+  /* The patrol bar (the deployment notes, M10c; 12/16 the user): the page's ground with a
+     line over it, ‹ 前 / 次 › as outline buttons (.btn), the choice as .input; 44px targets (2026-12-02) */
+  #patrol-bar {
+    @apply box-border flex min-h-11.5 flex-wrap items-center gap-x-2.5 gap-y-0.5 border-t border-border bg-background px-4 py-1 text-sm text-muted-foreground;
+  }
+  #patrol-bar[hidden] { display: none; }
+  #patrol-bar button { @apply shrink-0 px-4 whitespace-nowrap; }
+  #patrol-bar button:last-child { @apply ml-auto; }
+  #patrol-bar :is(button, select) { @apply min-h-11 min-w-11; }
+  #patrol-bar select { @apply min-w-0 shrink grow-0 basis-auto text-sm; }
+  #patrol-pos { @apply text-foreground tabular-nums; }
+  #patrol-folder { @apply basis-full truncate text-xs leading-tight text-muted-foreground; }
+  @media (max-width: 420px) {
+    #patrol-bar { @apply gap-1 px-2; }
+    #patrol-bar button { @apply px-2.5; }
+    #patrol-bar select { @apply max-w-18; }
+  }
+
+  /* 番ごと as its own page (/todo): the dialog's box is the page's column, the rows near the edges as before */
+  body.todo-page #todo-modal .box { @apply px-4 pt-2; }   /* 8px under the top tabs (shadcn Tabs: gap-2) */
+}
+
+/* The chat's head and the input row (M10c 区画7, 2026-12-15): style.css's #chat-header and #composer,
+   in the theme's steps. The bars' one-mark buttons (.bar-btn: the chat's ⓘ 🎙 🖥️ ☰, the top bar's ⓘ 🎙 ⋯,
+   🔍, the screen's 🤖) are button.tsx's ghost, size icon (12/16 the user), a 44px tap area around it; on, button.toggle's look (style.css) as before. */
+@layer components {
+  #chat-header { @apply flex items-center gap-2.5 border-b border-border bg-background px-4 py-2.5; }
+  #chat-header .back { @apply border-0 bg-transparent px-1 py-0.5 text-xl text-muted-foreground no-underline; }
+  .dot { @apply mr-1.5 inline-block size-2 rounded-full; }   /* a session's state */
+  #chat-header .dot { @apply -my-2 mr-0 -ml-0.5 p-2; }   /* bigger than the 8px dot: a tap lands on it */
+  #chat-label { @apply -my-1.5 min-w-0 flex-auto cursor-pointer truncate py-1.5; }   /* up to the buttons; a tap: the patrol bar */
+  #chat-header .owner-badge { @apply text-xs text-muted-foreground; }
+  .mic-ico { @apply block size-5; }   /* the mic drawn in the text colour */
+  :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn {
+    @apply relative ml-0 flex-none text-base leading-normal text-foreground;   /* the look: .btn ghost icon (B2) */
+    &[hidden] { display: none; }
+    &::before { content: ""; @apply absolute top-1/2 left-1/2 h-11 -translate-x-1/2 -translate-y-1/2; width: max(100%, --spacing(11)); }
+    & .mic-ico { @apply size-4.5; }
+  }
+  #chat-header button.tips-btn.bar-btn { @apply ml-auto; }   /* starts the right-hand group */
+  #chat-header button.share-btn.shared { @apply bg-ok/30; }   /* shared with someone, the pane open or not */
+  #chat-header button.speak-btn { @apply select-none; -webkit-touch-callout: none; touch-action: manipulation; }   /* a long press: its menu */
+  #chat-header .pause-mark { @apply absolute -right-0.5 -bottom-0.5 text-xs; }
+  #chat-header .pause-mark[hidden] { display: none; }
+  #screen-wrap button.agents-btn.bar-btn { @apply absolute top-2 right-2.5; }   /* over the screen's corner */
+  #search-toggle-btn { @apply cursor-pointer; }
+
+  #composer { @apply relative flex shrink-0 gap-2 border-t border-border bg-background p-3; }
+  #composer textarea { @apply max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto px-2.5 py-2 text-base leading-snug; }   /* grows to max-h (app.js) */
+  #composer #attach-chat-btn {
+    @apply w-9 min-w-0 flex-none basis-9 cursor-pointer rounded-md border border-border bg-secondary p-0 text-base text-muted-foreground hover:bg-accent;
+    &[hidden] { display: none; }
+  }
+  /* 実行 (text + Enter) and 送信 (text only, no Enter): .btn default (B2, 12/16 the user) */
+  #composer button#send-btn { @apply h-10 self-end px-3; &.hidden { display: none; } }   /* as tall as the round button, on its line */
+  #composer button#run-btn {
+    @apply flex size-10 flex-none items-center justify-center self-end p-0 text-2xl leading-none;
+    border-radius: 50%;   /* a circle (test_page_compose_controls reads 50%) */
+    /* its mark large, in the circle's middle (12/16 the user): ↑ 24px, the interrupt's square 16px */
+    & > span { @apply flex size-6 items-center justify-center; }
+    & > span > .ic { @apply size-6; vertical-align: 0; }
+    &.interrupt > span, &.interrupt > span > .ic { @apply size-4; }
+    &.interrupt svg { @apply fill-current; }   /* the stop square filled, a little smaller (12/16 the user) */
+  }
+}
+
+/* Card: shadcn/ui's, its className strings copied as they are from github.com/shadcn-ui/ui
+   apps/v4/registry/new-york-v4/ui/card.tsx at e6e247e855b0 (2026-12-16, the user). Card on the root, CardTitle / CardDescription on their parts;
+   where the parts are not wrapped (the AI's question, the side question), CardContent's px-6 is on the root.
+   CardHeader's two auto rows, and its two columns when it holds an action, are written out (no arbitrary values
+   here). The 要判断 card: a header with the title and its buttons as the CardAction (C2). */
+@layer components {
+  .card-ui, .bubble.ask, .status-card, .btw-card, .root-card { @apply flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm; }
+  .bubble.ask, .btw-card, .root-card { @apply px-6; max-width: none; }
+  .root-card { @apply gap-3 text-sm; }   /* a band of small cards over the page: their parts closer than gap-6 */
+  .card-header, .status-card-head {
+    @apply grid auto-rows-min items-start gap-2 px-6;
+    grid-template-rows: auto auto;
+    &:has([data-slot="card-action"]) { grid-template-columns: 1fr auto; }
+  }
+  .card-title, .bubble.ask .ask-q, .status-card-what, .btw-title, .root-card-title { @apply leading-none font-semibold; }
+  .card-description, .bubble.ask .ask-from-box, .root-card-effect, .root-card-note { @apply text-sm text-muted-foreground; }
+  .card-action, .status-card-act { @apply col-start-2 row-span-2 row-start-1 self-start justify-self-end; }
+  .card-content { @apply px-6; }
+  .card-footer { @apply flex items-center px-6; }
+  .status-card { @apply mt-1 mb-2.5; }
+  .status-card-head { @apply items-center; }
+  .status-card-act { @apply flex gap-2; }
+  .status-card.folded { @apply py-2; }   /* folded: the title alone, small */
+  /* 新着↓: button.tsx's default, size sm, rounded-full (12/16, the user) */
+  #new-msg-btn { @apply rounded-full shadow-md; }
+}
+
+/* Buttons and pop-ups as shadcn/ui's (2026-12-16, the user). What a press or a long press opens (the ⋯ menus, ☰'s pane, 🎙's menu, the pickers)
+   is a Popover; the button that opened it keeps its own look, on the accent ground while open (data-state=open's
+   bg-accent), as a toggle that is on (aria-pressed). Voice mode keeps its red (the microphone is listening).
+   Important: the menus' and buttons' own rules (style.css, outside the layers) would win otherwise. */
+@layer components {
+  :is(#top-more-menu, .row-acts, #todo-modal .tmenu, .wtree .tmenu, #name-results .tmenu, #share-pane.visible, .audio-menu, .speak-pop, #slash-pick, #ref-pick) {
+    @apply rounded-md! border! border-border! bg-popover! text-popover-foreground! shadow-md!;
+  }
+  button:is([aria-expanded="true"], [aria-pressed="true"]):not(.tab-item, .fold-row, .row-more, .rel-tog, [role="tab"]) { @apply bg-accent! text-accent-foreground!; }
+  .row-more[aria-expanded="true"]::before { @apply bg-accent!; }
+  button.toggle.on:is(#voice-btn, #audio-btn, .voice) { background-color: var(--danger) !important; @apply text-white!; }
+}
+
+@keyframes pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+
+/* An icon in the page's words (icons.js, 2026-12-16: the emoji as Lucide icons): the size of the letters
+   around it, in their colour. The emoji stays inside as hidden text (copying, textContent). */
+@layer components {
+  .ic { display: inline-block; width: 1.1em; height: 1.1em; vertical-align: -0.2em; flex: none; position: relative; }
+  .ic > svg { display: block; width: 100%; height: 100%; }
+  .ic-t { @apply sr-only; }
+  :is(.folder-row .label, .fold-row) > .ftog { @apply size-4 items-center justify-center; }   /* a size-4 chevron's place, the same in a folder and a fold (folder_icon_alignment) */
+  .ftog > .ic { @apply size-4!; vertical-align: 0; }   /* the open/closed chevron before the icon (sidebar-11) */
+  /* button.tsx's [&_svg] parts (svg: pointer-events-none shrink-0, size-4 when it has no size-*; xs: size-3), here
+     after .ic so they size aiza's icon box (.ic, 1.1em) too, and in :where -- the lists above hold ids, so written
+     there their size-4 out-ranked xs's size-3 (12/16, the user) */
+  :where(.btn, :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn, #composer :is(#send-btn, #run-btn), .audio-menu button, .out-page .out-btns button:not(.ask-go, .ask-no), .bubble.ask button:not(.ask-send), #todo-modal .head button, :is(#todo-modal, .wtree) .tarrange-row button, .pick-band button, .speak-pop button, button.ttr, .out-page .out-btns button.ask-go, #login-lost button, .bubble.ask button.ask-send, .out-page .out-btns button.ask-no, #key-toolbar button, #cc-bar .cc-btn, :is(#share-pane, .session-menu) :is(.share-save, .share-acts) button, :is(#share-pane, .session-menu, .share-sec) .share-add button, :is(#todo-modal, .wtree, #name-results) .tmenu > button:not(.tadd button), :is(#todo-modal, .wtree) .tadd button, :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) > div > button, :is(#todo-modal, .wtree, #name-results) .tmenu .tpane > button) :is(svg, .ic) { @apply pointer-events-none shrink-0; }
+  :where(.btn, :is(#chat-header, #top-header, #tree-tools, #screen-wrap) button.bar-btn, #composer :is(#send-btn, #run-btn), .audio-menu button, .out-page .out-btns button:not(.ask-go, .ask-no), .bubble.ask button:not(.ask-send), #todo-modal .head button, :is(#todo-modal, .wtree) .tarrange-row button, .pick-band button, .speak-pop button, button.ttr, .out-page .out-btns button.ask-go, #login-lost button, .bubble.ask button.ask-send, .out-page .out-btns button.ask-no, #key-toolbar button, #cc-bar .cc-btn, :is(#share-pane, .session-menu) :is(.share-save, .share-acts) button, :is(#share-pane, .session-menu, .share-sec) .share-add button, :is(#todo-modal, .wtree, #name-results) .tmenu > button:not(.tadd button), :is(#todo-modal, .wtree) .tadd button, :is(#todo-modal .tmenu, .wtree .tmenu, #child-slot) > div > button, :is(#todo-modal, .wtree, #name-results) .tmenu .tpane > button) :is(.ic, svg:not([class*='size-'], .ic > svg)) { @apply size-4; }
+  :where(.btn-xs, button.ttr, #cc-bar .cc-btn, .btn-icon-xs) :is(.ic, svg:not([class*='size-'], .ic > svg)) { @apply size-3; }
+}
+
+/* Typography (F3, 2026-12-16, the user): the classes of shadcn/ui's
+   examples apps/v4/examples/radix/typography-<name>.tsx (e6e247e855b0) as they are, as .type-<name>, and
+   on the outbox .md viewer's text (md-view.html's .md-doc: its headings, paragraphs, quotes, lists and
+   inline code). md-view.css keeps the rest (the bar, code blocks, tables). Arbitrary values as the theme's
+   nearest steps (test_tailwind_css): the inline code's 0.3rem and 0.2rem padding as px-1.25 py-0.75. */
+@layer components {
+  .type-h1, .md-doc h1 { @apply scroll-m-20 text-center text-4xl font-extrabold tracking-tight text-balance; }
+  .type-h2, .md-doc h2 { @apply scroll-m-20 border-b pb-2 text-3xl font-semibold tracking-tight first:mt-0; }
+  .type-h3, .md-doc h3 { @apply scroll-m-20 text-2xl font-semibold tracking-tight; }
+  .type-h4, .md-doc h4 { @apply scroll-m-20 text-xl font-semibold tracking-tight; }
+  .type-p, .md-doc p { @apply leading-7 [&:not(:first-child)]:mt-6; }
+  .type-blockquote, .md-doc blockquote { @apply mt-6 border-l-2 pl-6 italic; }
+  .type-list, .md-doc :is(ul, ol) { @apply my-6 ml-6 list-disc [&>li]:mt-2; }
+  .md-doc ol { @apply list-decimal; }
+  .type-inline-code, .md-doc :not(pre) > code { @apply relative rounded bg-muted px-1.25 py-0.75 font-mono text-sm font-semibold; }
+  .type-lead { @apply text-xl text-muted-foreground; }
+  .type-large { @apply text-lg font-semibold; }
+  .type-small { @apply text-sm leading-none font-medium; }
+  .type-muted { @apply text-sm text-muted-foreground; }
+}

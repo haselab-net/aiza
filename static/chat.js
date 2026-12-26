@@ -9,6 +9,10 @@
 "use strict";
 
   // This file's own elements of the page (only it uses them; from page.js, 2026-11-24).
+  const { ICON: chatIcon, ic: chatIc, icHTML: chatIcHTML, labelNodes: chatLabelNodes, setLabel: setChatLabel } = window.aizaIcons;
+  ui.drawChatLabel = (meta) => {
+    chatLabelEl.replaceChildren(chatLabelNodes(typeIcon(meta) + screenBadge(meta)), meta.label);
+  };
   const composerEl = document.getElementById("composer");
   const chatOwnerBadgeEl = document.getElementById("chat-owner-badge");
   const keyToolbarEl = document.getElementById("key-toolbar");
@@ -38,7 +42,14 @@
   // What the other scripts read about the open session (the deployment notes,
   // 2026-11-24): this one entry instead of the variables themselves. Only read
   // there; the session is opened and closed through open() / close().
+  let composerResponding = false;
+  function setComposerResponding(value) {
+    composerResponding = value;
+    ui.drawComposerAction();
+  }
   const chatNow = {
+    // (send_only: a co-worker of an Email 会話だけ chat only sends text -- no ⏹)
+    get responding() { return composerResponding && !openAskCard() && !currentSessionMeta?.send_only; },
     get id() { return currentSessionId; },
     get preset() { return currentPreset; },
     get meta() { return currentSessionMeta; },
@@ -54,7 +65,7 @@
   let sessionOpenedFromAuth = false;
   // Set once the open login session (claude-login* / codex-login*) has ended:
   // there is nothing left to do in it, so any tap in the chat view goes back
-  // (2026-10-17, user request: having to find ← after logging in was unclear).
+  // (2026-10-17, user request).
   let tapToLeave = false;
   const isLoginPreset = (p) => /^(claude|codex)-login/.test(String(p || ""));
   let currentEventSource = null;
@@ -64,8 +75,13 @@
   // Reset to null on any other event type, so the *next* live_tail starts a
   // new bubble rather than resuming a now-stale one.
   let liveBubbleEl = null;
+  // The open chat's events ended with the passkey window: how to go on once it is open again, or null.
+  // (2026-12-26, the desk: a chat left open over the window's end took texts, and showed neither them nor
+  // the answers till the page was read again -- a tap on it in the list left it as it was, too.)
+  let eventsShut = null;
   // The open session's live events stop (also when the login is lost, page.js).
   function stopSessionEvents() {
+    eventsShut = null;
     if (currentEventSource) currentEventSource.close();
     currentEventSource = null;
   }
@@ -76,8 +92,7 @@
   }
 
   // Auto-scroll only while the reader is already at (or near) the bottom
-  // (2026-10-05, at the user's request: "新着があると自動で一番下にスクロール
-  // してしまうのが不便"). Scrolled up to read something, new output no longer
+  // (2026-10-05, at the user's request). Scrolled up to read something, new output no longer
   // yanks the view down -- the "↓ 新着" button appears instead and takes
   // them there on tap. Must be read BEFORE appending, since the append
   // itself changes scrollHeight.
@@ -88,17 +103,90 @@
   }
   function scrollChatToBottom() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
-    newMsgBtnEl.classList.remove("visible");
+    hideNewMsgBtn();
   }
   // follow: chatNearBottom() as measured before the append.
   function afterChatAppend(follow) {
     if (follow) scrollChatToBottom();
-    else newMsgBtnEl.classList.add("visible");
+    else if (chatNearBottom()) hideNewMsgBtn(); // live output can shrink in place without a scroll
+    else showNewMsgBtn(cardBtnTarget && cardBtnTarget.isConnected && !cardBtnTarget.classList.contains("done") ? cardBtnTarget : null);
   }
-  newMsgBtnEl.addEventListener("click", scrollChatToBottom);
-  messagesEl.addEventListener("scroll", () => {
-    if (chatNearBottom()) newMsgBtnEl.classList.remove("visible");
+
+  // A card's explanation before the card (the deployment notes, 2026-11-30, the
+  // user). Opened at the bottom, a long
+  // explanation left only its tail above the card; now, when Claude's last
+  // words before an open card (past its tool lines) and the card do not fit
+  // on the screen together, the chat is shown from the head of those words,
+  // and the ↓ button reads 「↓ カードへ」 and goes to the card.
+  let cardBtnTarget = null;
+  function showNewMsgBtn(card) {
+    if (!currentSessionId || ui.get().page !== "chat") return;
+    if (!newMsgBtnEl.classList.contains("visible")) {
+      changedMessages.observe(messagesEl, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:["class", "hidden", "open"]});
+      resizedMessages?.observe(messagesEl);
+    }
+    cardBtnTarget = card;
+    setChatLabel(newMsgBtnEl, card ? t("chat.to_card") : t("common.new"));
+    newMsgBtnEl.classList.add("visible");
+  }
+  function hideNewMsgBtn() {
+    changedMessages.disconnect();
+    resizedMessages?.disconnect();
+    cardBtnTarget = null;
+    newMsgBtnEl.classList.remove("visible");
+    setChatLabel(newMsgBtnEl, t("common.new"));
+  }
+  function openAskCard() {
+    return [...messagesEl.querySelectorAll(".bubble.ask:not(.done):not(.sent)")].pop() || null;
+  }
+  // The chat box's words to the open question card, as its その他 (the card's
+  // takeText); false when no question card here takes them (compose.js).
+  function askTakeText(text) {
+    const card = openAskCard();
+    return !!(card && typeof card.takeText === "function" && card.takeText(text));
+  }
+  // Whether the open question card holds a half-made answer; null with no such card (todo.js reportChatView).
+  ui.askDraft = () => {
+    const cards = [...messagesEl.querySelectorAll(".bubble.ask:not(.done):not(.sent)")].filter((c) => c.hasDraft);
+    return cards.length ? cards.some((c) => c.hasDraft()) : null;
+  };
+  function askExplanation(card) {
+    for (let el = card.previousElementSibling; el; el = el.previousElementSibling) {
+      const c = el.classList;
+      if (c.contains("toolline") || c.contains("toolgroup") || c.contains("thought") || c.contains("thinking")) continue;
+      return c.contains("bubble") && c.contains("agent") && !c.contains("live") ? el : null;
+    }
+    return null;
+  }
+  function cardInView(card) {
+    const box = messagesEl.getBoundingClientRect(), r = card.getBoundingClientRect();
+    return r.top < box.bottom - 48 && r.bottom > box.top;
+  }
+  // true: shown from the explanation's head (it and the card are taller than the chat).
+  function showCardExplained(card) {
+    const head = card && askExplanation(card);
+    if (!head) return false;
+    const top = head.getBoundingClientRect().top, bottom = card.getBoundingClientRect().bottom;
+    if (bottom - top <= messagesEl.clientHeight) return false;
+    messagesEl.scrollTop += top - messagesEl.getBoundingClientRect().top - 8;
+    showNewMsgBtn(card);
+    return true;
+  }
+  newMsgBtnEl.addEventListener("click", () => {
+    const card = cardBtnTarget;
+    if (!card || !card.isConnected) { scrollChatToBottom(); return; }
+    card.scrollIntoView({ block: card.offsetHeight <= messagesEl.clientHeight ? "end" : "start" });
+    hideNewMsgBtn();
   });
+  // A folded bubble or a taller viewport can expose the end without firing scroll.
+  function checkNewMessagePosition() {
+    if (!newMsgBtnEl.classList.contains("visible") || !messagesEl.clientHeight) return;
+    if (chatNearBottom() || (cardBtnTarget && (!cardBtnTarget.isConnected || cardInView(cardBtnTarget)))) hideNewMsgBtn();
+  }
+  const changedMessages = new MutationObserver(checkNewMessagePosition);
+  const resizedMessages = window.ResizeObserver ? new ResizeObserver(checkNewMessagePosition) : null;
+  messagesEl.addEventListener("scroll", checkNewMessagePosition);
+  messagesEl.addEventListener("transitionend", checkNewMessagePosition);
 
   function addThinkingIndicator() {
     removeThinkingIndicator();
@@ -107,7 +195,7 @@
     div.id = "thinking-indicator";
     div.textContent = t("chat.thinking");
     const follow = chatNearBottom();
-    messagesEl.appendChild(div);
+    bottomInsert(div);
     if (follow) scrollChatToBottom();
   }
 
@@ -169,8 +257,7 @@
     }
   }
 
-  // Markdown tables (2026-10-05, at the user's request: Claude Code writes
-  // them often and they read badly as raw pipes on a phone) are the one
+  // Markdown tables (2026-10-05, at the user's request) are the one
   // block-level construct rendered for real: a "| a | b |" header line
   // immediately followed by a "|---|:--:|" separator line, then every
   // following line that still contains a "|". Built with DOM calls like the
@@ -213,8 +300,7 @@
     return wrap;
   }
 
-  // Fenced code blocks (2026-10-31, at the user's request: box-drawing
-  // diagrams in Claude's replies came out ragged). They are laid out as a
+  // Fenced code blocks (2026-10-31, at the user's request). They are laid out as a
   // terminal would: no wrapping (the block scrolls sideways instead of the
   // bubble's pre-wrap folding long lines), and every non-ASCII character in
   // a fixed cell -- 2ch for East Asian wide/fullwidth characters and emoji,
@@ -244,7 +330,7 @@
       }
     });
     flushAscii();
-    // Copy button (2026-11-20, the user: コマンドをコピペしやすいように).
+    // Copy button (2026-11-20, the user).
     // It sits on a wrapper so it stays put while the block scrolls sideways.
     const wrap = document.createElement("div");
     wrap.className = "md-code-wrap";
@@ -264,7 +350,7 @@
 
   function copyCodeText(text, btn) {
     const done = (ok) => {
-      btn.textContent = ok ? "✓" : "✗";
+      btn.replaceChildren(chatIc(ok ? chatIcon.done : chatIcon.failed, ok ? "✓" : "✗"));
       btn.classList.toggle("ok", ok);
       setTimeout(() => { btn.textContent = "⧉"; btn.classList.remove("ok"); }, 1500);
     };
@@ -517,6 +603,7 @@
     screenVisible = on;
     screenWrapEl.classList.toggle("visible", on);
     screenBtn.classList.toggle("active", on);
+    screenBtn.setAttribute("aria-pressed", on ? "true" : "false");
     // agentsBtn now floats inside #screen-wrap (2026-08-28), so it's
     // unreachable once this closes -- force the agents pane closed with it
     // rather than leaving it open with no way to close it.
@@ -540,11 +627,21 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cols: computeScreenCols(), rows: computeScreenRows() }),
     }).catch(() => {});
+    refreshScreen();
+  }
+  // The pane as it is now. The panel otherwise only follows the stream's
+  // "screen" pushes, which are not replayed: a page that slept or lost its
+  // stream kept an old screen (2026-11-29: a question already answered still
+  // showed). So also when the stream (re)opens, the page wakes, or a card
+  // is answered.
+  function refreshScreen() {
+    if (!screenVisible || !currentSessionId) return;
     const still = ui.ticket("session");   // (the deployment notes) not another session's screen
     api(sessionPath(currentSessionId, "/screen", currentOwner))
-      .then((r) => { if (screenVisible && still() && r.text) applyScreen(r.text); })
+      .then((r) => { if (screenVisible && still() && typeof r.text === "string") applyScreen(r.text); })
       .catch(() => {});
   }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshScreen(); });
 
   screenBtn.addEventListener("click", () => setScreenVisible(!screenVisible));
 
@@ -640,6 +737,7 @@
     agentsVisible = on;
     agentsPaneEl.classList.toggle("visible", on);
     agentsBtn.classList.toggle("active", on);
+    agentsBtn.setAttribute("aria-pressed", on ? "true" : "false");
     stopAgentsPoll();
     if (!on) return;
     currentAgentId = null;
@@ -691,8 +789,8 @@
       // as the whole document already gets the browser's own native
       // pinch-zoom/pan/scroll for free, no custom viewer code needed
       // (2026-08-19, at the user's request).
-      img.addEventListener("click", () => window.open(url, "_blank"));
-      div.appendChild(img);
+      // a link to it (the deployment notes): long-press and a new tab are the browser's own
+      div.appendChild(imgLink(url, img));
       return;
     }
     if (kind === "folder") {
@@ -702,22 +800,22 @@
       // page (own tab, same "give it the whole screen" reasoning as
       // model3d below) that walks it one level at a time via
       // GET .../outbox-dirs, rather than a same-page modal.
-      const btn = document.createElement("button");
+      // a link to its page (the deployment notes), in a tab of its own as before
+      const btn = document.createElement("a");
       btn.className = "attachment-card";
+      btn.target = "_blank"; btn.rel = "noopener";
+      const params = new URLSearchParams({ session: sessionId, dir: filename, name: label });
+      if (currentOwner) params.set("owner", currentOwner);
+      btn.href = `${window.aizaBase}/agents/outbox-browse.html?${params}`;
       btn.innerHTML = `<span class="attachment-icon"><span class="dir-icon"></span></span><span class="attachment-name"></span>`;
       btn.querySelector(".attachment-name").textContent = label;
-      btn.addEventListener("click", () => {
-        const params = new URLSearchParams({ session: sessionId, dir: filename, name: label });
-        if (currentOwner) params.set("owner", currentOwner);
-        window.open(`${window.aizaBase}/agents/outbox-browse.html?${params}`, "_blank");
-      });
       div.appendChild(btn);
       return;
     }
     if (kind === "model3d") {
       const btn = document.createElement("button");
       btn.className = "attachment-card";
-      btn.innerHTML = `<span class="attachment-icon">🧊</span><span class="attachment-name"></span>`;
+      btn.innerHTML = `<span class="attachment-icon">${chatIcHTML(chatIcon.model3d, "🧊")}</span><span class="attachment-name"></span>`;
       btn.querySelector(".attachment-name").textContent = label;
       // A new tab, not a same-page modal: opening a 3D model this way gives
       // an orbit/zoom-capable viewer the whole screen instead of fighting
@@ -747,10 +845,18 @@
     // silently showing nothing.
     const a = document.createElement("a");
     a.href = url;
+    // An .md opens readable (the deployment notes): the viewer page, with the raw
+    // text and the download one tap away there.
+    const md = /\.(md|markdown)$/i.test(label) || /\.(md|markdown)$/i.test(filename);
+    if (md) {
+      const p = new URLSearchParams({ session: sessionId, file: filename, name: label });
+      if (currentOwner) p.set("owner", currentOwner);
+      a.href = `${window.aizaBase}/agents/md-view.html?${p}`;
+    }
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     a.className = "attachment-card";
-    a.innerHTML = `<span class="attachment-icon">📄</span><span class="attachment-name"></span>`;
+    a.innerHTML = `<span class="attachment-icon">${md ? chatIcHTML(chatIcon.note, "📝") : chatIcHTML(chatIcon.file, "📄")}</span><span class="attachment-name"></span>`;
     a.querySelector(".attachment-name").textContent = label;
     div.appendChild(a);
   }
@@ -761,6 +867,7 @@
     div.className = "bubble agent thought";
     div.title = t("chat.thinking_tap_all");
     setTextWithLinks(div, text);
+    div.prepend(chatIc(chatIcon.btw));
     speechSource.set(div, text); // read only when tapped (resumeSpeaking)
     div.addEventListener("click", (e) => {
       if (e.target.closest("a")) return;
@@ -774,39 +881,290 @@
   // paged in, so both are remembered by id.
   const askEls = new Map();
   const askDone = new Map();
-  function askShowDone(div, done) {
-    div.classList.add("done");
-    setTimeout(updateStatusCard, 0);
+  // Answers aiza has but the hook has not yet handed to Claude ("ask_sent",
+  // the deployment notes, 2026-11-29, the user):
+  // shown as 届いた・Claude 待ち, the buttons off, until "ask_done".
+  const askSent = new Map();
+  function askShowSent(div, ev) {
+    if (div.classList.contains("done")) return;
+    div.classList.add("sent");
+    unpinAsk(div);
     for (const el of div.querySelectorAll("button, input")) el.disabled = true;
+    for (const n of div.querySelectorAll(".ask-locked, .ask-sending")) n.remove();
+    const clear = askPendClear.get(ev.ask_id);
+    if (clear) clear();
     let note = div.querySelector(".ask-note");
     if (!note) { note = document.createElement("div"); note.className = "ask-note"; div.appendChild(note); }
-    const how = { phone: t("chat.answered"), terminal: t("chat.answered_on_terminal"), timeout: t("chat.timed_out_answer_on_terminal") }[done.how] || t("chat.closed");
-    note.textContent = done.text ? `${how}: ${done.text}` : how;
+    note.textContent = ev.text ? `${t("chat.ask_sent_waiting")}: ${ev.text}` : t("chat.ask_sent_waiting");
   }
+  // Each history page can contain the closing event before we load its card.
+  let askEndedThrough = 0;
+  function endSessionCards(ev) {
+    askEndedThrough = Math.max(askEndedThrough, Number(ev.seq) || 0);
+    for (const [id, div] of askEls) {
+      if (!div.independentGate && !div.classList.contains("done") &&
+          (!ev.seq || !div.askSeq || div.askSeq <= ev.seq)) {
+        closeAsk({ ask_id: id, how: "stopped" });
+      }
+    }
+  }
+  function markAskOrphan(ev) {
+    if (!askDone.has(ev.ask_id)) closeAsk({ ask_id: ev.ask_id, how: ev.how || "orphan" });
+  }
+  function markAskSent(ev) {
+    if (askDone.has(ev.ask_id)) return;
+    askSent.set(ev.ask_id, ev);
+    const div = askEls.get(ev.ask_id);
+    if (div) askShowSent(div, ev);
+  }
+  function askShowDone(div, done) {
+    div.classList.remove("sent");
+    div.classList.add("done", "ask-inactive");
+    div.setAttribute("aria-disabled", "true");
+    div.takeText = null;
+    for (const q of div.querySelectorAll(".missing")) q.classList.remove("missing");
+    unpinAsk(div);
+    div.classList.toggle("unused", done.how === "unused");
+    setTimeout(updateStatusCard, 0);
+    for (const el of div.querySelectorAll("button, input")) el.disabled = true;
+    for (const n of div.querySelectorAll(".ask-locked, .ask-sending")) n.remove();
+    let note = div.querySelector(".ask-note");
+    if (!note) { note = document.createElement("div"); note.className = "ask-note"; div.appendChild(note); }
+    // by_name: a write share's partner answered (the server's name for them, 2026-12-11)
+    const how = {
+      phone: done.by_name ? t("chat.answered_by", { name: done.by_name }) : t("chat.answered"),
+      terminal: t("chat.answered_on_terminal"),
+      timeout: t("chat.timed_out_answer_on_terminal"),
+      unused: t("chat.ask_unused"),
+      stopped: t("chat.ask_stopped"),
+      unverified: t("chat.ask_unverified"),
+      orphan: t("chat.can_no_longer_answered"),
+      to_text: t("chat.ask_to_text"),
+      gone: t("chat.can_no_longer_answered"),
+    }[done.how] || t("chat.closed");
+    note.textContent = done.text && ["phone", "terminal", "unused"].includes(done.how)
+      ? `${how}: ${done.text}` : how;
+  }
+  const askPendClear = new Map();
+  // A question's half-made answer (picks and words), in this tab's sessionStorage until the card is
+  // over: a card drawn again has it back, and when the card became words unanswered it goes to the box.
+  const askDrafts = new Map();        // ask id -> { key, get, set, clear, toBox }
+  const askGoing = new Set();         // draft keys whose answer is on its way: send() sees to them, in any view
+  const askDraftKey = (sessionId, owner, askId) => `aiza-ask-draft:${owner || ""}:${sessionId}:${askId}`;
+  const askDraftRead = (key) => {
+    try { const v = JSON.parse(ui.copies.get(key)); return Array.isArray(v) ? v : null; } catch (e) { return null; }
+  };
+  const askDraftDrop = (key) => ui.copies.drop(key);
+  const askPendKey = (sessionId, owner, askId) => `aiza-ask-pending:${owner || ""}:${sessionId}:${askId}`;
+  // [[question, picks, words], ...] as words
+  const askDraftWords = (rows) => rows
+    .filter((r) => Array.isArray(r) && typeof r[0] === "string" && Array.isArray(r[1]) && (r[1].length || r[2]))
+    .map(([q, picks, note]) => `${q}: ${picks.join(", ")}${picks.length && note ? ` — ${t("chat.ask_note_prefix")}` : ""}${note || ""}`).join("\n");
+  function askDraftToBox(sessionId, owner, key, rows) {
+    const text = rows ? askDraftWords(rows) : "";
+    if (!text && ui.copies.waits(key)) return;          // not readable yet: copiesOpen's sweep sees to it
+    if (text) ui.toBox(sessionId, owner, text);
+    askDraftDrop(key);
+    if (text) ui.toast(t("chat.ask_draft_to_box"));
+  }
+  // A chat opened: a half-made answer whose card is not among the events read (it became words long
+  // ago) goes to the box too, unless the events say the card ended another way.
+  function sweepAskDrafts(sessionId, owner) {
+    const head = askDraftKey(sessionId, owner, "");
+    let keys = [];
+    try { keys = Object.keys(sessionStorage).filter((k) => k.startsWith(head)); } catch (e) { /* private mode */ }
+    for (const key of keys) {
+      const id = key.slice(head.length);
+      const done = askDone.get(id);
+      if ((!done && (askEls.has(id) || askOpenIds.has(id))) || askGoing.has(key)) continue;
+      if (done && done.how !== "to_text") askDraftDrop(key);
+      else askDraftToBox(sessionId, owner, key, askDraftRead(key));
+    }
+    for (const id of askDone.keys()) if (!askEls.has(id)) ui.copies.drop(askPendKey(sessionId, owner, id));
+    askSwept = head;
+  }
+  let askOpenIds = new Set();         // cards still open, also ones above what is loaded (events/page's open_asks)
+  let askSwept = null;                // the chat (its draft keys' head) whose first page has been swept
+  window.addEventListener("aiza-window-open", () => {
+    const again = eventsShut;
+    eventsShut = null;
+    if (again) again();
+  });
+  // The passkey window is known to be open: what was kept of this chat and waited for that comes back.
+  window.addEventListener("aiza-copies-open", () => {
+    ui.boxCopiesOpen();                 // first: words from a card go after them
+    for (const div of askEls.values()) div.copiesOpen?.();
+    if (currentSessionId && askSwept === askDraftKey(currentSessionId, currentOwner, "")) sweepAskDrafts(currentSessionId, currentOwner);
+  });
+  // A card over that is not drawn here: what was kept of it goes the same way.
+  function dropUndrawnAsk(ev) {
+    if (!currentSessionId || renderingHistory) return;      // (a page of history: sweepAskDrafts)
+    ui.copies.drop(askPendKey(currentSessionId, currentOwner, ev.ask_id));
+    const key = askDraftKey(currentSessionId, currentOwner, ev.ask_id);
+    if (askGoing.has(key)) return;
+    if (ev.how === "to_text") askDraftToBox(currentSessionId, currentOwner, key, askDraftRead(key));
+    else askDraftDrop(key);
+  }
+  function askDraftOver(ev) {
+    const d = askDrafts.get(ev.ask_id);
+    if (!d || askGoing.has(d.key)) return;
+    if (ev.how === "to_text") d.toBox();
+    else d.clear();
+  }
+  const ASK_SEND_WAIT = 20000;
   function closeAsk(ev) {
+    askSent.delete(ev.ask_id);
     askDone.set(ev.ask_id, ev);
+    const clear = askPendClear.get(ev.ask_id);
+    if (clear) clear();
     const div = askEls.get(ev.ask_id);
     if (div) askShowDone(div, ev);
+    else dropUndrawnAsk(ev);
+    askDraftOver(ev);
   }
   function renderAsk(div, sessionId, ev) {
     div.className = "bubble ask";
+    div.askSeq = ev.seq;
+    div.independentGate = !!ev.gate_out;
     askEls.set(ev.ask_id, div);
-    const mine = !currentOwner;
+    if (ev.chat) {
+      // A 会話だけ chat's own question or request (the deployment notes): the box's AI asks, and the
+      // answer goes back to it only -- not one of aiza's own gates (漏洩対策 2026-12-09).
+      const from = document.createElement("div");
+      from.className = "ask-from-box";
+      from.textContent = t("chat.ask_from_box");
+      div.appendChild(from);
+    }
+    // A write share's partner answers too (2026-12-11, the user; 漏洩対策): a question
+    // anywhere, a tool's permission and a plan's approval where the server says so (partner_permit: the
+    // owner's devbox); never an outward action's card. The server checks it all again.
+    const pm = currentSessionMeta || {};
+    const mine = !ev.unverified && (!currentOwner || (currentShareMode === "write" && !ev.gate_out && !pm.send_only
+      && (ev.kind === "question" || !!pm.partner_permit)));
     const owner = currentOwner;
-    const send = async (answer, btn) => {
-      for (const el of div.querySelectorAll("button, input")) el.disabled = true;
-      try {
-        const r = await withUnlockRetry(() => api(sessionPath(sessionId, "/ask", owner), {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          // The card's hash as aiza gave it: the answer is for exactly what
-          // this card shows (漏洩対策 N1).
-          body: JSON.stringify({ ask_id: ev.ask_id, answer, card_hash: ev.card_hash }),
-        }));
-        closeAsk({ ask_id: ev.ask_id, how: "phone", text: r.text });
-      } catch (e) {
-        if (String(e.message).includes("もう答えられません")) closeAsk({ ask_id: ev.ask_id, how: "gone", text: t("chat.can_no_longer_answered") });
-        else { for (const el of div.querySelectorAll("button, input")) el.disabled = false; ui.toast(e.message, { error: true }); }
+    // An answer pressed but not known to have arrived stays in this tab's
+    // sessionStorage until the card closes (the deployment notes, 2026-11-29,
+    // the user). A page read
+    // again shows it on the card with 送り直す.
+    const pendKey = askPendKey(sessionId, owner, ev.ask_id);
+    const pend = {
+      get() { try { const v = ui.copies.get(pendKey); return v ? JSON.parse(v) : null; } catch (e) { return null; } },
+      set(answer) { ui.copies.keep(pendKey, JSON.stringify({ answer, ts: Date.now() })); },
+      clear: () => ui.copies.drop(pendKey),
+    };
+    askPendClear.set(ev.ask_id, pend.clear);
+    const draftKey = askDraftKey(sessionId, owner, ev.ask_id);
+    const draft = {
+      key: draftKey,
+      get: () => askDraftRead(draftKey),
+      set(rows) {
+        if (rows.some((r) => r[1].length || r[2])) ui.copies.keep(draftKey, JSON.stringify(rows));
+        else if (!ui.copies.waits(draftKey)) ui.copies.drop(draftKey);
+      },
+      clear: () => askDraftDrop(draftKey),
+      toBox() {
+        const rows = draft.rows ? draft.rows() : draft.get();
+        draft.rows = null;
+        askDraftToBox(sessionId, owner, draftKey, rows);
+      },
+    };
+    if (ev.kind === "question" && !ev.gate_out) askDrafts.set(ev.ask_id, draft);
+    // An answer pressed, and the card had become words first: an ordinary message (never dropped).
+    const sendLate = async (answer) => {
+      pend.clear();
+      setNote();
+      if (!answer.answers) { draft.toBox(); return; }
+      draft.rows = null;
+      const text = Object.entries(answer.answers).map(([q, a]) => `${q}: ${a}`).join("\n");
+      const sent = await ui.sendCardAnswer(sessionId, owner, text);
+      draft.clear();            // only now: sent, or kept with the box
+      if (sent) ui.toast(t("chat.ask_late_as_text"));
+    };
+    const turned = () => (askDone.get(ev.ask_id) || {}).how === "to_text";
+    const setNote = (cls, text, resend) => {
+      for (const n of div.querySelectorAll(".ask-locked, .ask-sending")) n.remove();
+      if (!text) return;
+      const note = document.createElement("div");
+      note.className = cls;
+      note.textContent = text;
+      if (resend) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ask-resend"; b.textContent = t("chat.ask_resend");
+        b.addEventListener("click", () => send(resend));
+        note.appendChild(b);
       }
+      div.appendChild(note);
+    };
+    // One try of the POST, given up after ASK_SEND_WAIT: a fetch from a page
+    // the phone froze can hang without an answer or an error.
+    const postOnce = (answer) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ASK_SEND_WAIT);
+      return api(sessionPath(sessionId, "/ask", owner), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        // The card's hash as aiza gave it: the answer is for exactly what
+        // this card shows (漏洩対策).
+        body: JSON.stringify({ ask_id: ev.ask_id, answer, card_hash: ev.card_hash }),
+        signal: ctl.signal,
+      }).finally(() => clearTimeout(timer));
+    };
+    const active = () => mine && currentSessionId === sessionId && owner === currentOwner &&
+      askEls.get(ev.ask_id) === div && div.isConnected && !div.matches(".done, .sent");
+    const send = async (answer) => {
+      if (!active() || div.querySelector(".ask-sending")) return;
+      for (const el of div.querySelectorAll("button, input")) el.disabled = true;
+      pend.set(answer);
+      askGoing.add(draftKey);           // to the end of this send, the late message included
+      setNote("ask-sending", t("chat.ask_sending"));
+      try {
+        // Unlock and the HTTP response may finish after a close or a session switch.
+        const r = await withUnlockRetry(() => active() ? postOnce(answer) : null);
+        if (!r && turned()) { await sendLate(answer); return; }
+        if (r && !active()) { draft.clear(); pend.clear(); }      // taken; this view of the card is gone
+        if (!active() || !r) return;
+        askGoing.delete(draftKey);
+        pend.clear();
+        setNote();
+        // waiting: aiza has it, Claude not yet (the hook says when, "ask_done")
+        if (r.waiting) markAskSent({ ask_id: ev.ask_id, text: r.text });
+        else closeAsk({ ask_id: ev.ask_id, how: "phone", text: r.text });
+      } catch (e) {
+        if (e.askToText || turned()) {
+          closeAsk({ ask_id: ev.ask_id, how: "to_text" });
+          await sendLate(answer);
+          return;
+        }
+        if (!active()) return;
+        askGoing.delete(draftKey);
+        if (e.httpStatus === 410 || String(e.message).includes("もう答えられません")) {
+          pend.clear();
+          setNote();
+          closeAsk({ ask_id: ev.ask_id, how: "gone" });
+          return;
+        }
+        for (const el of div.querySelectorAll("button, input")) el.disabled = !mine;
+        if (e.unlockFailed || e.unlockRequired) {
+          // A session that needs the passkey (root, Email) while it is closed
+          // and the passkey was refused: the card stays as it was, says so,
+          // and the next tap asks for the passkey again (the deployment notes,
+          // 2026-11-29, the user).
+          pend.clear();
+          setNote("ask-locked", t("chat.ask_not_sent_locked"));
+        } else if (e.name === "AbortError" || e instanceof TypeError || !e.message || /^5\d\d$/.test(e.message)) {
+          // no answer in time, no connection, or the server's own trouble:
+          // not known to have arrived -- said on the card, kept for 送り直す
+          setNote("ask-locked", t("chat.ask_not_delivered"), answer);
+        } else { pend.clear(); setNote(); ui.toast(e.message, { error: true }); }
+      } finally {
+        askGoing.delete(draftKey);
+        const done = askDone.get(ev.ask_id);      // over another way meanwhile (closeAsk left it to this send)
+        if (done && done.how !== "to_text") { draft.clear(); pend.clear(); }
+      }
+    };
+    const seeEverything = (out) => {
+      const b = mkBtn(t("chat.see_everything"), "ask-opt", () => showOutPage(sessionId, out));
+      b.prepend(chatIc(chatIcon.file, "📄"), " ");
+      return b;
     };
     const mkBtn = (label, cls, fn) => {
       const b = document.createElement("button");
@@ -815,69 +1173,118 @@
       return b;
     };
     const row = () => { const r = document.createElement("div"); r.className = "ask-row"; div.appendChild(r); return r; };
+    // Old log entries have no host card or hash. Keep only bounded, inert
+    // labels from them. Never construct actions or links from that data.
     if (ev.unverified) {
-      // aiza no longer holds this card (it only stands in the chat's log,
-      // which the session can write): its text proves nothing, so no answer
-      // here but "on the terminal".
-      const head = document.createElement("div");
-      head.className = "ask-q";
-      const q0 = ev.kind === "question" && Array.isArray(ev.questions) && ev.questions[0];
-      head.textContent = ev.kind === "question" ? String((q0 && q0.question) || t("chat.ask_unverified_question")) : t("chat.allow_tool_run", { tool: ev.tool || "?" });
-      div.appendChild(head);
-      if (ev.kind !== "question" && ev.summary) {
-        const code = document.createElement("code");
-        code.className = "ask-sum";
-        code.textContent = String(ev.summary);
-        div.appendChild(code);
+      const head = (label) => {
+        const el = document.createElement("div");
+        el.className = "ask-q";
+        el.textContent = label;
+        div.appendChild(el);
+      };
+      const label = (r, text) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ask-opt"; b.disabled = true;
+        b.textContent = text;
+        r.appendChild(b);
+      };
+      if (ev.kind === "question") {
+        const questions = Array.isArray(ev.questions) ? ev.questions.slice(0, 4) : [];
+        if (!questions.length) head(t("chat.ask_unverified_question"));
+        for (const q of questions) {
+          head(typeof q?.question === "string" ? q.question.slice(0, 400) : t("chat.ask_unverified_question"));
+          const r = row();
+          for (const o of Array.isArray(q?.options) ? q.options.slice(0, 8) : []) {
+            if (typeof o?.label === "string") label(r, o.label.slice(0, 120));
+          }
+        }
+      } else {
+        head(t("chat.allow_tool_run", { tool: typeof ev.tool === "string" ? ev.tool.slice(0, 80) : "?" }));
+        if (typeof ev.summary === "string") {
+          const code = document.createElement("code");
+          code.className = "ask-sum";
+          code.textContent = ev.summary.slice(0, 500);
+          div.appendChild(code);
+        }
+        const r = row();
+        label(r, t("common.allow"));
+        if (ev.can_session === true) label(r, t("chat.allow_session"));
+        label(r, t("chat.deny"));
       }
-      const note = document.createElement("div");
-      note.className = "ask-note";
-      note.textContent = t("chat.ask_unverified");
-      div.appendChild(note);
-      if (!ev.gate_out && mine) row().appendChild(mkBtn(t("chat.answer_on_terminal"), "ask-term", () => send({ terminal: true })));
-      const done = askDone.get(ev.ask_id);
-      if (done) askShowDone(div, done);
+      pend.clear();
+      askShowDone(div, askDone.get(ev.ask_id) || { how: "unverified" });
+      if (askDone.has(ev.ask_id)) askDraftOver(askDone.get(ev.ask_id));
       return;
     }
     if (ev.kind === "question") {
-      // One question with one answer: tapping an option sends it. Otherwise
-      // choose (or write) for every question, then one 送る for the whole
-      // card; nothing goes before it (the user, 2026-11-15).
+      // Choose (or write) for every question, then one 送る for the whole
+      // card; nothing goes before it (the user, 2026-11-15). A single
+      // one-answer question no longer goes on a tap (2026-12-04, the user).
       const parts = [];
-      const instant = (ev.questions || []).length === 1 && !ev.questions[0].multiSelect;
       for (const q of ev.questions || []) {
         const head = document.createElement("div");
         head.className = "ask-q";
         head.textContent = q.header ? `${q.header} — ${q.question}` : q.question;
+        // one or any number, in sight (2026-12-04): ○/◉ or ☐/☑ before each
+        // option (style.css); no word by the question (the user)
         div.appendChild(head);
         const r = row();
+        r.classList.add(q.multiSelect ? "ask-check" : "ask-radio");
         const picked = new Set();
+        const showPicked = () => { for (const x of r.querySelectorAll(".ask-opt")) x.classList.toggle("on", picked.has(x.textContent)); };
         for (const o of q.options || []) {
           const b = mkBtn(o.label, "ask-opt", () => {
             if (q.multiSelect) {
               picked.has(o.label) ? picked.delete(o.label) : picked.add(o.label);
-            } else if (instant) {
-              send({ answers: { [q.question]: o.label } });
-              return;
             } else {
               const was = picked.has(o.label);
               picked.clear();
               if (!was) picked.add(o.label);
             }
-            for (const x of r.querySelectorAll(".ask-opt")) x.classList.toggle("on", picked.has(x.textContent));
+            showPicked();
             update();
           });
           if (o.description) b.title = o.description;
           r.appendChild(b);
         }
+        // What each option means, in sight (2026-11-30, the user): a title alone is
+        // never seen on a phone.
+        // An option's preview (a mock-up, code) under its words (2026-12-05).
+        const described = (q.options || []).filter((o) => o.description || o.preview);
+        if (described.length) {
+          const list = document.createElement("dl");
+          list.className = "ask-descs";
+          for (const o of described) {
+            const k = document.createElement("dt"), v = document.createElement("dd");
+            k.textContent = o.label;
+            v.textContent = o.description || "";
+            if (o.preview) {
+              const pre = document.createElement("pre");
+              pre.className = "ask-preview";
+              pre.textContent = String(o.preview);
+              v.appendChild(pre);
+            }
+            list.append(k, v);
+          }
+          div.appendChild(list);
+        }
         const other = document.createElement("input");
         other.type = "text"; other.className = "ask-other"; other.placeholder = t("chat.other_type_press_enter");
         other.addEventListener("input", () => update());
-        div.appendChild(other);
-        parts.push({ q, picked, other, head });
+        // the early form card (the deployment notes form-plan): a choice only, no words
+        if (!ev.gate_out) div.appendChild(other);
+        parts.push({ q, picked, other, head, showPicked });
       }
-      const value = (p) => p.other.value.trim() || [...p.picked].join(", ");
-      const goRow = row();
+      if (ev.gate_out && mine) row().appendChild(seeEverything(ev.gate_out));
+      // Both what is picked and the words (2026-12-04): 「A, B — 注: …」;
+      // only words, the words; only picks, the picks. A multi-select question
+      // picked none is an answer too (2026-12-05, the user): 「(選択なし)」. One-pick questions still need a pick or words.
+      const value = (p) => {
+        const picks = [...p.picked].join(", "), note = p.other.value.trim();
+        if (picks && note) return `${picks} — ${t("chat.ask_note_prefix")}${note}`;
+        return picks || note || (p.q.multiSelect ? t("chat.ask_none_picked") : "");
+      };
+      const goRow = row(); goRow.classList.add("ask-aux");
       const go = mkBtn(t("common.send"), "ask-go ask-send", () => {
         let missing = false;
         for (const p of parts) { const m = !value(p); p.head.classList.toggle("missing", m); missing = missing || m; }
@@ -890,12 +1297,69 @@
       // A phone keyboard's Enter often only confirms the IME: Enter in a box
       // sends only when every question has an answer.
       for (const p of parts) p.other.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); go.click(); }
+        if (e.key === "Enter" && !ui.imeEnter(e)) { e.preventDefault(); go.click(); }
       });
       function update() {
         for (const p of parts) if (value(p)) p.head.classList.remove("missing");
         go.classList.toggle("ready", parts.every(value));
+        if (!mine || ev.gate_out || div.matches(".done, .sent")) return;
+        draft.set(draftRows());
+        ui.askDraftChanged?.();
       }
+      const draftRows = () => parts.map((p) => [p.q.question, [...p.picked], p.other.value.trim()]);
+      const fillDraft = () => {
+        for (const [i, row] of (draft.get() || []).entries()) {
+          const p = parts[i];
+          if (!p || !Array.isArray(row) || row[0] !== p.q.question) continue;
+          for (const l of Array.isArray(row[1]) ? row[1] : []) if ((p.q.options || []).some((o) => o.label === l)) p.picked.add(l);
+          p.other.value = typeof row[2] === "string" ? row[2] : "";
+          p.showPicked();
+          ui.askDraftChanged?.();
+        }
+      };
+      if (mine && !ev.gate_out) {
+        fillDraft();
+        draft.rows = draftRows;
+        div.hasDraft = () => parts.some((p) => p.picked.size || p.other.value.trim());
+        div.fillDraft = () => { if (!div.hasDraft()) { fillDraft(); update(); } };
+      }
+      // Words written in the chat's own box while this card is open are its
+      // その他 (2026-12-05, the user): until then the box's send went past the card, and the
+      // backend took it as 「答えずにチャットで書く」 (ask_dismiss_for_chat),
+      // which Claude Code reports as a rejected tool use. Into the first
+      // question that has no answer yet (or the last), with what is picked;
+      // sent at once when every question then has one.
+      // An empty box's 実行 is the card's 送る (2026-12-06, the user wrote only in
+      // その他 and pressed the box's button: its bare Enter closed the card the
+      // same way).
+      div.takeText = (text) => {
+        if (!mine || div.classList.contains("done") || div.classList.contains("sent")) return false;
+        if (!text.trim()) {
+          if (go.disabled) return false;
+          if (parts.every(value)) go.click();
+          else {
+            for (const x of parts) x.head.classList.toggle("missing", !value(x));
+            div.scrollIntoView({ block: "nearest" });
+            ui.toast(t("chat.ask_answer_card_first"));
+          }
+          return true;
+        }
+        const p = parts.find((x) => !x.picked.size && !x.other.value.trim()) || parts[parts.length - 1];
+        if (!p || p.other.disabled) return false;
+        const had = p.other.value.trim();
+        p.other.value = had ? `${had} ${text.trim()}` : text.trim();
+        update();
+        if (parts.every(value)) go.click();
+        else {
+          for (const x of parts) x.head.classList.toggle("missing", !value(x));
+          div.scrollIntoView({ block: "nearest" });
+          ui.toast(t("chat.ask_text_to_card"));
+        }
+        return true;
+      };
+      // At once, not only after a tap (2026-12-05, the user):
+      // a card of multi-select questions only is ready with nothing picked.
+      update();
     } else {
       const head = document.createElement("div");
       head.className = "ask-q";
@@ -905,18 +1369,30 @@
       code.className = "ask-sum";
       code.textContent = ev.summary || "";
       div.appendChild(code);
+      // A request longer than the summary (a Codex edit's patch): all of it, on demand.
+      if (typeof ev.detail === "string" && ev.detail) {
+        const full = document.createElement("pre");
+        full.className = "ask-detail";
+        full.hidden = true;
+        full.textContent = ev.detail;
+        const see = mkBtn("📄 " + t("chat.see_everything"), "ask-opt", () => { full.hidden = !full.hidden; });
+        row().appendChild(see);
+        div.appendChild(full);
+      }
       // An outward action from the Email box (the deployment notes): everything it
       // would do -- recipients, the whole text, attachments -- on a page.
-      if (ev.gate_out && mine) row().appendChild(mkBtn("📄 " + t("chat.see_everything"), "ask-opt", () => showOutPage(sessionId, ev.gate_out)));
+      if (ev.gate_out && mine) row().appendChild(seeEverything(ev.gate_out));
       const r = row();
-      r.appendChild(mkBtn(t("common.allow"), "ask-go", () => send({ behavior: "allow" })));
-      if (ev.can_session) r.appendChild(mkBtn(t("chat.allow_session"), "ask-opt", () => send({ behavior: "allow", session: true })));
+      // detail_shown: this page showed the whole request (a card with a detail is not allowed without it)
+      const shown = (typeof ev.detail === "string" && ev.detail) ? { detail_shown: true } : {};
+      r.appendChild(mkBtn(t("common.allow"), "ask-go", () => send(Object.assign({ behavior: "allow" }, shown))));
+      if (ev.can_session) r.appendChild(mkBtn(t("chat.allow_session"), "ask-opt", () => send(Object.assign({ behavior: "allow", session: true }, shown))));
       const why = document.createElement("input");
       why.type = "text"; why.className = "ask-other"; why.placeholder = t("chat.reason_denying_optional");
       r.appendChild(mkBtn(t("chat.deny"), "ask-no", () => send({ behavior: "deny", message: why.value.trim() })));
       div.appendChild(why);
     }
-    const foot = row();
+    const foot = row(); foot.classList.add("ask-aux");
     // 「答えずにチャットで書く」 (2026-11-27, the user): as Esc on the terminal
     // -- the card closes, the agent stops, and the box is ready for the
     // message. Not on an outward action's card (the deployment notes): 拒否 is that.
@@ -926,22 +1402,38 @@
       if (box && div.classList.contains("done")) box.focus();
     }));
     if (ev.gate_out) { /* answered here only: the terminal has no say over it */ }
+    else if (ev.chat) { /* 会話だけ: no terminal; the answer goes to the AI only */ }
     else if (!ev.terminal) foot.appendChild(mkBtn(t("chat.answer_on_terminal"), "ask-term", () => send({ terminal: true })));
     else { const n = document.createElement("span"); n.className = "ask-hint"; n.textContent = t("chat.can_also_answer_on_terminal"); foot.appendChild(n); }
-    if (!mine) for (const el of div.querySelectorAll("button, input")) el.disabled = true;
+    if (!mine) { div.classList.add("ask-readonly"); for (const el of div.querySelectorAll("button, input")) el.disabled = true; }
     const done = askDone.get(ev.ask_id);
-    if (done) askShowDone(div, done);
+    if (done) { askShowDone(div, done); pend.clear(); askDraftOver(done); }
+    else if (!ev.gate_out && (pm.stopped || pm.alive === false || (ev.seq && ev.seq <= askEndedThrough))) {
+      closeAsk({ ask_id: ev.ask_id, how: "stopped" });
+    } else if (ev.orphan) markAskOrphan(ev);
+    else if (askSent.has(ev.ask_id)) askShowSent(div, askSent.get(ev.ask_id));
+    else if (mine) {
+      const showKept = () => { const kept = pend.get(); if (kept) setNote("ask-locked", t("chat.ask_not_delivered_before"), kept.answer); };
+      showKept();
+      div.copiesOpen = () => {
+        if (!active() || div.querySelector(".ask-sending, .ask-locked")) return;
+        div.fillDraft?.();
+        showKept();
+      };
+    }
   }
 
   // The full content of an outward action (the deployment notes, 2026-11-20, the
-  // user: カードに宛先と中身の全文を見られるページへのリンク。本人だけ). From
+  // user). From
   // aiza's memory (or the box, checked against the card's hash); every
   // value is shown as text, nothing from it is rendered as HTML.
   async function showOutPage(sessionId, oid) {
+    const still = ui.ticket();
     let d;
     try {
       d = await withUnlockRetry(() => api(`/sessions/${encodeURIComponent(sessionId)}/out/${encodeURIComponent(oid)}`));
     } catch (e) { ui.toast(e.message, { error: true }); return; }
+    if (!still() || currentSessionId !== sessionId) return;
     const box = document.createElement("div");
     box.className = "out-page";
     const inner = document.createElement("div");
@@ -950,6 +1442,21 @@
     const add = (label, text, cls) => {
       const h = document.createElement("div"); h.className = "out-k"; h.textContent = label; inner.appendChild(h);
       const v = document.createElement(cls === "pre" ? "pre" : "div"); v.className = "out-v"; v.textContent = text; inner.appendChild(v);
+    };
+    // the files kept with the action (a post's or workflow's attachments, a form's files), each a download of the kept copy
+    const outFiles = (files, withSelector) => {
+      if (!(files || []).length) return;
+      const h = document.createElement("div"); h.className = "out-k"; h.textContent = t("common.attachments"); inner.appendChild(h);
+      const list = document.createElement("div"); list.className = "out-v"; inner.appendChild(list);
+      files.forEach((x, i) => {
+        const link = document.createElement("a");
+        link.href = `${window.aizaBase}/agents/api/sessions/${encodeURIComponent(sessionId)}/out/${encodeURIComponent(oid)}/att/${i}`;
+        link.textContent = `${x.name}(${x.size} ${t("chat.bytes")}, sha256 ${String(x.sha256 || "").slice(0, 16)})`;
+        link.setAttribute("download", x.name);
+        list.appendChild(link);
+        if (withSelector) list.appendChild(document.createTextNode(` → ${x.selector}`));
+        list.appendChild(document.createElement("br"));
+      });
     };
     const title = document.createElement("h3");
     title.textContent = `${d.tool}(${d.id})`;
@@ -984,25 +1491,39 @@
       });
     } else if (d.kind === "trash") {
       add(t("chat.threads_move_trash"), (a.threads || []).map((x) => `${x.subject || t("chat.no_subject")} — ${x.from || "?"} — ${x.date || ""}(${x.count} ${t("common.messages")}、${x.id})`).join("\n"), "pre");
-    } else if (d.kind === "slack" || d.kind === "discord") {
+    } else if (d.kind === "slack-reaction") {
+      add(t("chat.post"), a.message_url, "pre");
+      add(t("chat.slack_reaction"), ":" + a.emoji + ":", "pre");
+    } else if (d.kind === "slack" || d.kind === "discord" || d.kind === "slackflow") {
       add(t("chat.post"), `${a.channel_url}\n${a.channel ? t("chat.channel_name_declared", { x: a.channel }) : ""}`, "pre");
       if (a.thread_ts) add(t("chat.reply_in_thread"), a.thread_ts, "pre");
-      add(t("common.text"), a.text || "", "pre");
-      if ((a.attachments || []).length) {
-        const h = document.createElement("div"); h.className = "out-k"; h.textContent = t("common.attachments"); inner.appendChild(h);
-        const list = document.createElement("div"); list.className = "out-v"; inner.appendChild(list);
-        a.attachments.forEach((x, i) => {
-          const link = document.createElement("a");
-          link.href = `${window.aizaBase}/agents/api/sessions/${encodeURIComponent(sessionId)}/out/${encodeURIComponent(oid)}/att/${i}`;
-          link.textContent = `${x.name}(${x.size} ${t("chat.bytes")})`;
-          link.setAttribute("download", x.name);
-          list.appendChild(link); list.appendChild(document.createElement("br"));
-        });
-      }
+      if (d.kind === "slackflow") {
+        add(t("chat.slackflow_workflow"), a.workflow || "", "pre");
+        add(t("chat.values_fill_in"), (a.fields || []).map((f) => `${f.label}: ${f.value}`).join("\n"), "pre");
+      } else add(t("common.text"), a.text || "", "pre");
+      outFiles(a.attachments);
+    } else if (d.kind === "form" && a.tab) {
+      // aiza-out form --tab: the tab as it was filled in; hidden and password values only as a hash
+      add(t("chat.sent"), `${a.url || ""}\n${t("chat.form_tab_as_is", { tab: a.tab, title: a.title || "" })}`, "pre");
+      add(t("chat.form_fields_now"), (a.fields || []).map((f) => {
+        const head = `${f.label || f.name || f.id || "?"}${f.name && f.label ? ` [${f.name}]` : ""} (${f.type}${f.disabled ? ", disabled" : ""})`;
+        return `${head}: ${"value" in f ? f.value : t("chat.form_value_hidden", { n: f.value_len, h: String(f.value_sha256 || "").slice(0, 16) })}`;
+      }).join("\n"), "pre");
+      const b = a.button || {};
+      add(t("chat.submit_button"), `${b.text || b.name || b.id || ""} (${a.submit || ""})`);
+    } else if (d.kind === "form-plan") {
+      let host = ""; try { host = new URL(a.url).hostname; } catch (e) { /* shown as written */ }
+      add(t("chat.form_plan_domain"), host);
+      add(t("chat.sent"), a.url || "");
+      add(t("chat.form_plan_purpose"), a.purpose || "", "pre");
+      if (a.fields) add(t("chat.values_fill_in"), a.fields.map((f) => `${f.label || f.selector}: ${f.value}`).join("\n"), "pre");
+      if (d.mode) add(t("chat.form_plan_mode"), String(d.mode) + (d.revoked ? ` — ${t("chat.form_plan_revoked")}: ${d.revoked}` : d.expired ? ` — ${t("chat.form_plan_expired")}` : ""));
     } else if (d.kind === "form") {
+      if (d.via_plan) add(t("chat.form_via_plan"), `${d.via_plan}(${d.mode})`);
       add(t("chat.sent"), a.url || "");
       add(t("chat.values_fill_in"), (a.fields || []).map((f) => `${f.label || f.selector}: ${f.value}`).join("\n"), "pre");
       add(t("chat.submit_button"), a.submit || "");
+      outFiles(a.files, true);
     }
     add(t("common.hash"), d.hash);
     const btns = document.createElement("div"); btns.className = "out-btns"; inner.appendChild(btns);
@@ -1017,8 +1538,20 @@
           close();
         } catch (e) { for (const b of btns.querySelectorAll("button")) b.disabled = false; ui.toast(e.message, { error: true }); }
       };
-      mk(t("common.allow"), "ask-go", () => answer(true));
-      mk(t("chat.do_not_allow"), "ask-no", () => answer(false));
+      // the early card is answered by its choice on the card, not here
+      if (d.kind !== "form-plan") {
+        mk(t("common.allow"), "ask-go", () => answer(true));
+        mk(t("chat.do_not_allow"), "ask-no", () => answer(false));
+      }
+    }
+    if (d.kind === "form-plan" && d.answer === "allow" && (d.mode === 2 || d.mode === 3) && !d.used && !d.revoked && !d.expired) {
+      mk(t("chat.form_plan_revoke"), "ask-no", async () => {
+        try {
+          await withUnlockRetry(() => api(`/sessions/${encodeURIComponent(sessionId)}/out/${encodeURIComponent(oid)}`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revoke: true }) }));
+          close();
+        } catch (e) { ui.toast(e.message, { error: true }); }
+      });
     }
     mk(t("common.close"), "", close);
     box.addEventListener("click", (e) => { if (e.target === box) close(); });
@@ -1034,12 +1567,58 @@
     if (typeof ev.denied === "string") {
       div.className = "toolline denied";
       const why = ev.denied ? t("chat.tool_denied_why", { reason: ev.denied }) : "";
-      div.textContent = `⛔ ${t("chat.tool_denied")}: ${ev.text}${why}`;
+      div.append(chatIc(chatIcon.toolDenied, "⛔"), ` ${t("chat.tool_denied")}: ${ev.text}${why}`);
       div.title = div.textContent;
       return;
     }
     div.className = "toolline";
-    div.textContent = `🔧 ${ev.text}`;
+    div.append(chatIc(chatIcon.toolUsed, "🔧"), ` ${ev.text}`);
+  }
+  // Claude's edit of a file (tool_diff, 2026-12-11; Desktop's Changes): one folded line with the file
+  // and +/−; opened, what changed is fetched from the conversation's log (GET /sessions/<id>/diff, the
+  // owner's only: a shared one sees the line, not what was in the file).
+  function renderDiff(div, sessionId, ev) {
+    div.className = "tool-diff";
+    const d = document.createElement("details");
+    const sum = document.createElement("summary");
+    const name = document.createElement("span");
+    name.className = "td-file";
+    name.textContent = "± " + (ev.file || "?");
+    const add = document.createElement("span");
+    add.className = "td-add"; add.textContent = " +" + (ev.add || 0);
+    const del = document.createElement("span");
+    del.className = "td-del"; del.textContent = " −" + (ev.del || 0);
+    sum.append(name, add, del);
+    d.appendChild(sum);
+    const body = document.createElement("div");
+    body.className = "td-body";
+    d.appendChild(body);
+    div.appendChild(d);
+    if (currentOwner) { d.classList.add("td-locked"); sum.title = t("chat.diff_owner_only"); return; }
+    let loaded = false;
+    d.addEventListener("toggle", () => {
+      if (!d.open || loaded) return;
+      loaded = true;
+      body.textContent = t("chat.diff_loading");
+      api(`/sessions/${encodeURIComponent(sessionId)}/diff?tu=${encodeURIComponent(ev.tu || "")}`).then((r) => {
+        body.replaceChildren();
+        if (r.path) { const p = document.createElement("div"); p.className = "td-path"; p.textContent = r.path; body.appendChild(p); }
+        for (const h of r.hunks || []) {
+          const pre = document.createElement("pre");
+          pre.className = "td-hunk";
+          const head = document.createElement("span"); head.className = "td-head"; head.textContent = h.head + "\n";
+          pre.appendChild(head);
+          for (const ln of h.lines || []) {
+            const sp = document.createElement("span");
+            sp.className = ln.startsWith("+") ? "td-l-add" : ln.startsWith("-") ? "td-l-del" : "td-l-ctx";
+            sp.textContent = ln + "\n";
+            pre.appendChild(sp);
+          }
+          body.appendChild(pre);
+        }
+        if (r.cut) { const c = document.createElement("div"); c.className = "td-cut"; c.textContent = t("chat.diff_cut"); body.appendChild(c); }
+      }).catch(() => { loaded = false; body.textContent = t("chat.diff_gone"); });
+    });
   }
   function toolJoin(div) {
     const prev = div.previousElementSibling;
@@ -1062,8 +1641,9 @@
     }
     group.querySelector(".tg-body").appendChild(div);
     const lines = group.querySelectorAll(".toolline");
-    group.querySelector("summary").textContent =
-      `${lines[lines.length - 1].textContent}  ` + t("chat.n_more", { n: lines.length - 1 });
+    // the last line as it is drawn (its 🔧 an icon), then how many more
+    group.querySelector("summary").replaceChildren(...[...lines[lines.length - 1].childNodes].map((n) => n.cloneNode(true)),
+      "  " + t("chat.n_more", { n: lines.length - 1 }));
   }
 
   function renderEvent(sessionId, ev) {
@@ -1109,7 +1689,7 @@
         liveBubbleEl.className = "bubble agent live";
         chatInsert(liveBubbleEl);
       }
-      setTextWithLinks(liveBubbleEl, ev.text);
+      setTextWithLinks(liveBubbleEl, window.aizaLocalTime.localize(ev.text));
       afterChatAppend(follow);
       return;
     }
@@ -1125,19 +1705,29 @@
       liveBubbleEl = null;
     }
 
-    if (ev.type === "ask_done") {
-      closeAsk(ev);
+    if (ev.type === "session_ended") endSessionCards(ev);
+    if (ev.type === "ask_orphan") { markAskOrphan(ev); return; }
+    if (ev.type === "ask_done" || ev.type === "ask_sent") {
+      if (ev.type === "ask_done") closeAsk(ev); else markAskSent(ev);
+      // The terminal's menu closes now: the screen panel shows it so even
+      // if its live pushes were missed (a page that slept, the deployment notes).
+      if (sessionId === currentSessionId) setTimeout(refreshScreen, 1500);
       return;
     }
     const div = buildBubble(sessionId, ev);
     if (!div) return;
-    if (ev.type === "session_ended" && sessionId === currentSessionId) {
+    // Replaying a previous run must not mark the current run as stopped.
+    // A login can finish before the first page arrives. Its exit is also
+    // the instruction to return to Settings, even on that first page.
+    if (ev.type === "session_ended" && sessionId === currentSessionId &&
+        (!renderingHistory || isLoginPreset(currentPreset))) {
       chatDotEl.className = "dot stopped";
       // A dead session's pane has nothing further to arrive -- see
       // updateUnlockNotice()'s own alive check.
       if (currentSessionMeta) currentSessionMeta.alive = false;
       updateUnlockNotice();
       updateChatResumeBtn();
+      if (currentSessionMeta?.preset === "mail-shell" && currentSessionMeta.launch === "codex") refreshSessions().catch(() => null);
       // A claude-login pane ends exactly when `claude auth login` is done,
       // success or failure -- i.e. this is the moment the auth panel's
       // answer changed, and the user should not have to press ⟳ to find out.
@@ -1154,20 +1744,24 @@
     const follow = chatNearBottom() || (ev.type === "user_message" && !ev.from);
     if (ev.type === "user_message" && ev.queued && !renderingHistory) {
       // Shown at once, then Claude's output still going on its previous turn
-      // goes above it until Claude takes it (2026-11-11, the user: 届いたことは
-      // 早く分かるように表示し、あとでクロードの返事が割り込む形に).
+      // goes above it until Claude takes it (2026-11-11, the user).
       div.classList.add("queued");
+      const wait = chatIc(chatIcon.waiting);
+      wait.classList.add("queue-mark");
+      div.append(wait);
       div.title = t("chat.waiting_claude_take");
       div.dataset.queuedAt = String(Date.now());
-      messagesEl.appendChild(div);
+      bottomInsert(div);
       queuedUserEls.push(div);
     } else if (ev.type === "user_message" && !ev.moved_from) {
-      messagesEl.appendChild(div);
+      bottomInsert(div);
     } else {
       chatInsert(div);
     }
     toolJoin(div);
     afterChatAppend(follow);
+    // A card that comes while following: its explanation from the head (the deployment notes).
+    if (ev.type === "ask" && follow && !renderingHistory && sessionId === currentSessionId) showCardExplained(div);
     return div;
   }
 
@@ -1176,13 +1770,46 @@
   const queuedUserEls = [];
   let renderingHistory = false;
   const QUEUED_GIVE_UP_MS = 10 * 60 * 1000;  // never told it was taken: stop holding the bottom
+  // 回答待ちのカードはいつも一番下 (2026-12-03, the user): a card waiting for an answer stays at the bottom, the
+  // ones waiting in the order they came; whatever comes after (replies, one's messages, talkto lines,
+  // the thinking line) goes in above them. Answered (sent or done), refused or given up, a card stays
+  // where it is then and is in the flow again.
+  const pinnedAskEls = [];
+  const askWaiting = (el) => el.classList.contains("ask") && !el.classList.contains("done") && !el.classList.contains("sent");
+  function prunePinned() {
+    for (let i = pinnedAskEls.length - 1; i >= 0; i--) {
+      if (!pinnedAskEls[i].isConnected || !askWaiting(pinnedAskEls[i])) pinnedAskEls.splice(i, 1);
+    }
+  }
+  // answered: where the flow is then -- above the cards still waiting, below what has come so far
+  function unpinAsk(div) {
+    const i = pinnedAskEls.indexOf(div);
+    if (i < 0) return;
+    pinnedAskEls.splice(i, 1);
+    prunePinned();
+    if (pinnedAskEls.length && div.parentNode === messagesEl
+        && (pinnedAskEls[0].compareDocumentPosition(div) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      messagesEl.insertBefore(div, pinnedAskEls[0]);
+    }
+  }
+  function bottomInsert(el) {
+    prunePinned();
+    if (pinnedAskEls.length) messagesEl.insertBefore(el, pinnedAskEls[0]);
+    else messagesEl.appendChild(el);
+  }
   function chatInsert(el) {
+    if (askWaiting(el)) {
+      prunePinned();
+      messagesEl.appendChild(el);
+      pinnedAskEls.push(el);
+      return;
+    }
     while (queuedUserEls.length && (!queuedUserEls[0].isConnected
            || Date.now() - Number(queuedUserEls[0].dataset.queuedAt) > QUEUED_GIVE_UP_MS)) {
       queuedUserEls.shift().classList.remove("queued");
     }
     if (queuedUserEls.length) messagesEl.insertBefore(el, queuedUserEls[0]);
-    else messagesEl.appendChild(el);
+    else bottomInsert(el);
   }
   function takeQueued(seq) {
     // Claude reads the queue in order: this one and any sent before it.
@@ -1207,6 +1834,9 @@
   const HISTORY_PAGE_LIMIT = 50;
   let oldestLoadedSeq = null;   // seq of the oldest event currently rendered
   const movedSeqs = new Set();  // first copies of queued messages (renderEvent)
+  // tool_diff lines already shown, by tool_use_id: a re-read conversation once added its old edits again
+  // (2026-12-11); those copies stay in the log and are shown once (buildBubble)
+  const diffTus = new Set();
   let hasMoreHistory = false;
   let loadingHistory = false;
   const historyTopEl = document.createElement("div");
@@ -1221,6 +1851,218 @@
   // event does to the open session) and for older history pages alike;
   // null for what draws nothing (live_tail, screen, ask_done and unknown
   // types are handled by the callers or skipped).
+  // ---- 発言を消す (the deployment notes, 2026-11-29, the user's decision) -------------
+  // A message's ⋯ (the owner's sessions; in a shared one, the messages one
+  // wrote oneself -- the owner's backend checks): 「この発言を消す」 replaces it
+  // with 「(利用者の依頼で削除)」 in the chat and its records; then the lines
+  // after it that mention it are offered, to look at and choose.
+  const REDACTED = "(利用者の依頼で削除)";
+  // A message's ⋯ is a menu (2026-12-18, the user): ⎇ ここで分岐 (the deployment notes:
+  // this message and the replies to it go to a new chat of one's own, ui.forkAt) and 消す…, whichever the
+  // message allows; the backends check again. Its ⋯ shows only when one of them is usable.
+  function messageMenu(div, sessionId, ev) {
+    const m = currentSessionMeta;
+    if (typeof ev.seq !== "number") return;
+    const canRedact = !!ev.text && ev.text !== REDACTED && !(currentOwner && !ev.from);
+    const canFork = !!m && !isTalkFrom(ev.from) && (currentOwner ? !!m.fork_ok : !!ui.forkable && ui.forkable(m));
+    if (!canRedact && !canFork) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "bubble-more";   // its ⋯ is drawn by the style: the bubble's text stays the message
+    b.title = t("chat.message_actions");
+    b.setAttribute("aria-label", t("chat.message_actions"));
+    b.setAttribute("aria-haspopup", "menu");
+    // the menu is made at the first tap, outside the bubble (the chat's text styles do not reach it; the top layer)
+    let acts = null;
+    const build = () => {
+      acts = document.createElement("div");
+      acts.className = "row-acts session-menu menu bubble-menu";
+      acts.hidden = true;
+      acts._btn = b;
+      const bar = document.createElement("div");
+      bar.className = "share-save share-acts";
+      acts.appendChild(bar);
+      const item = (label, cls, fn) => {
+        const x = document.createElement("button");
+        x.type = "button";
+        if (cls) x.className = cls;
+        x.textContent = label;
+        x.title = label;
+        x.addEventListener("click", () => fn());
+        bar.appendChild(x);
+      };
+      if (canFork) item(t("chat.fork_from_here"), "", () => ui.forkAt(currentOwner ? m : Object.assign({}, m, { owner: undefined }), ev.seq));
+      if (canFork && currentOwner && ui.forkBusy(m)) bar.lastElementChild.disabled = true;
+      if (canRedact) item(t("chat.redact_item"), "risky", () => redactMessage(div, sessionId, ev));
+      document.body.appendChild(acts);
+      ui.expandedWith(b, acts);
+      acts.addEventListener("click", (e) => { e.stopPropagation(); acts.hidden = true; });
+      for (const k of ["pointerdown", "keydown"]) acts.addEventListener(k, (e) => e.stopPropagation());
+    };
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      for (const x of document.querySelectorAll(".bubble-menu")) if (!x._btn.isConnected) x.remove();   // of bubbles drawn again
+      if (!acts) build();
+      const open = acts.hidden;
+      for (const x of document.querySelectorAll(".row-acts")) x.hidden = true;
+      acts.hidden = !open;
+    });
+    div.appendChild(b);
+  }
+  const redactPost = (sessionId, what, body) => api(sessionPath(sessionId, "/" + what, currentOwner), {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  async function redactMessage(div, sessionId, ev) {
+    const still = ui.ticket();
+    if (!(await ui.confirm(t("chat.redact_confirm"), { title: t("chat.redact_message"), ok: t("chat.redact_ok"), danger: true }))) return;
+    let r;
+    try { r = await redactPost(sessionId, "redact", { seq: ev.seq }); } catch (e) { ui.toast(e.message, { error: true }); return; }
+    div.textContent = REDACTED;
+    div.classList.add("redacted");
+    ui.toast(r.waiting ? t("chat.redact_done_waiting") : t("chat.redact_done"));
+    if (still() && !currentOwner) redactCandidates(sessionId, ev.seq, r.candidates || []);
+  }
+  // A chosen line in a bubble already on screen: its text replaced where it shows.
+  function redactShown(seq, line) {
+    const div = document.querySelector(`#messages [data-seq="${seq}"]`);
+    if (!div || !line) return;
+    const walker = document.createTreeWalker(div, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.nodeValue.includes(line)) n.nodeValue = n.nodeValue.split(line).join(REDACTED);
+    }
+  }
+  // The lines after it that mention its words (and words the user adds): each
+  // with a checkbox; 「選んだ行を消す」 replaces those, then the chat is read again.
+  function redactCandidates(sessionId, seq, first) {
+    const el = ui.pop.open("redact", t("chat.redact_more_title"));
+    const body = el.querySelector(".pop-body"), err = el.querySelector(".pop-err");
+    const hint = document.createElement("p");
+    hint.className = "pop-text";
+    hint.textContent = t("chat.redact_more_hint");
+    const words = document.createElement("input");
+    words.type = "text";
+    words.className = "redact-words";
+    words.placeholder = t("chat.redact_words_placeholder");
+    const find = ui.pop.button(t("chat.redact_find"), "pop-choice");
+    const row = document.createElement("div");
+    row.className = "redact-find-row";
+    row.append(words, find);
+    const list = document.createElement("div");
+    list.className = "redact-list";
+    body.append(hint, row, list);
+    const show = (cands) => {
+      list.textContent = "";
+      if (!cands.length) { const p = document.createElement("p"); p.className = "pop-text"; p.textContent = t("chat.redact_none"); list.appendChild(p); return; }
+      // 選ぶ型 (ui.pick, 2026-12-05): a list made for picking, so always picking -- the check
+      // shows, a tap or a long press picks or drops, a picked one has the frame and ✓
+      for (const c of cands) {
+        const l = document.createElement("div");
+        l.className = "redact-cand pick-on";
+        l.setAttribute("role", "checkbox");
+        l.tabIndex = 0;
+        l.dataset.seq = c.seq; l.dataset.line = c.line;
+        l.dataset.text = c.text;
+        const tx = document.createElement("span");
+        tx.textContent = c.text;
+        const ty = document.createElement("small");
+        ty.textContent = c.type === "user_message" ? t("common.me") : c.type === "agent_output" ? "AI" : c.type;
+        l.append(ty, tx);
+        const set = (on) => { ui.pick.mark(l, on); ui.pick.check(l, on); l.setAttribute("aria-checked", on ? "true" : "false"); count(); };
+        const flip = () => set(!l.classList.contains("picked"));
+        ui.pick.press(l, { onLong: flip, onTap: flip });
+        set(false);
+        list.appendChild(l);
+      }
+      count();
+    };
+    const count = () => {
+      const n = list.querySelectorAll(".redact-cand.picked").length;
+      go.textContent = t("chat.redact_selected") + (n ? ` (${n})` : "");
+      go.disabled = !n;
+    };
+    const go = ui.pop.button(t("chat.redact_selected"), "pop-danger");
+    show(first);
+    find.addEventListener("click", async () => {
+      err.hidden = true;
+      try {
+        const r = await redactPost(sessionId, "redact-candidates", { seq, words: words.value.split(/\s+/).filter(Boolean) });
+        show(r.candidates || []);
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    });
+    // no 閉じる below: the ✕ above closes it (2026-12-06, the user)
+    el.querySelector(".close").addEventListener("click", () => ui.pop.close(el));
+    go.addEventListener("click", async () => {
+      const items = [...list.querySelectorAll(".redact-cand.picked")].map((b) => ({ seq: +b.dataset.seq, line: +b.dataset.line, text: b.dataset.text }));
+      if (!items.length) return;
+      try {
+        const r = await redactPost(sessionId, "redact-lines", { items });
+        ui.pop.close(el);
+        ui.toast(r.waiting ? t("chat.redact_done_waiting") : t("chat.redact_done"));
+        if (currentSessionId === sessionId) for (const it of items) redactShown(it.seq, it.text);
+      } catch (e) { err.textContent = e.message; err.hidden = false; }
+    });
+    el.querySelector(".pop-actions").append(go);
+  }
+
+  // talkto, folded (the deployment notes, 2026-12-02, the user): who, the
+  // branch, the first words; a <details> so a tap opens it.
+  const TALK_HEAD = 48;
+  function isTalkFrom(from) {
+    return typeof from === "string" && ["🔗", "🐝", "🧭", "⤵", "⤴"].some((m) => from.startsWith(m));
+  }
+  // Who a talkto is from or to, by its role (2026-12-06, the user): the
+  // server's 「🐝 協力「名前」」 said in the reader's language; one from before (「🔗 名前」) as it is.
+  const TALK_ROLE_KEY = { peer: "share.tie_peer", helper: "share.tie_helper", lead: "share.tie_lead",
+                          cohelper: "share.tie_cohelper", child: "share.tie_child", parent: "share.tie_parent" };
+  const TALK_ROLE_JA = { 連携: "peer", 協力: "helper", 担当: "lead", 同じ担当の協力: "cohelper", 子: "child", 親: "parent" };
+  function talkWho(from) {
+    const m = /^(?:🔗|🐝|🧭|⤵|⤴) (連携|協力|担当|同じ担当の協力|子|親)(「[^]*」|\([^]*\))$/.exec(from || "");
+    const who = document.createDocumentFragment();
+    if (m) who.append(chatLabelNodes(t(TALK_ROLE_KEY[TALK_ROLE_JA[m[1]]])), m[2]);
+    else {
+      const [mark] = /^[🔗🐝🧭⤵⤴]\uFE0F?/u.exec(from);
+      who.append(chatLabelNodes(mark), from.slice(mark.length));
+    }
+    return who;
+  }
+  // The backend's word when a つながり is made (aiza-backend's TIE_NOTE_HEAD, tie_note): the 🐝 / 🧭 / 🔗
+  // at its head as an icon, the rest as text nodes. Only that head: a mark someone wrote stays.
+  const TIE_NOTE_RE = /^(\[AI座 つながり\] )(🐝(?= 協力: )|🧭(?= 担当: )|🔗(?= 連携: ))/u;
+  function tieNoteNodes(text) {
+    const out = document.createDocumentFragment();
+    const m = TIE_NOTE_RE.exec(text || "");
+    if (m) out.append(m[1], chatLabelNodes(m[2]), text.slice(m[0].length));
+    else out.append(text || "");
+    return out;
+  }
+  function talkNode(text, node) {
+    if (typeof node === "string" && node) return node;
+    const m = /依頼の枝 (n[0-9a-f]{12})/.exec(text || "");
+    return m ? m[1] : "";
+  }
+  function talkHead(text) {
+    const body = String(text || "")
+      .replace(/^\[[🔗🐝🧭⤵⤴][^\]]*\]\s*/u, "")                 // "[🔗「…」から] " (said by the summary)
+      .replace(/\n?[((]依頼の枝 n[0-9a-f]{12}[^\n]*[))]\s*$/, "") // the branch's note (said by the summary)
+      .replace(/\s+/g, " ").trim();
+    return body.length > TALK_HEAD ? body.slice(0, TALK_HEAD) + "…" : body;
+  }
+  function talkFold(div, key, who, text, node) {
+    const d = document.createElement("details");
+    d.className = "talk-fold";
+    const sum = document.createElement("summary");
+    const n = talkNode(text, node);
+    const [before, after] = t(key).split("{who}");
+    sum.append(chatLabelNodes(before), who, chatLabelNodes(after));
+    for (const part of [n ? t("chat.talk_node", { node: n }) : "", talkHead(text)]) {
+      if (part) sum.append(" · " + part);
+    }
+    const full = document.createElement("div");
+    full.className = "talk-full";
+    full.textContent = text || "";
+    d.append(sum, full);
+    div.appendChild(d);
+  }
+
   function buildBubble(sessionId, ev) {
     const div = document.createElement("div");
     if (typeof ev.seq === "number") div.dataset.seq = ev.seq; // jump target for search (jumpToSeq)
@@ -1229,27 +2071,49 @@
       // ev.from is set only when a shared collaborator, not
       // the owner, sent this -- shown as a name prefix so a co-worked
       // session's log stays legible about who typed what.
-      if (ev.from) {
-        const who = document.createElement("span");
-        who.className = "from";
-        who.textContent = `${ev.from}: `;
-        div.appendChild(who);
+      // Older Codex moves lost the sender. Fold the recorded header for display
+      // only, including when the original message is outside this history page.
+      const legacyChild = !ev.from && Number.isInteger(ev.moved_from) && ev.codex_event_id &&
+        /^\[(⤵ 子「[^\r\n]+」)\([a-z-]+\)からの返事 — 利用者の指示ではありません\]\r?\n/u.exec(ev.text || "");
+      if (isTalkFrom(ev.from) || legacyChild) {
+        // a talkto (🔗) or a spawned session's word (⤵): one line, the whole on a tap (the deployment notes)
+        div.classList.add("talk");
+        talkFold(div, "chat.talk_from", talkWho(ev.from || legacyChild[1]), ev.text, ev.node);
+      } else {
+        if (ev.from) {
+          const who = document.createElement("span");
+          who.className = "from";
+          who.textContent = `${ev.from}: `;
+          div.appendChild(who);
+        }
+        div.appendChild(ev.from ? document.createTextNode(ev.text) : tieNoteNodes(ev.text));
       }
-      div.appendChild(document.createTextNode(ev.text));
       // Two different acts land in the same log, so they have to look
       // different: without this marker, a 送信 still sitting unentered in the
       // pane is indistinguishable from one that was already run.
       if (ev.submit === false) {
         const tag = document.createElement("span");
         tag.className = "nosubmit";
-        tag.textContent = t("chat.no_enter");
+        setChatLabel(tag, t("chat.no_enter"));
         div.appendChild(tag);
       }
+      // A long input went to the AI as a file (the deployment notes): the chat
+      // keeps the whole text, this says the AI got its head and the file.
+      if (ev.as_file) {
+        const tag = document.createElement("span");
+        tag.className = "as-file";
+        setChatLabel(tag, t("chat.as_file"));
+        if (ev.as_file.path) tag.title = ev.as_file.path;
+        div.appendChild(tag);
+      }
+      messageMenu(div, sessionId, ev);
     } else if (ev.type === "agent_output") {
       div.className = "bubble agent";
-      setTextWithLinks(div, ev.text);
+      // "resets 9:30am (UTC)" in the reader's zone (the deployment notes); display only
+      setTextWithLinks(div, window.aizaLocalTime.localize(ev.text, { ref: ev.ts ? ev.ts * 1000 : undefined }));
+      messageMenu(div, sessionId, ev);
       const need = needsYouOf(ev.text);
-      if (need !== null) div.dataset.needsYou = need;
+      if (need !== null) { div.dataset.needsYou = need.text; div.dataset.needsMark = need.mark; div.dataset.needsKind = need.kind; }
       if (speakable(currentPreset, ev)) speechSource.set(div, ev.text);
     } else if (ev.type === "agent_thinking") {
       renderThought(div, ev.text);
@@ -1264,8 +2128,7 @@
       img.loading = "lazy";
       img.decoding = "async";
       img.src = imgUrl;
-      img.addEventListener("click", () => window.open(imgUrl, "_blank"));
-      div.appendChild(img);
+      div.appendChild(imgLink(imgUrl, img));
     } else if (ev.type === "attachment") {
       div.className = "bubble agent";
       renderAttachment(div, sessionId, ev.filename, ev.kind, ev.source_filename, ev.mtl);
@@ -1280,16 +2143,44 @@
         : t("chat.session_ended");
     } else if (ev.type === "system") {
       div.className = "bubble system";
+      if (ev.checked) div.dataset.checked = "1";   // ✓ 確認済み: the 要確認 above it is settled
       // A message the server makes carries its key (ev.msg, the deployment notes): said
       // in the reader's language. One saved before keys has only its
       // Japanese text; the known ones are looked up by it.
       const old = !ev.msg && window.aizaI18n.fromText(ev.text);
       const m = ev.msg || (old ? { key: old } : null);
-      div.textContent = m ? t(m.key, m.vars) : (ev.text || "");
+      div.textContent = m ? t(m.key, m.vars) : window.aizaLocalTime.localize(ev.text || "", { ref: ev.ts ? ev.ts * 1000 : undefined });
+      if (!m && TIE_NOTE_RE.test(ev.text || "")) div.replaceChildren(tieNoteNodes(div.textContent));   // not typed in: a card was open
+      if (ev.limit_until) div.classList.add("limit-stop");    // ⏳ the usage limit stopped it (2026-12-11, the user)
+      // a form sent on an early 許可: the whole of it on the owner's page only (漏洩対策 2026-12-10)
+      if (ev.out_page && !currentOwner) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ask-opt"; b.append(chatIc(chatIcon.file, "📄"), " " + t("chat.see_everything"));
+        b.addEventListener("click", () => showOutPage(sessionId, ev.out_page));
+        div.appendChild(document.createElement("br")); div.appendChild(b);
+      }
     } else if (ev.type === "ask") {
       renderAsk(div, sessionId, ev);
     } else if (ev.type === "tool") {
       renderTool(div, ev);
+    } else if (ev.type === "tool_diff") {
+      if (typeof ev.tu === "string") {
+        if (diffTus.has(ev.tu)) return null;
+        diffTus.add(ev.tu);
+      }
+      renderDiff(div, sessionId, ev);
+    } else if (ev.type === "talkto_sent") {
+      // what this session sent by talkto (the deployment notes)
+      div.className = "bubble agent talk talk-sent";
+      // each with its role (to_roles, since 2026-12-06); one from before was a 🔗's
+      const roles = Array.isArray(ev.to_roles) ? ev.to_roles : [];
+      const to = document.createDocumentFragment();
+      (Array.isArray(ev.to) ? ev.to : []).forEach((x, i) => {
+        const key = TALK_ROLE_KEY[roles[i]];
+        to.append(chatLabelNodes(key ? t(key) : "🔗 "), `「${x}」`);
+      });
+      talkFold(div, "chat.talk_to", to.textContent ? to : "?", ev.text, ev.node);
+      messageMenu(div, sessionId, ev);
     } else {
       return null;
     }
@@ -1302,16 +2193,22 @@
   // 「確認しました」 (resuming a stopped session first), 後で only folds it.
   // The next reply or message takes it away. A choice to make comes as an
   // AskUserQuestion card instead (the rule the sessions are given).
-  const NEEDS_YOU_RE = /(?:^|\n)[ \t]*状態[:：][ \t]*要判断[ \t]*(?:[—–-][ \t]*(.*?))?[ \t]*$/;
+  // 要確認・要手伝い too (2026-12-03, 要判断 in three): the card's mark says which
+  // ✓ of a 要確認 sends nothing (2026-12-06, the user): POST /checked makes it 済み (task_checked), the session is not
+  // woken, and the line it leaves takes the card away. 要手伝い still sends, as an
+  // answer is wanted. A write share's partner's ✓ is /checked too (2026-12-11), recorded as theirs.
+  // ✓ of a 要判断 sends nothing either (2026-12-09): it opens the box for the answer.
+  const NEEDS_YOU_RE = /(?:^|\n)[ \t]*状態[:：][ \t]*(要判断|要確認|要手伝い)[ \t]*(?:[—–-][ \t]*(.*?))?[ \t]*$/;
+  const NEEDS_MARK = { 要判断: "🙋 ", 要確認: "👀 ", 要手伝い: "✋ " };
   function needsYouOf(text) {
     const m = NEEDS_YOU_RE.exec(String(text || "").replace(/\s+$/, ""));
-    return m ? (m[1] || "") : null;
+    return m ? { mark: NEEDS_MARK[m[1]], kind: m[1], text: m[2] || "" } : null;
   }
   const statusFolded = new Set();   // "<session>/<seq>" folded with 後で, in this page
   let statusCardEl = null;
   function updateStatusCard() {
-    const last = [...messagesEl.querySelectorAll(".bubble.agent, .bubble.user")].pop();
-    const readOnly = currentShareMode === "read" || !!(currentSessionMeta && currentSessionMeta.read_only);
+    const last = [...messagesEl.querySelectorAll(".bubble.agent, .bubble.user, .bubble.system[data-checked]")].pop();
+    const readOnly = currentShareMode === "read" || !!(currentSessionMeta && (currentSessionMeta.read_only || currentSessionMeta.send_only));
     const askOpen = !!messagesEl.querySelector(".bubble.ask:not(.done)");
     const want = last && last.dataset.needsYou !== undefined && !readOnly && !askOpen && currentSessionId ? last : null;
     if (!want) { if (statusCardEl) { statusCardEl.remove(); statusCardEl = null; } return; }
@@ -1326,33 +2223,65 @@
     el.dataset.key = key;
     const what = document.createElement("span");
     what.className = "status-card-what";
-    what.textContent = "🙋 " + (want.dataset.needsYou || t("chat.needs_you"));
+    what.append(chatLabelNodes(want.dataset.needsMark || "🙋 "), want.dataset.needsYou || t("chat.needs_you"));
     const ok = document.createElement("button");
-    ok.type = "button"; ok.className = "status-card-ok"; ok.textContent = "✓ " + t("chat.status_checked");
+    ok.type = "button"; ok.className = "status-card-ok btn btn-default btn-sm"; ok.append(chatIc(chatIcon.done, "✓"), " " + t("chat.status_checked"));
     const later = document.createElement("button");
-    later.type = "button"; later.className = "status-card-later"; later.textContent = t("chat.status_later");
+    later.type = "button"; later.className = "status-card-later btn btn-outline btn-sm"; later.textContent = t("chat.status_later");
     const fold = (on) => { el.classList.toggle("folded", on); if (on) statusFolded.add(key); else statusFolded.delete(key); };
     later.addEventListener("click", () => fold(true));
     what.addEventListener("click", () => { if (el.classList.contains("folded")) fold(false); });
     const sid = currentSessionId, owner = currentOwner;
     ok.addEventListener("click", async () => {
+      // A 要判断 with no card (2026-12-09, the user via the aiza 担当): sending 「確認しました」
+      // answers nothing, so ✓ only folds the card and opens the box to write the answer in.
+      if (want.dataset.needsKind === "要判断") {
+        fold(true);
+        const box = document.getElementById("text");
+        if (box) { box.scrollIntoView({ block: "nearest" }); box.focus(); }
+        return;
+      }
       ok.disabled = later.disabled = true;
-      const text = t("chat.status_checked_message");
       const here = () => chatNow.id === sid && chatNow.owner === owner;
       try {
+        // An owner-qualified URL can still be the signed-in user's own session.
+        // Never fall through to resume or send, including when /checked fails.
+        if (want.dataset.needsKind === "要確認") {
+          await withUnlockRetry(() => api(sessionPath(sid, "/checked", owner), { method: "POST" }));
+          return;
+        }
+        const text = t("chat.status_checked_message");
+        const sendId = newSendId();
         let to = sid;
-        if (currentSessionMeta && currentSessionMeta.alive === false && here()) to = await resumeToSend(sid, owner, here);
-        await withUnlockRetry(() => api(sessionPath(to, "/messages", to === sid ? owner : null), {
+        const delivery = {};
+        const resumed = !!currentSessionMeta && currentSessionMeta.alive === false && here();
+        if (resumed) to = await resumeToSend(sid, owner, here, delivery);
+        await withUnlockRetry(() => api(sessionPath(to, "/messages", owner), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, submit: true, typed: true, ...(to !== sid ? { wait_ready: true } : {}) }),
+          body: JSON.stringify({ text, submit: true, typed: true, send_id: sendId, ...delivery, ...(resumed ? { wait_ready: true } : {}) }),
         }));
+        const lockNote = el.querySelector(".ask-locked");
+        if (lockNote) lockNote.remove();
       } catch (e) {
         ok.disabled = later.disabled = false;
-        ui.toast(t("chat.could_not_send_checked_err", { err: e.message }), { error: true });
+        if (e.unlockFailed || e.unlockRequired) {
+          // as a card's answer: kept, said in the card, asked again on the next tap
+          let note = el.querySelector(".ask-locked");
+          if (!note) { note = document.createElement("div"); note.className = "ask-locked"; el.appendChild(note); }
+          note.textContent = t("chat.ask_not_sent_locked");
+        } else ui.toast(t("chat.could_not_send_checked_err", { err: e.message }), { error: true });
       }
     });
-    el.append(what, ok, later);
+    // shadcn's Card (12/16, the user): a header with the title and, at its end, the buttons as its action
+    const head = document.createElement("div");
+    head.className = "status-card-head"; head.dataset.slot = "card-header";
+    const act = document.createElement("div");
+    act.className = "status-card-act"; act.dataset.slot = "card-action";
+    what.dataset.slot = "card-title";
+    act.append(ok, later);
+    head.append(what, act);
+    el.append(head);
     if (statusFolded.has(key)) el.classList.add("folded");
     want.after(el);
     statusCardEl = el;
@@ -1362,7 +2291,7 @@
     if (muts.every((m) => [...m.addedNodes, ...m.removedNodes].every((n) => n === statusCardEl || (n.classList && n.classList.contains("status-card"))))) return;
     if (statusCardQueued) return;
     statusCardQueued = true;
-    setTimeout(() => { statusCardQueued = false; updateStatusCard(); }, 0);
+    setTimeout(() => { statusCardQueued = false; updateStatusCard(); ui.drawComposerAction(); }, 0);
   }).observe(messagesEl, { childList: true });
 
   async function loadOlderHistory(limit = HISTORY_PAGE_LIMIT) {
@@ -1378,19 +2307,38 @@
       const prevScrollTop = messagesEl.scrollTop;
       const frag = document.createDocumentFragment();
       for (const ev of page.events) if (typeof ev.moved_from === "number") movedSeqs.add(ev.moved_from);
+      // as the first page draws them: a card waiting is below what comes after it until it is answered
+      const fragPinned = [];
       for (const ev of page.events) {
         if (movedSeqs.has(ev.seq)) continue;
-        if (ev.type === "ask_done") { closeAsk(ev); continue; }
+        if (ev.type === "session_ended") endSessionCards(ev);
+        if (ev.type === "ask_orphan" || ev.type === "ask_done" || ev.type === "ask_sent") {
+          if (ev.type === "ask_orphan") markAskOrphan(ev);
+          else if (ev.type === "ask_done") closeAsk(ev); else markAskSent(ev);
+          const d = askEls.get(ev.ask_id), k = fragPinned.indexOf(d);
+          if (k >= 0) { fragPinned.splice(k, 1); frag.insertBefore(d, fragPinned.find(askWaiting) || null); }
+          continue;
+        }
         const div = buildBubble(sessionId, ev);
-        if (div) { frag.appendChild(div); toolJoin(div); }
+        if (!div) continue;
+        for (let i = fragPinned.length - 1; i >= 0; i--) if (!askWaiting(fragPinned[i])) fragPinned.splice(i, 1);
+        if (askWaiting(div)) { frag.appendChild(div); fragPinned.push(div); continue; }
+        frag.insertBefore(div, fragPinned[0] || null);
+        toolJoin(div);
       }
+      const waiting = [...frag.children].filter(askWaiting);
       messagesEl.insertBefore(frag, historyTopEl.nextSibling);
+      prunePinned();
+      const below = pinnedAskEls[0] || null;
+      for (const d of waiting) messagesEl.insertBefore(d, below);
+      pinnedAskEls.unshift(...waiting);
       // Keeps whatever the user was looking at in place rather than jumping
       // as new content grows the pane above it.
       messagesEl.scrollTop = prevScrollTop + (messagesEl.scrollHeight - prevScrollHeight);
       hasMoreHistory = page.has_more;
       if (page.events.length) oldestLoadedSeq = Math.min(...page.events.map((e) => e.seq));
       setHistoryTopText(hasMoreHistory ? "" : t("common.start_conversation"));
+      placeForkMarks();
       return true;
     } catch (e) {
       setHistoryTopText(t("chat.loading_failed_scroll_try_again"));
@@ -1445,6 +2393,7 @@
       el = find();
     }
     if (!el || sessionId !== currentSessionId) return;
+    el.querySelectorAll("details.talk-fold").forEach((d) => { d.open = true; });
     const ranges = findTermRanges(el, terms);
     if (ranges.length && window.CSS && CSS.highlights && typeof Highlight === "function") {
       CSS.highlights.set("search-term", new Highlight(...ranges));
@@ -1479,20 +2428,92 @@
     el.classList.add("search-hit");
   }
 
+  // ⎇ Fork points (the deployment notes, 2026-12-02, the user): a line 「⎇ ここで分岐」
+  // after the last bubble at or before each point, with links to the other
+  // ways from there (the original, siblings, forks made from here, and every
+  // ancestor's point back to the root). The owner's own view only (the
+  // backend answers no one it is shared with).
+  let forkMarks = [];
+  function loadForkMarks(sessionId) {
+    forkMarks = [];
+    messagesEl.querySelectorAll(".fork-mark").forEach((e) => e.remove());
+    if (currentOwner) return;
+    api(`/sessions/${sessionId}/forks`).then((r) => {
+      if (sessionId !== currentSessionId) return;
+      forkMarks = (r && r.marks) || [];
+      placeForkMarks();
+    }).catch(() => {});
+  }
+  function buildForkMark(m) {
+    const div = document.createElement("div");
+    div.className = "fork-mark";
+    div.dataset.at = m.seq;
+    const head = document.createElement("span");
+    head.className = "fork-head";
+    // the mark ⎇ a little larger than the words (2026-12-05: ⎇ in place of 🌿, a glyph of the text's size)
+    const words = t("chat.fork_here");
+    if (words.startsWith("⎇")) { const ic = document.createElement("span"); ic.className = "fork-ic"; ic.append(chatIc(chatIcon.fork, "⎇")); head.append(ic, words.slice(1)); }
+    else head.textContent = words;
+    div.appendChild(head);
+    for (const l of m.links || []) {
+      if (l.gone) {
+        const x = document.createElement("span");
+        x.className = "fork-gone";
+        x.textContent = t("chat.fork_gone");
+        div.appendChild(x);
+        continue;
+      }
+      const a = document.createElement("a");
+      a.href = "#" + l.id;
+      if (l.archived) a.append(chatIc(chatIcon.archive, "🗄"), " ");
+      a.append(l.label || l.id);
+      if (l.archived) a.title = t("chat.fork_archived");
+      div.appendChild(a);
+    }
+    return div;
+  }
+  function placeForkMarks() {
+    if (!forkMarks.length) return;
+    const tops = [...messagesEl.children].filter((e) => e.dataset && e.dataset.seq !== undefined);
+    for (const m of forkMarks) {
+      if (messagesEl.querySelector(`.fork-mark[data-at="${m.seq}"]`)) continue;
+      if (oldestLoadedSeq !== null && m.seq < oldestLoadedSeq && hasMoreHistory) continue;   // not loaded yet
+      let after = null;
+      for (const b of tops) if (+b.dataset.seq <= m.seq && (!after || +b.dataset.seq >= +after.dataset.seq)) after = b;
+      if (!after) continue;
+      let at = after;
+      while (at.nextElementSibling && at.nextElementSibling.classList.contains("fork-mark")) at = at.nextElementSibling;
+      at.after(buildForkMark(m));
+    }
+  }
+
   async function connectSessionEvents(meta) {
     oldestLoadedSeq = null;
     movedSeqs.clear();
+    diffTus.clear();
     queuedUserEls.length = 0;
+    pinnedAskEls.length = 0;
+    askEls.clear();
+    askDone.clear();
+    askSent.clear();
+    askPendClear.clear();
+    askDrafts.clear();
+    askSwept = null;
+    askOpenIds = new Set();
+    askEndedThrough = 0;
     hasMoreHistory = false;
     loadingHistory = false;
     setHistoryTopText("");
     let since = 0;
     let replayAll = false;
+    const loading = ui.drawer.chatLoadingStatus();
+    messagesEl.appendChild(loading);
     try {
       // host/root/Email sessions need this browser's passkey window just to
       // be read (the deployment notes, 2026-10-09): ask for it here, where
       // the tap that opened the session still counts as a user gesture.
-      const page = await withUnlockRetry(() => api(sessionPath(meta.id, `/events/page?limit=${HISTORY_PAGE_LIMIT}`, currentOwner)));
+      const page = await withUnlockRetry(() => api(sessionPath(meta.id, `/events/page?limit=${HISTORY_PAGE_LIMIT}`, currentOwner)))
+        .finally(() => loading.remove());
       if (meta.id !== currentSessionId) return; // switched sessions while this was in flight
       renderingHistory = true;
       try { for (const ev of page.events) renderEvent(meta.id, ev); } finally { renderingHistory = false; }
@@ -1504,17 +2525,26 @@
       // Only worth saying for an actual (if short) conversation -- a brand
       // new, still-empty session has nothing to mark the "start" of yet.
       setHistoryTopText(!hasMoreHistory && page.events.length ? t("common.start_conversation") : "");
+      loadForkMarks(meta.id);
+      askOpenIds = new Set(Array.isArray(page.open_asks) ? page.open_asks : []);
+      sweepAskDrafts(meta.id, currentOwner);
       if (pendingJumpSeq !== null) {
         const seq = pendingJumpSeq;
         pendingJumpSeq = null;
         await jumpToSeq(meta.id, seq, pendingJumpTerms);
+      } else {
+        // An open card: its explanation from the head, not only the card (the deployment notes).
+        showCardExplained(openAskCard());
       }
     } catch (e) {
       if (e.unlockRequired) {
+        // another chat was opened meanwhile, or this one anew: the refusal is not of what is shown
+        if (meta.id !== currentSessionId || currentEventSource) return;
         setHistoryTopText(t("chat.reading_session_needs_passkey_unlock"));
+        eventsShut = () => openSession(meta);
         autoAskPasskey(`history:${meta.id}`, async () => {
           await ensureUnlocked(e.unlockTier);
-          if (currentSessionId === meta.id) openSession(meta);
+          if (currentSessionId === meta.id && eventsShut) openSession(meta);     // (else "aiza-window-open" has)
         }, null, () => currentSessionId === meta.id);
         return;
       }
@@ -1524,8 +2554,7 @@
       // fetch failing at all should be rare.
     }
     if (meta.id !== currentSessionId) return;
-    // Survives backend restarts (2026-10-06, user report "この会話がチャットに
-    // 出てません"): while aiza-backend restarts the gateway answers this
+    // Survives backend restarts (2026-10-06, user report): while aiza-backend restarts the gateway answers this
     // stream with an error status, and EventSource then gives up for good
     // (readyState CLOSED) -- the chat silently stopped updating until the
     // page was reloaded. On CLOSED, reopen after a short delay from the last
@@ -1540,7 +2569,9 @@
       if (currentEventSource) currentEventSource.close();
       const es = new EventSource(sessionApiUrl(meta.id, `/events?since=${lastSeq}`, currentOwner));
       currentEventSource = es;
+      es.onopen = () => refreshScreen();
       es.onmessage = (e) => {
+        if (currentEventSource !== es || meta.id !== currentSessionId) return;
         let ev;
         try {
           ev = JSON.parse(e.data);
@@ -1554,6 +2585,11 @@
         }
         let el = null;
         try {
+          if (typeof ev.responding === "boolean" && ["response_state", "user_taken"].includes(ev.type))
+            setComposerResponding(ev.responding);
+          if (ev.type === "response_state") return;
+          if (ev.type === "btw") { btwEvent(ev); return; }
+          if (ev.type === "session_ended") setComposerResponding(false);
           el = renderEvent(meta.id, ev);
         } catch (err) {
           console.error("bad event", err);
@@ -1574,7 +2610,12 @@
             await api(sessionPath(meta.id, `/events/page?limit=1`, currentOwner));
           } catch (err) {
             if (err.unlockRequired) {
+              if (currentEventSource !== es || meta.id !== currentSessionId) return;
               setHistoryTopText(t("chat.passkey_unlock_expired_open_again"));
+              eventsShut = () => {
+                setHistoryTopText(!hasMoreHistory && oldestLoadedSeq !== null ? t("common.start_conversation") : "");
+                open();             // from the last one seen
+              };
               return;
             }
             if (err.loginLost) return;   // the login box is up; the reload after logging in reopens it
@@ -1586,34 +2627,28 @@
     open();
   }
 
-  // A session read through the work tree (plan stage 14): its header offers
-  // the two ways to take the work on, as the tree's ⋯ does.
-  const takeBtns = document.createElement("span");
-  takeBtns.id = "take-btns";
+  // A session read through the work tree (plan stage 14): the two ways to take the work on, as the
+  // tree's ⋯ does -- in the chat's ☰ (share.js drawSessionMenu) since 2026-12-08 (the user), not in the bar.
+  let takeLead = null;   // { sid, owner, n }: the branch it leads, once /tree answered
   function showTakeButtons(meta, readOnly) {
-    takeBtns.replaceChildren();
-    if (!takeBtns.parentNode && chatOwnerBadgeEl.parentNode) chatOwnerBadgeEl.after(takeBtns);
+    takeLead = null;
     if (!meta.owner || !readOnly) return;
     const owner = meta.owner, sid = meta.id;
     api("/tree").then((r) => {
       if (currentSessionId !== sid) return;
-      const n = (r.nodes || []).find((x) => x.links && x.links.session === sid && (x.session_owner || x.owner) === owner);
+      const n = ui.trees.places(sid, owner, r).lead;   // the one way (tree.js)
       if (!n) return;
-      const mkb = (label, fn) => {
-        const b = document.createElement("button");
-        b.type = "button"; b.className = "take-btn"; b.textContent = label;
-        b.addEventListener("click", fn);
-        takeBtns.appendChild(b);
-      };
-      mkb("✍ " + t("common.co_work_2"), async () => {
-        try {
-          await api(sessionPath(sid, "/join", owner), { method: "POST" });
-          const metas = await refreshSessions();
-          const m = (metas || lastSessions).find((x) => x.id === sid && x.owner === owner);
-          if (m) openSession(m);
-        } catch (e) { ui.toast(e.message, { error: true }); }
-      });
-      mkb("🤛 " + t("common.take_on"), async () => {
+      takeLead = { sid, owner, n };
+      if (ui.chatMenuRedraw) ui.chatMenuRedraw();
+    }).catch(() => {});
+  }
+  // [{ label, tip, run }] for the ☰ of the open shared chat (empty: none)
+  ui.chatTakeActs = (sid, owner) => {
+    if (!takeLead || takeLead.sid !== sid || takeLead.owner !== owner || currentSessionId !== sid) return [];
+    const n = takeLead.n;
+    return [
+      // (not ✍ 共同作業 by oneself: 2026-12-08, the user's decision -- co-working only by the owner's share)
+      { label: "🤛 " + t("common.take_on"), tip: "tips.c_take", run: async () => {
         if (!(await ui.confirm(t("chat.take_p_on_new_session", { p: n.title })))) return;
         try {
           const r2 = await api("/tree", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1622,15 +2657,58 @@
           const m = (metas || lastSessions).find((x) => x.id === r2.session && !x.owner);
           if (m) openSession(m);
         } catch (e) { ui.toast(e.message, { error: true }); }
-      });
-    }).catch(() => {});
+      } },
+    ];
+  };
+
+  const askNameBtn = document.getElementById("ask-name-btn");
+  askNameBtn.addEventListener("click", () => ui.load("ask").then(() => ui.quickAsk.name(chatNow.meta)));
+  const codexChatLimit = document.createElement("div");
+  codexChatLimit.id = "codex-chat-limit";
+  codexChatLimit.className = "bubble system limit-stop";
+  codexChatLimit.setAttribute("role", "status");
+  codexChatLimit.hidden = true;
+  messagesEl.parentNode.insertBefore(codexChatLimit, messagesEl);
+
+  function showCodexChatLimit(limit) {
+    codexChatLimit.hidden = !limit;
+    if (!limit) return;
+    const when = limit.reset ? new Date(limit.reset * 1000).toLocaleString([], {
+      month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+    }) : null;
+    const label = "⏳ " + (when ? t("limit.codex", { when }) : t("limit.codex_unknown"));
+    if (codexChatLimit.textContent !== label) setChatLabel(codexChatLimit, label);
   }
 
-  function openSession(meta, jumpSeq = null, jumpTerms = []) {
+  async function refreshCodexChatLimit() {
+    if (!currentSessionId || currentOwner || document.hidden) return;
+    if (currentSessionMeta?.preset !== "codex-chat" || currentSessionMeta.tmux_location !== "container" ||
+        currentSessionMeta.read_only) return;
+    const current = currentSessionMeta;
+    try {
+      const data = await api(`/sessions/${encodeURIComponent(current.id)}/codex-usage`);
+      if (current === currentSessionMeta && !currentOwner) showCodexChatLimit(data.limit);
+    } catch (_) { /* keep the last observation on a transient connection error */ }
+  }
+  setInterval(refreshCodexChatLimit, 4000);
+
+  function openSession(meta, jumpSeq = null, jumpTerms = [], fromList = false) {
     // From やること (a voice 「次」 or 「…を開いて」, say): leave it first, so
     // the session gets the app's URL and Back returns to the list.
-    if (todoOn()) return hideTodoView(() => openSession(meta, jumpSeq, jumpTerms));
-    tapToLeave = false;
+    if (todoOn()) return hideTodoView(() => openSession(meta, jumpSeq, jumpTerms, fromList));
+    ui.drawer.cancelChatLoad();
+    if (!isLoginPreset(meta.preset) && meta.preset !== "ask") ui.rememberChat?.(meta);
+    if (fromList && currentSessionId === meta.id && currentOwner === (meta.owner || null) && jumpSeq === null
+        && currentSessionMeta.share_mode === meta.share_mode && currentSessionMeta.read_only === meta.read_only
+        && currentSessionMeta.preset === meta.preset && currentSessionMeta.chat === meta.chat
+        && currentSessionMeta.alive === meta.alive && !eventsShut && ui.drawer.visible()) {
+      showPage("chat");
+      pushSessionHistory();
+      setHash(meta.id);
+      return;
+    }
+    if (currentSessionId && (currentSessionId !== meta.id || currentOwner !== (meta.owner || null))) ui.resetDraft();
+    ui.dismissChat();
     markTaskSeen(meta);  // the deployment notes: a 済み looked at leaves the list
     if (!meta.owner) closeSessionNotifications(meta.id);
     pendingJumpSeq = jumpSeq;
@@ -1641,17 +2719,23 @@
     // hash rather than by tapping it in that list.
     selectMachine(sessionMachine(meta));
     currentSessionId = meta.id;
+    const ownRoot = sessionKind(meta).root && meta.owner === document.getElementById("who")?.textContent?.trim();
+    btwReset(meta.id, ownRoot ? null : meta.owner || null);
     ui.moved("session");
     setTimeout(() => { restoreLoginDraft(meta.id); restoreUnsent(meta); }, 0);
     currentPreset = meta.preset;
+    askNameBtn.hidden = meta.preset !== "ask" || !!meta.owner;   // 💬 聞く's: 名前を付けて一覧へ (ask.js)
     currentSessionMeta = meta;
+    ui.updateDrawerBadge();
     openFolderPath(folderOfSession(meta));
     updateUnlockNotice();
     // Set by refreshSharedWithMe() tagging -- absent (falsy)
     // for one's own sessions, which is the only case sessionPath()/
     // sessionApiUrl() need to tell apart.
     currentOwner = meta.owner || null;
-    chatLabelEl.textContent = typeIcon(meta) + screenBadge(meta) + meta.label;
+    showCodexChatLimit(!currentOwner && meta.codex_limit);
+    refreshCodexChatLimit();
+    ui.drawChatLabel(meta);
     setSessionShare(meta);
     // Read-only: a session shared read-only, or someone else's session on a
     // shared ssh:<machine> adopted only to watch (the deployment notes).
@@ -1667,10 +2751,8 @@
     // something sharing is meant to also grant.
     shareBtn.title = currentOwner ? t("common.save") : t("common.link_share_save");
     updateShareBtnColor();
-    setShareVisible(false);
     chatDotEl.className = `dot ${meta.alive ? "alive" : "stopped"}`;
     messagesEl.innerHTML = "";
-    newMsgBtnEl.classList.remove("visible"); // belonged to the previous session
     messagesEl.appendChild(historyTopEl);
     setHistoryTopText("");
     liveBubbleEl = null;
@@ -1681,8 +2763,10 @@
     // into #chat-header rather than being lost along with this.
     // Both the soft keyboard and the screen panel are about a real pane, so
     // neither applies to the headless preset.
-    const hasPane = !sessionKind(meta).headless && !readOnly;
+    const hasPane = !sessionKind(meta).headless && !sessionKind(meta).chat && !readOnly;
+    setComposerResponding(meta.alive !== false && !meta.waiting && meta.task?.state === "working");
     keyToolbarEl.classList.toggle("visible", hasPane);
+    document.getElementById("attach-chat-btn").hidden = hasPane || !!meta.send_only;   // the key row has its own 📎
     // Watching someone else's pane is what the screen panel is for; a
     // read-only share is the chat log only (the deployment notes).
     screenBtn.style.display = hasPane || meta.read_only ? "" : "none";
@@ -1692,8 +2776,6 @@
     // message or nothing, so 実行 is the only button there.
     sendBtn.classList.toggle("hidden", !hasPane);
     latestScreen = "";
-    setScreenVisible(false);
-    setAgentsVisible(false);
     pushSessionHistory();
     setHash(meta.id);
     updatePatrolBar();
@@ -1705,22 +2787,117 @@
     connectSessionEvents(meta);
   }
 
-  function closeSession() {
+  // An image as a link to itself, opened in a tab of its own (2026-08-19: the browser's pinch-zoom) -- a real
+  // link (the deployment notes), so long-press and a new tab are the browser's own.
+  function imgLink(url, img) {
+    const a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "img-link";
+    a.appendChild(img);
+    return a;
+  }
+
+  // /btw ついでの質問 (the deployment notes, 2026-12-14): the answers in their own cards above the composer, never in
+  // the chat's history; the owner's only. Plain text (textContent): an answer never makes markup.
+  const btwCardsEl = document.getElementById("btw-cards");
+  let btwFor = null;
+
+  function btwReset(sid, owner) {
+    btwFor = owner ? null : sid;
+    btwCardsEl.replaceChildren();
+    btwCardsEl.hidden = true;
+    if (!btwFor) return;
+    api(sessionPath(sid, "/btw", null)).then((r) => {
+      if (btwFor !== sid) return;
+      for (const item of r.items || []) btwShow(item);
+    }).catch(() => {});
+  }
+
+  function btwShow(item) {
+    if (!item || !item.id || !btwFor) return;
+    let card = btwCardsEl.querySelector(`[data-btw="${CSS.escape(item.id)}"]`);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "btw-card";
+      card.dataset.btw = item.id;
+      btwCardsEl.appendChild(card);
+    }
+    const head = document.createElement("div");
+    head.className = "btw-head";
+    const title = document.createElement("span");
+    title.className = "btw-title";
+    title.append(chatIc(chatIcon.btw, "💭"), " " + t("btw.title") + (item.how === "fork" || item.how === "record" ? `(${t(item.how === "fork" ? "btw.how_fork" : "btw.how_record")})` : ""));
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "btw-close";
+    close.textContent = "×";
+    close.title = t("btw.close");
+    close.addEventListener("click", () => {
+      card.remove();
+      syncBtwCards();
+      api(sessionPath(btwFor, "/btw/close", null), { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id }) }).catch(() => {});
+    });
+    head.append(title, close);
+    const q = document.createElement("div");
+    q.className = "btw-q";
+    q.textContent = item.q || "";
+    const a = document.createElement("div");
+    a.className = "btw-a" + (item.state === "failed" ? " btw-failed" : "");
+    a.textContent = item.state === "thinking" ? t("btw.thinking") : (item.a || "");
+    card.replaceChildren(head, q, a);
+    syncBtwCards();
+  }
+
+  // compose.js's own answer to the /btw it sent (the same item the stream brings)
+  document.addEventListener("aiza-btw", (e) => btwEvent(e.detail || {}));
+
+  function btwEvent(ev) {
+    if (!btwFor || currentSessionId !== btwFor) return;
+    if (ev.closed) {
+      btwCardsEl.querySelector(`[data-btw="${CSS.escape(ev.closed)}"]`)?.remove();
+      syncBtwCards();
+    } else btwShow(ev.item);
+  }
+
+  // The list can cover a live chat without closing its stream. Dismiss its
+  // transient UI on either navigation path, never answer or delete a card.
+  function syncBtwCards() {
+    btwCardsEl.hidden = ui.get().page !== "chat" || !btwCardsEl.children.length;
+  }
+  ui.dismissChat = (leavingChat = ui.get().page === "chat") => {
     tapToLeave = false;
+    hideNewMsgBtn();
+    btwCardsEl.hidden = true;
+    setShareVisible(false);
+    setScreenVisible(false);
+    setAgentsVisible(false);
+    closeSpeakPop();
+    closeAudioMenu();
+    ui.dismissRowMenus();
+    ui.dismissChatPops(leavingChat);
+    ui.dismissComposer();
+    for (const box of document.querySelectorAll(".out-page")) box.remove();
+  };
+  ui.subscribe((st, prev) => {
+    if (prev.page === "chat" && st.page !== "chat") ui.dismissChat(true);
+    if (st.page === "chat" && prev.page !== "chat") syncBtwCards();
+  });
+
+  function closeSession() {
+    ui.dismissChat();
+    ui.resetDraft();
     const wentBack = popSessionHistory();
     stopSessionEvents();
     stopSpeaking();
-    closeSpeakPop();
-    closeAudioMenu();
     currentSessionId = null;
+    btwReset(null, null);
     currentOwner = null;
     ui.moved("session");
     setSessionShare(null);
     currentSessionMeta = null;
+    showCodexChatLimit(null);
     updateUnlockNotice();
     keyToolbarEl.classList.remove("visible");
-    setScreenVisible(false);
-    setAgentsVisible(false);
     // Back to the tab it was opened over (the deployment notes): 設定 for a
     // login opened there -- openAuthView() also does the refreshAuthStatus()
     // that case needs ("coming back from a claude-login session is exactly
@@ -1731,7 +2908,6 @@
     ui.tabs.back();
     if (!fromSettings) refreshAuthStatus();
     refreshSessions();
-    refreshTmuxSessions();
     // A finished conversation is itself resumable, and an agent may have
     // created directories -- so both pickers are re-read on the way back.
     refreshWorkdirs(false);

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""aiza-spawn -- start a session of a LOWER kind and hand it work (the deployment notes).
+Like aiza-tree and aiza-session, it appends one JSON line ("spawn") to
+$AIZA_TALKTO and waits for this session's backend to answer in
+talkto_status.jsonl. The backend decides who is asking (by where this
+session's directory is, not by anything written here) and what may be made.
+"""
+import os as _aiza_os  # aigw-legacy: sessions started before the rename (2026-11-23) only have AIGW_*
+for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
+    _aiza_os.environ.setdefault("AIZA_" + _k[5:], _aiza_os.environ[_k].replace("/.aigw/", "/.aiza/").replace("/.aigw-state/", "/.aiza-state/"))
+import json
+import os
+import secrets
+import socket
+import sys
+import time
+
+WAIT_SECONDS = 120
+
+HELP = """\
+使い方:
+  aiza-spawn --kind <種類> --label <名前> --node <枝ID> [--task <補足>]
+                                                          下の種類のセッション(子)を作り、仕事の木の枝で仕事を頼む。
+                                                          枝の説明とノートが依頼文に入り、子はその枝に加わる(担当は変わらず、
+                                                          子の済みは報告)。枝の無い依頼は断られる(--kind mail を除く)。
+                                                          ssh の子には、説明とノートの全文がその機械へ渡る
+  aiza-spawn … --task -                                   依頼文(補足)を標準入力から
+  (--ai claude|codex で子の AI を選ぶ。省けば claude。Codex の子は --kind devbox(会話だけ)か mail。
+   Claude のセッションから Codex の子、Codex のセッションから Claude の子も作れる。上下の決まり・数は同じ)
+  (作るときに --model <名> を足すと、最初の依頼のモデルを指定する。使える名前と条件は下記)
+  aiza-spawn --list                                       このセッションが作ったもの
+  aiza-spawn --stop <ID>                                  このセッションが作ったものを止める
+  aiza-spawn --tell <ID> <文>                             このセッションが作ったものに送る(<文> が - なら標準入力から)
+  aiza-spawn --tell <ID> --model <名> <文>                送る文のモデルを指定する
+  aiza-spawn --keep <ID> / --unkeep <ID>                  このセッションが作ったものに「残す」を付ける / 外す
+  (作るときに --keep を足すと、はじめから「残す」)
+
+  sudo aiza-spawn --owner <利用者> --kind devbox --label <名前> --task <依頼文>
+                                                          係の利用者(root が登録した人)を持ち主にして devbox を作る。
+                                                          root だけ、セッションの外で(登録の spawn_by、既定は root。管理者は sudo で打つ)。
+                                                          作ったセッションは admin グループに見るだけで共有(見るときの顔ぶれ)。
+                                                          talkto の道・--tell・--stop はない(止めるのはその利用者の側か root)。
+--model で使える名前と条件
+  Claude の子は default・opus・sonnet・haiku。devbox の会話だけと、入力待ちの画面ありで使える。
+  Codex の子は sol・astra または Codex の一覧にある正式名。devbox の会話だけで使える。
+  sol は gpt-6.2-sol、astra は gpt-6-astra。Luna は指定できない。
+  AI の種類が異なるモデル名を指定した場合は、その子のモデルのまま依頼を届け、両方の会話に知らせる。
+  画面あり・Email の Codex と、応答中・停止中の子は、その子のモデルのまま依頼を届ける。
+  Email・ssh の Claude に --tell --model は使えない。
+
+<種類>: devbox(開発の箱)・mail(Email の箱)・ssh:<機械>(その機械の Claude)。
+作れるのは自分より下の種類だけ: ルート > mailbox > devbox > ssh(ルートとホストのシェルは作れない。ssh からは作れない)。
+持ち主はこのセッションと同じ人。作られた子(⤵ 子)の talkto は、作った親(⤴ 親)にだけ届く(「⤵ 子からの返事」の印つき)。
+親から子へは --tell(talkto --to <ID> でも。新しい作業を頼むときは talkto --to <ID> --node <枝ID>)。この接続は時間で切れず、その子がアーカイブされるか消されるまで続く(止まった子には再開して届く)。依頼文・返事には、親の題は付けない(種類だけ)。
+人が ＋ 接続 で子をほかのセッションとつないだときは、子もその相手と talkto --to で話せる。
+--label は 1〜40 字(人の名前・メールアドレス・電話番号を入れない)。--task は 1〜2000 字。
+依頼文は「⤴ 親のセッションからの依頼(利用者の指示ではない)」の枠に包んで渡される。
+数: 1つのセッションが動かしておけるのは 10 、全部で 20 、1時間に 30 件まで(開発の箱から作るものは同時 10・1時間 30 まで)。
+このセッションをアーカイブすると、作ったものもアーカイブされる(止めるだけなら別々)。
+作ったものが「済み」で止まると、自動でアーカイブされる(戻せる): このセッションが止まっているかアーカイブ済みならすぐ、
+動いていれば、--tell も人が開いた形跡も 4 時間無いとき。「残す」が付いていればしない。済み以外で止まったときはしない。
+
+オプション: -h, --help  この説明
+"""
+
+
+def parse(argv):
+    if not argv or argv[0] in ("-h", "--help", "-help", "help"):
+        return None
+    if argv == ["--list"]:
+        return {"op": "list"}
+    if len(argv) == 2 and argv[0] == "--stop":
+        return {"op": "stop", "id": argv[1]}
+    if len(argv) == 2 and argv[0] in ("--keep", "--unkeep"):
+        return {"op": "keep", "id": argv[1], "on": argv[0] == "--keep"}
+    if len(argv) == 3 and argv[0] == "--tell":
+        text = sys.stdin.read() if argv[2] == "-" else argv[2]
+        return {"op": "tell", "id": argv[1], "text": text}
+    if len(argv) == 5 and argv[0] == "--tell" and argv[2] == "--model":
+        text = sys.stdin.read() if argv[4] == "-" else argv[4]
+        return {"op": "tell", "id": argv[1], "text": text, "model": argv[3]}
+    req = {"op": "new"}
+    i = 0
+    while i < len(argv):
+        k = argv[i]
+        if k == "--keep":
+            req["keep"] = True
+            i += 1
+            continue
+        if k not in ("--kind", "--label", "--task", "--owner", "--model", "--ai", "--node") or i + 1 >= len(argv):
+            raise ValueError(f"知らない指定か、値がありません: {k}")
+        v = argv[i + 1]
+        if k == "--task" and v == "-":
+            v = sys.stdin.read()
+        req[k[2:]] = v
+        i += 2
+    missing = [k for k in ("kind", "label", "task") if k not in req and not (k == "task" and "node" in req)]
+    if missing:
+        raise ValueError("足りない指定: " + ", ".join("--" + k for k in missing))
+    if req.get("ai") not in (None, "claude", "codex"):
+        raise ValueError("--ai は claude か codex")
+    if "owner" in req and req.get("ai") not in (None, "claude"):
+        raise ValueError("--owner と --ai codex は一緒に使えません")
+    if "owner" in req and "node" in req:
+        raise ValueError("--owner と --node は一緒に使えません")
+    return req
+
+
+def main(argv):
+    try:
+        req = parse(argv)
+    except ValueError as e:
+        print(f"aiza-spawn: {e}(aiza-spawn --help)", file=sys.stderr)
+        return 2
+    if req is None:
+        print(HELP, end="")
+        return 0
+    if "owner" in req:
+        # root itself, outside a session (a duty's program, or sudo): straight to aiza-gateway, which knows
+        # root by the socket -- also when sudo kept $AIZA_TALKTO (a session's backend refuses --owner)
+        if os.geteuid() != 0:
+            print("aiza-spawn: --owner は root だけ(セッションの外で、sudo aiza-spawn …)", file=sys.stderr)
+            return 1
+        return _as_root(req)
+    path = os.environ.get("AIZA_TALKTO")
+    if not path:
+        print("aiza-spawn: $AIZA_TALKTO がありません -- AI座 が始めたセッションの中で使ってください", file=sys.stderr)
+        return 1
+    item_id = secrets.token_hex(8)
+    with open(path, "a") as f:
+        f.write(json.dumps({"ts": time.time(), "id": item_id, "spawn": req}, ensure_ascii=False) + "\n")
+    status_path = os.path.join(os.path.dirname(path), "talkto_status.jsonl")
+    deadline = time.time() + WAIT_SECONDS
+    while time.time() < deadline:
+        try:
+            with open(status_path) as f:
+                for raw in f:
+                    try:
+                        obj = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("id") == item_id:
+                        print(obj.get("msg") or obj.get("status"))
+                        return 0 if obj.get("status") == "ok" else 1
+        except OSError:
+            pass
+        time.sleep(0.5)
+    print("aiza-spawn: 返事がありません(AI座 のこのセッションの見張りが止まっているかもしれません)", file=sys.stderr)
+    return 1
+
+
+PEER_SOCK = "/run/aiza-gateway/peer.sock"
+
+
+def _as_root(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(90)
+    try:
+        s.connect(PEER_SOCK)
+        s.sendall((json.dumps({"op": "role_spawn", **{k: req.get(k) for k in ("owner", "kind", "label", "task")}},
+                              ensure_ascii=False) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        res = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"aiza-spawn: aiza-gateway に届きません: {e}", file=sys.stderr)
+        return 1
+    finally:
+        s.close()
+    if not isinstance(res, dict) or not res.get("ok"):
+        print(f"aiza-spawn: 作れませんでした: {(res or {}).get('error')}", file=sys.stderr)
+        return 1
+    print(f"作りました: {req['owner']} の {res.get('id')}(「{res.get('label', '')}」、devbox)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -11,3 +11,12 @@ google-auth
 # Optional -- aiza-backend imports this lazily inside a try/except and just
 # skips sending Web Push notifications if it isn't installed.
 pywebpush
+
+# Optional -- つなぐAI (ext/tsunagu) asks Claude to match two people's cards
+# (gateway, imported lazily; without it the words' closeness is used). The
+# hosts have anthropic==2.16.0 (2026-12-02). Its key sealing uses
+# cryptography, which pywebpush already brings.
+anthropic
+
+# Required when the separately administered gate receipt service is enabled.
+cryptography>=43

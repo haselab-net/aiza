@@ -23,9 +23,15 @@ SITE_I18N = ("login.html", "email-unlock.html", "passkey-register.html", "signup
 # The extensions' page files (ext/README.md) define their own words the same way.
 EXT_JS = sorted((ROOT / "ext").glob("*/static/*.js"))
 EXTS = {p.name for p in (ROOT / "ext").iterdir() if p.is_dir()}
+# What else names the page's words there; without that extension (the public repository) there is none.
+SITE_FILES = [SITE / "email-off.html", ROOT / "ext" / "site" / "gateway.py"] if (ROOT / "ext" / "site").is_dir() else []
+DOCKER_PAGES = sorted((ROOT / "docker" / "static").glob("*.html"))
 SITE_PAGES = [SITE / n for n in SITE_I18N if (SITE / n).exists()]
 PAGE_JS = [f for f in sorted(STATIC.glob("*.js")) if f.name not in ("sw.js", "i18n.js")]
-HTML = [STATIC / "index.html", STATIC / "outbox-browse.html"] + SITE_PAGES
+HTML = [STATIC / "index.html", STATIC / "outbox-browse.html", STATIC / "meet-screen.html"] + SITE_PAGES
+# The study's page is left out of the published copy (its words stay in i18n.js).
+RESEARCH = [p for p in (STATIC / "research.html",) if p.exists()]
+HTML += RESEARCH
 LANGS = ("ja", "en", "zh-CN")
 KEY = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 JA = re.compile(r"[぀-ヿ㐀-鿿]")
@@ -44,7 +50,7 @@ for (const f of process.argv.slice(3)) {
   for (const m of src.matchAll(/\\/\\* i18n-begin \\*\\/([\\s\\S]*?)\\/\\* i18n-end \\*\\//g)) eval(m[1]);
 }
 console.log(JSON.stringify({ words: i._words, core, lang: i.lang(),
-  sample: i.t("links.link_b", { a: "X", b: "Y" }),
+  sample: i.t("links.h_h_m_min_left", { h: "X", m: "Y" }),
   missing: i.t("no.such_key"),
   old: i.fromText(i._words["auth.login.claude_first"].ja) }));
 """
@@ -56,6 +62,16 @@ def node(lang, extra=True):
                          capture_output=True, text=True, check=True).stdout
     return json.loads(out)
 
+
+
+def node_file(src, lang):
+    """What a page given `src` (i18n.js's text, or one language's file) says for every core word."""
+    run = DUMP.split("// The deployment")[0] + "console.log(JSON.stringify(Object.fromEntries(core.map((k) => [k, i.t(k)]))));"
+    import tempfile
+    with tempfile.NamedTemporaryFile("wb", suffix=".js") as f:
+        f.write(src)
+        f.flush()
+        return json.loads(subprocess.run(["node", "-e", run, f.name, lang], capture_output=True, text=True, check=True).stdout)
 
 def t_literals(files):
     """Every string literal t() is called with directly."""
@@ -109,7 +125,7 @@ class I18nTest(unittest.TestCase):
         cls.words = cls.d["words"]
 
     def test_every_key_used_is_defined(self):
-        lits = t_literals(PAGE_JS + EXT_JS + [STATIC / "outbox-browse.html"] + SITE_PAGES)
+        lits = t_literals(PAGE_JS + EXT_JS + [STATIC / "outbox-browse.html"] + RESEARCH + SITE_PAGES)
         self.assertGreater(len(lits), 400)
         self.assertEqual(sorted(k for k in lits if JA.search(k)), [], "Japanese in t(): give the word a key")
         self.assertEqual(sorted(k for k in lits if not KEY.match(k)), [], "t() is called with a key")
@@ -142,9 +158,10 @@ class I18nTest(unittest.TestCase):
         # t() is given (a "…" literal), data-i18n="…", or the server's messages.
         text = ""
         mjs = sorted(p for p in ROOT.rglob("*.mjs") if "node_modules" not in p.parts and "test" not in p.parts)
-        for f in PAGE_JS + EXT_JS + HTML + [SITE / "email-off.html", ROOT / "bin" / "aiza-backend", ROOT / "ext" / "site" / "gateway.py"] + mjs:
+        for f in PAGE_JS + EXT_JS + HTML + [ROOT / "bin" / "aiza-backend"] + SITE_FILES + DOCKER_PAGES + mjs:
             text += BLOCK.sub("", f.read_text())
-        unused = sorted(k for k in self.words if f'"{k}"' not in text and f"'{k}'" not in text)
+        unused = sorted(k for k in self.words if f'"{k}"' not in text and f"'{k}'" not in text
+                        and (RESEARCH or not k.startswith("research.")))
         self.assertEqual(unused, [])
 
     def test_the_markup_has_no_word_without_a_key(self):
@@ -153,11 +170,25 @@ class I18nTest(unittest.TestCase):
                 self.assertEqual(markup(f).bare, [])
 
     def test_t(self):
-        self.assertEqual(self.d["sample"], "Link “X” and “Y”.")
-        self.assertEqual(node("zh-CN")["sample"], "将连接「X」与「Y」。")
-        self.assertEqual(node("ja")["sample"], "「X」と「Y」をつなぎます。")
+        self.assertEqual(self.d["sample"], "X h Y min left")
+        self.assertEqual(node("zh-CN")["sample"], "剩余 X 小时 Y 分钟")
+        self.assertEqual(node("ja")["sample"], "残りX時間Y分")
         self.assertEqual(self.d["missing"], "no.such_key")
         self.assertEqual(node("xx")["lang"], "ja")  # unknown stored value
+
+    def test_patrol_keeps_distinct_labels_and_filter_values(self):
+        html = (STATIC / "index.html").read_text()
+        select = re.search(r'<select id="patrol-filter"[^>]*>(.*?)</select>', html, re.S)
+        self.assertIsNotNone(select)
+        options = re.findall(r'<option value="([^"]+)" data-i18n="([^"]+)">([^<]+)</option>', select[1])
+        self.assertEqual([value for value, _, _ in options], ["all", "alive", "waiting", "you"])
+        waiting, you = (self.words[key] for _, key, _ in options[2:])
+        self.assertEqual([text for _, _, text in options[2:]], ["確認待ち", "あなたの番"])
+        for lang, waiting_label, you_label in zip(LANGS, ("確認待ち", "Waiting for confirmation", "等待确认"),
+                                                   ("あなたの番", "Your turn", "轮到你")):
+            with self.subTest(lang=lang):
+                self.assertEqual((waiting[lang], you[lang]), (waiting_label, you_label))
+                self.assertEqual(len({self.words[key][lang] for _, key, _ in options}), len(options))
 
     def test_the_servers_messages_are_keys(self):
         # What a login pane's chat says first (aiza-backend LOGIN_SAY): the
@@ -179,3 +210,36 @@ class I18nTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneLanguageTest(unittest.TestCase):
+    """The page reads one language's words (the deployment notes, 2026-12-06): aiza-gateway makes that file
+    from i18n.js (i18n_one_language). Every word in it must be what the whole file says, in each
+    language; a shape the reading does not know gives None (the whole file is sent then)."""
+
+    def test_each_language_says_what_the_whole_file_says(self):
+        import page_harness
+        G = page_harness._GATEWAY
+        whole = (STATIC / "i18n.js").read_bytes()
+        for lang in LANGS:
+            with self.subTest(lang=lang):
+                one = G.i18n_one_language(lang, STATIC)
+                self.assertIsNotNone(one, "i18n.js has an entry i18n_one_language does not read: keep to its shape")
+                self.assertLess(len(one), len(whole) * 0.5)
+                self.assertEqual(node_file(one, lang), node_file(whole, lang))
+
+    def test_a_shape_it_does_not_know_sends_the_whole_file(self):
+        import shutil
+        import tempfile
+        import page_harness
+        G = page_harness._GATEWAY
+        with tempfile.TemporaryDirectory() as d:
+            text = (STATIC / "i18n.js").read_text(encoding="utf-8")
+            text = text.replace('"voice.yes_or_no": {\n      ja:', '"voice.yes_or_no": {\n      ja: `x`, jb:', 1)
+            Path(d, "i18n.js").write_text(text, encoding="utf-8")
+            self.assertIsNone(G.i18n_one_language("ja", d))
+
+    def test_the_page_asks_for_its_language(self):
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<script src="/agents/i18n-pick.js"></script>', html)
+        self.assertNotIn('src="/agents/i18n.js"', html)

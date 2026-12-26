@@ -1,6 +1,6 @@
 #!/bin/sh
 # All email-digest tests (fake data only): sh test.sh   (from email-digest/)
-#   UPDATE_GOLDEN=1 sh test.sh   re-take the private golden files from the current code (only before the split)
+#   UPDATE_GOLDEN=1 sh test.sh   re-take the private golden files from the current code (after reading each difference)
 #   KEEP_TMP=1                   keep the throw-away boxes
 # Private tests (digest/private/test/) run when that folder exists; in the public copy only test/ runs.
 cd "$(dirname "$0")" || exit 1

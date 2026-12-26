@@ -60,7 +60,7 @@ BACKEND = Path("/usr/local/sbin/aiza-backend")
 # here, so a person looks: the hooks that ask the user for a permission or
 # stand before an outward action, and the Email box's guard.
 BOX_TOOLS_DIR = Path("/opt/sandbox-shared/tools/bin")
-BOX_TOOLS = ("talkto", "aiza-tree", "aiza-session", "aiza-board", "aiza-task-hook", "aiza-codex-hook")
+BOX_TOOLS = ("talkto", "aiza-tree", "aiza-desk", "aiza-session", "aiza-board", "aiza-task-hook", "aiza-codex-hook")
 STATIC = Path("/opt/aiza/static")
 READY = "直した版の確認"
 DEPLOY_WAITING = "窓口が配備を確かめる"

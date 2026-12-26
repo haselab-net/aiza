@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEC+研究室Whisper 試験</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:12px;background:#111;color:#eee}
+button{font:inherit;padding:10px 14px;margin:4px 4px 4px 0;border-radius:8px;border:1px solid #888;background:#222;color:#eee}
+pre{white-space:pre-wrap;background:#1b1b1b;padding:8px;border-radius:8px;margin:6px 0}
+#bar{height:14px;background:#333;border-radius:7px;overflow:hidden}#fill{height:100%;width:0;background:#2a6}
+#log div{padding:3px 0;border-bottom:1px solid #333}.dim{color:#999}.leak{color:#f88}
+</style></head><body>
+<h3>AEC済みマイク → 研究室 Whisper</h3>
+<pre id="env">(スクリプト読み込み前)</pre>
+<div><button id="go">① 聞き取り開始</button> <button id="say">② 読み上げを流す(話さずに)</button> <button id="stop">停止</button></div>
+<p class="dim">①でマイクを開き(echoCancellation 指定)、無音で区切って研究室の Whisper へ送ります。GPU 機が寝ていれば起こし、起きるまでの秒数を出します。②で読み上げを流し、その間に書き起こしが出たら混入です。声を出すと書き起こしが出ます。</p>
+<div id="bar"><div id="fill"></div></div>
+<pre id="state">-</pre>
+<div id="log"></div>
+<script src="aec-stt.js"></script></body></html>

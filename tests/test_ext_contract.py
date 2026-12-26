@@ -61,7 +61,7 @@ class _ExtCase(unittest.TestCase):
             "SESSIONS_DIR": self.root,
             "HOST_SESSIONS_DIR": self.root / "host-store",   # its own tree (the deployment notes)
             "_unlockd_call": lambda verb, **fields: {"ok": True, "unlocked": True, "tier": "root"},
-            "list_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [],
             "list_host_tmux_sessions": lambda: [],
             "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None,
@@ -210,11 +210,24 @@ CORE_FILES += [f"static/{n}" for n in PAGE_SCRIPTS if n not in ("i18n.js", "ext.
 class CorePurity(unittest.TestCase):
     def hits(self, rel):
         text = (ROOT / rel).read_text(errors="replace")
+        # These Python calls return bytes. Keep checking the rest of each line.
+        if rel.endswith(".py") or rel == "bin/aiza-backend":
+            text = re.sub(r"\bhmac\.digest\(|\)\.digest\(\)", "()", text)
         return [i + 1 for i, line in enumerate(text.splitlines()) if EXT_WORDS.search(line)]
 
     def check(self, rel):
         lines = self.hits(rel)
         self.assertEqual(lines, [], f"{rel}: lines naming an extension's feature: {lines[:20]}")
+
+    def test_hash_calls_do_not_exempt_extension_references(self):
+        from unittest.mock import patch
+        sample = ("hmac.digest(key, msg, algo)\n"
+                  "hashlib.sha256(data).digest()\n"
+                  "hmac.digest(key, msg, algo); import digest\n"
+                  "import digest\n")
+        with patch.object(Path, "read_text", return_value=sample):
+            self.assertEqual(self.hits("tests/sample.py"), [3, 4])
+            self.assertEqual(self.hits("static/sample.js"), [1, 2, 3, 4])
 
     def test_backend(self):
         self.check("bin/aiza-backend")

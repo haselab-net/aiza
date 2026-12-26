@@ -18,10 +18,17 @@
 
 **使い方のチュートリアル**(画面写真付き、利用者向け、GitHub Pages): [入口](https://haselab-net.github.io/aiza/tutorial/)・[Docker で試す](https://haselab-net.github.io/aiza/tutorial/docker.html)(自分の PC で動かす。サーバーが無くてもよい)・[基本編](https://haselab-net.github.io/aiza/tutorial/basic.html)・[発展編](https://haselab-net.github.io/aiza/tutorial/advanced.html)。[English](https://haselab-net.github.io/aiza/tutorial/en/)・[简体中文](https://haselab-net.github.io/aiza/tutorial/zh/) もあり、各ページの右上で切り替えられる。ページの元は`docs/tutorial/`。
 
-**主な機能**(利用者から見たもの): 仕事・新着・設定のタブ、セッションとチャット画面、ターミナル画面の表示とソフトキーボード、続きからの再開、
-フォルダ(入れ子・作業ディレクトリ・アーカイブの中も同じ形)、仕事の木(枝ごとの番、担当と協力)、確認待ちと巡回、共有(1件ずつ・フォルダごと、閲覧のみ/共同作業)、
-セッション同士の連携(`talkto`)、パスキーで開閉するホスト/root/別コンテナのシェル、ssh でつないだ他のマシン(Windows は画面ありのデスクトップでも)、
+**主な機能**(利用者から見たもの): 仕事・新着・設定のタブ、セッションとチャット画面、ターミナル画面の表示とソフトキーボード、続きからの再開、途中からの分岐、送った発言の削除、
+フォルダ(入れ子・作業ディレクトリ・アーカイブの中も同じ形)、仕事の木(枝ごとの番、担当と協力)、確認待ちと巡回、
+探す(状態・名前・したこと・会話の中身から。したことは話し言葉で聞ける。AI は使わず、言葉の重なりで近い順に並べる)、共有(1件ずつ・フォルダごと・木ごと、閲覧のみ/共同作業。止まったチャットの再開は、共有していても同じ)、
+共有されたチャットを自分のアカウントで続ける分岐(会話ごと/文だけ)、チャットどうしの接続(協力・連携。どちらの側からでもつなげる)、
+セッション同士の文のやり取り(`talkto`)、パスキーで開閉するホスト/root/別コンテナのシェル、ssh でつないだ他のマシン(Windows は画面ありのデスクトップでも)、
+自宅の Windows PC(登録した本人だけ。サーバーの側の準備が要り、その道具はこのリポジトリに含まれない)、
 その Windows 機を誰のどのセッションが使っているかの黒板(`aiza-board`)、全員のログインの一覧(見るだけ)、表示言語の切り替え。
+
+**共同作業と AI の契約**: 個人契約の規約は、認証情報の共有と、自分のアカウントをほかの人が使えるようにすることを禁じている(Anthropic、OpenAI とも。確認日 2026-12-25)。
+共有はアカウントを貸すための機能ではなく、持ち主の仕事を一緒に進めるためのもの。共同作業の相手が送った文は持ち主の契約で処理されるので、相手自身の仕事には、相手のアカウントへの分岐か相手自身の契約を使う。
+これは作者の解釈で、提供元に確認したものではない。規約の原文と注意は、上のチュートリアルの基本編「共有」の節にある。
 
 **現状のスコープ**: このリポジトリには、上記2つの仕組み、PWAの
 コアフロントエンド(セッション一覧・チャットUI)、そしてセッション管理・
@@ -78,6 +85,11 @@ docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/de
 | `bin/aiza-backend` | ユーザーごとのバックエンド。tmuxセッション管理・SSE配信。`sandbox exec`相当の外部CLIに依存する(前述)。 |
 | `bin/talkto`・`bin/talkto-remote` | 連携した相手のセッションに文を1つ送るCLI(セッションの中で使う)。ネットワークは使わず、セッションのディレクトリのファイルに1行書いてバックエンドの返事を待つ。`-remote`はssh先のマシン用(bash)。 |
 | `bin/aiza-board` | Windows機の黒板を見るCLI(セッションの中で使う)。`talkto`と同じ経路でバックエンドに頼む。書き込みは不要: Windows機の上のセッションと、セッションの中からの ssh/scp/sftp/rsync は、各バックエンドが自分のユーザーの分を3分ごとの点検で自動で載せる(終了・SSH終了・30分以上動きなし)。`use`/`done` はメモを残したいときだけ。 |
+| `bin/aiza-port` | 自分の devbox のアプリのページを、番号ごとに、ほかの人へ見せる・やめるCLI(セッションの中で使う)。`talkto`と同じ経路で頼む。開けるのは、どのチャットからでも、バックエンドが出す許可のカードを持ち主が押した時だけ。ssh 先のチャットからは不可。 |
+| `bin/aiza-apps-cert` | 箱のページの名前(下の「箱のアプリのページの名前」)の証明書を、人が増えたら取り直す root の道具(`systemd/aiza-apps-cert.timer`)。 |
+| `bin/aiza-desk` | チャットの AI が窓口(不具合・要望・配備の依頼)へ出すCLI(セッションの中で使う)。`talkto`と同じ経路でバックエンドに頼み、誰のチャットかはバックエンドが session から決める。devbox・ホスト・root はすぐ送り(10分に5件)、Email の箱は題と本文を見せる許可のカードが出て、許可されるまで送らない(カードはバックエンドが自分で作り、本文はホストが持つ)。ssh 先のチャットと、Email からの配備の依頼は不可。見えない文字は Email では断り、ほかでは消す。利用者ごとに全チャットで1時間20件まで。既知で残っていること: Email の箱は devbox のチャットとして名乗れる口が残っている(talkto の経路の既知の穴)。devbox のチャットから出した報告は、AI が出したものでも窓口がその会話を読める。 |
+| `bin/aiza-box-chat` | Email の箱の中で、画面なしの Claude のチャットを動かす中継。箱の中で `claude -p` を起こし、通してよい行だけを外へ渡す。箱を起動する外部のCLIから呼ばれる。 |
+| `bin/aiza-box-door.c` | `aiza-box-chat` の手前に置く小さな入口(C)。入出力のパイプを、箱の中のほかのプロセスから開き直せないようにする。Email の箱で画面なしのチャットを使うときだけ要る。作り方は下の「Email の箱の入口」。 |
 | `bin/aiza-board-sync` | 黒板を1台にまとめる(root、黒板のあるホストで毎分)。`/etc/aiza/board.json` が `{"role": "feed"}` のホストの書き込みを ssh で取り込み、そのホストには全体の写しを置く(そちらには 📋 を出さない)。 |
 | `bin/aiza-login-list` | 全員のClaude Code・Codexのログイン(アカウントのメール・組織・プランだけ、秘密は出さない)を返すrootのCLI。sudoで引数なしで呼ばれ、誰に何を見せるかを`$SUDO_USER`で自分で決める(rootのログインは、呼んだ人のroot階層の窓が開いているときだけ)。 |
 | `bin/aiza-agent` | ssh先のマシンで長く動く小さな中継。バックエンドの見回り(画面の取得など)を1本のssh接続のJSON行で受け、ポーリングのたびにプロセスを起こさない。 |
@@ -296,6 +308,25 @@ OAuthのredirect URIも実在するHTTPSのURLでなければならない**た�
 具体的な設定例は本リポジトリの範囲外。SSE(`text/event-stream`)を使うため
 `proxy_buffering off`相当の設定が要る点にだけ注意。
 
+### 箱のアプリのページの名前(任意)
+
+箱(devbox・Email の箱)の中で動くアプリのページを`/sandbox/port<N>/`などでブラウザに中継するとき、AI座 と同じ名前で
+出すと、そのページは開いた人として AI座 を操作できる。そこで、**既定では中継しない**(`sandbox-auth`が断る)。開ける形は2つ:
+
+- `AIZA_APPS_BASE=apps.example.com`(勧める): 持ち主と箱の種類ごとに別の名前(`https://<札>.apps.example.com/sandbox/port<N>/`)で出す。
+  AI座 のログインからそのつど切符で入り、ログアウトは次の要求から効く。ほかの人には、`AIZA_SANDBOX_OTHERS=1`のとき、
+  持ち主が開けた番号だけが見える(チャットの AI が`aiza-port open <番号>`で頼み、持ち主がカードで、パスキーを確かめて許可する。設定の画面に一覧と「閉じる」)。
+  `AIZA_SANDBOX_OTHERS`は、`AIZA_APPS_BASE`が無ければ何もしない。
+- `AIZA_SANDBOX_SAME_ORIGIN=1`: AI座 と同じ名前のまま、自分の箱だけ。上の危なさを承知の上で。
+
+`AIZA_APPS_BASE`には、AI座 の名前(受信箱の名前も)と同じ物・その親は使えない(gateway が使わず、起動の時にログへ書く)。
+Safari 16.3 までは、ほかの名前のページに置かれた画像・script の GET が、開いた人の印つきで届く(要求の出どころをブラウザが言わないため)。
+
+`AIZA_APPS_BASE`の用意: ①DNS に`*.apps.example.com`をこのホストへ向けて1行 ②`/etc/aiza/apps.env`に`AIZA_APPS_BASE=…`を書き、
+gateway の unit に`EnvironmentFile=-/etc/aiza/apps.env`(`AIZA_SANDBOX_OTHERS`も同じ所) ③`etc/nginx/`の`aiza-apps-maps.conf`・
+`aiza-apps-acme.conf`と`aiza-apps-proxy.conf`を置いて reload ④`aiza-apps-cert --now` ⑤`aiza-apps.conf`を有効にして reload
+⑥前からの`/sandbox/…`があれば`aiza-box-go.conf`・`aiza-box-go-location.conf`で新しい名前へ送る。置き場所は各ファイルの1行目。
+
 ### Google Cloud ConsoleでのOAuthクライアント作成(手作業)
 
 `/etc/aiza/oauth_client.json`の`client_id`/`client_secret`は、Google Cloud
@@ -354,6 +385,50 @@ ConsoleでOAuth 2.0クライアントID(種別: ウェブアプリケーショ�
 }
 ```
 
+### 鍵を共有する Linux 機(任意)
+
+`ssh_machines.json`で`per_user`と`keyshare`の両方を付けた Linux 機へは、管理者の SSH 設定(`/opt/aiza-ssh/config`)の
+決まった項目だけを信じてつなぐ。どの項目か、そこに書いてよいアカウントはどれかは`/etc/aiza/keyshare-admin.json`
+(root の持ち物で、ほかの人が書けないこと)に置く。ファイルが無い・形が違うときは、つながない:
+
+```json
+{"host": "gpubox", "user": "ops", "jump_users": ["ops"]}
+```
+
+`jump_users`は、前に踏み台があるときに踏み台側で許すアカウント。機械が2台以上あるときは`host`を`["gpubox", "gpubox2"]`のように並べる
+(`user`・`jump_users`は共通)。
+
+### 音声の文字起こし(任意)
+
+`/etc/aiza/stt.json`に文字起こしのサーバーの場所を、`/etc/aiza/lm-stt.key`にその鍵を置くと、声を文字にする
+中継が使える。`stt.json`が無い・形が違うときは、この機能は無い(404):
+
+```json
+{"base": "https://speech.example.com", "asr": "/asr", "health": "/health", "wake": "/wake"}
+```
+
+`wake`は省ける(サーバーの機械を起こす口があるときだけ)。
+
+### Email の箱の入口(任意)
+
+Email の箱で、画面なしの Claude のチャットを使うときだけ要る(ほかのチャットと、Docker のデモには要らない)。
+`bin/aiza-box-door.c`を静的リンクで作り、箱のイメージの`PATH`の通った所に、**root の持ち物・`0711`**(箱の利用者が、動かせるが読めない)で置く。
+読める形で置くと守りにならないので、起動を断る。C のコンパイラと静的な libc が要る(Debian なら`gcc`と`libc6-dev`)。
+
+```sh
+gcc -O2 -static -Wall -Wextra -Werror -o aiza-box-door bin/aiza-box-door.c
+install -o root -g root -m 0711 aiza-box-door <箱のイメージ>/usr/local/bin/aiza-box-door
+```
+
+箱を起動する外部のCLI(このリポジトリには含まれない)は、中継を次の形で起こす:
+`podman exec -i <箱> aiza-box-door python3 -I <aiza-box-chat の場所> -- claude … -p …`。
+作った物の確かめは`tests/test_box_chat.py`(`gcc`があれば、この作り方で作って動かす)。
+
+### 相手の番に読ませてよい文書の置き場(任意)
+
+共有の相手の番に Email の箱の中で読めるのは、共用の道具と文書の決まった置き場だけ。ほかにも読ませてよい置き場があれば
+`/opt/sandbox-shared/aiza/guest-readable.json`に`{"dirs": ["/usr/share/our-docs"]}`の形で書く(箱の中から書けない所に置くこと)。
+
 ### 既知の制限
 
 - **コンテナ実行基盤(`sandbox`)が無い**: `shell`/`claude-tui`/`claude`の
@@ -372,3 +447,20 @@ ConsoleでOAuth 2.0クライアントID(種別: ウェブアプリケーショ�
 ## ライセンス
 
 MIT — `LICENSE` を参照。
+
+### 第三者の部品
+
+このリポジトリに入っている、ほかの人が作った物。版と入手元は`static/vendor/README`と`static/fonts/README`にある。
+
+| 部品 | 使っている所 | ライセンス(全文) |
+|---|---|---|
+| Preact | `static/vendor/preact*.js` | MIT(`static/vendor/LICENSE-preact`) |
+| htm | `static/vendor/htm.umd.js` | Apache-2.0(`static/vendor/LICENSE-htm`) |
+| Lucide | 画面のアイコン(`static/icons.js`・`static/icons.html`・`static/style.css`・`email-digest/digest/icons.js`) | ISC(`static/vendor/LICENSE-lucide`) |
+| Tailwind CSS | 作った CSS(`static/style.css`・`email-digest/digest/shadcn.css`) | MIT(`static/vendor/LICENSE-tailwindcss`) |
+| shadcn/ui | 見た目の値と形(`static/tw.css`・`static/md-view.css`と、そこから作った CSS) | MIT(`static/vendor/LICENSE-shadcn`) |
+| Geist | 書体(`static/fonts/`) | SIL OFL 1.1(`static/fonts/LICENSE-geist.txt`) |
+| acorn | 試験だけ(`tests/vendor/acorn.js`) | MIT(`tests/vendor/LICENSE-acorn`) |
+
+新着まとめだけを入れても付いてくるよう、Lucide・Tailwind CSS・shadcn/ui の許諾の文は`email-digest/digest/`にも置いてある。
+`requirements.txt`の Python の部品と、Docker のイメージに入る物(Claude Code など)は、入れるときにそれぞれの配布元から取る。

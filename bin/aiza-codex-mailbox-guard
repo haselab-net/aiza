@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Adapt the box's canonical local-only guard to all Codex PreToolUse tools.
 
 This is the same prompt-injection/mistake guard as Claude's hook, not an OS
@@ -59,6 +59,23 @@ def guard_fd(home):
         os.close(fd)
 
 
+GATE_HOOK = '/opt/sandbox-shared/tools/bin/aiza-gate-hook'
+
+
+def guest_refusal(event):
+    """共有の相手の番 (the deployment notes, 2026-12-06): aiza-gate-hook --guest-turn asks aiza whose turn
+    it is; in a co-worker's turn every Codex tool is refused. Its reason, else None. Unknown: refused."""
+    try:
+        r = subprocess.run(['/usr/bin/python3', '-I', GATE_HOOK, '--guest-turn'], input=json.dumps(event, allow_nan=False),
+                           text=True, capture_output=True, timeout=30)
+        out = r.stdout.strip()
+        if not out:
+            return None if r.returncode == 0 else '関所: 誰の番か確かめられませんでした。'
+        return json.loads(out)['hookSpecificOutput']['permissionDecisionReason']
+    except Exception:  # noqa: BLE001 -- unknown: refused
+        return '関所: 誰の番か確かめられませんでした。'
+
+
 def allowed(event, home):
     if (not isinstance(event, dict) or event.get('hook_event_name') != 'PreToolUse'
             or not isinstance(event.get('tool_name'), str)
@@ -89,12 +106,13 @@ def main():
         if len(raw) > MAX_INPUT:
             raise ValueError('Input too large')
         event = json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-        ok = allowed(event, box_home())
+        reason = guest_refusal(event)
+        ok = reason is None and allowed(event, box_home())
     except Exception:
-        ok = False
+        reason, ok = None, False
     if not ok:
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-                          'permissionDecision': 'deny', 'permissionDecisionReason': REASON}}, ensure_ascii=False))
+                          'permissionDecision': 'deny', 'permissionDecisionReason': reason or REASON}}, ensure_ascii=False))
     # Exit zero with a structured deny. Errors must never silently allow a tool.
 
 

@@ -28,7 +28,7 @@ class OutboxFilesTest(unittest.TestCase):
         stubs = {
             "session_roots": lambda: [self.root],
             "_unlockd_call": lambda verb, **fields: {"ok": verb == "status", "unlocked": False},
-            "list_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [],
             "list_host_tmux_sessions": lambda: [],
             "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None,
@@ -39,7 +39,9 @@ class OutboxFilesTest(unittest.TestCase):
         for name, value in stubs.items():
             setattr(B, name, value)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # shutdown() waits for this poll to finish on every test.
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
         d = self.root / SID
         (d / "outbox").mkdir(parents=True)

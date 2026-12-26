@@ -5,13 +5,30 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from test_shared_search import B
 
 
+def _cmds(then):
+    """The tmux commands of a ";"-joined argument list (the leading ";" too)."""
+    out, cur = [], []
+    for a in then:
+        if a == ";":
+            if cur:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append(a)
+    return out + ([cur] if cur else [])
+
+
 class SendMessageTest(unittest.TestCase):
     def setUp(self):
+        p = mock.patch.object(B, "_trust_open", lambda *a: None)     # test_tui_trust has it
+        p.start()
+        self.addCleanup(p.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.calls = []
@@ -20,7 +37,12 @@ class SendMessageTest(unittest.TestCase):
             "session_roots": lambda: [self.root],
             "tmux_exec": self.fake_tmux,
             # text goes on stdin (the deployment notes); recorded as the argv it replaces
-            "tmux_exec_text": lambda loc, args, text, **kw: self.fake_tmux(loc, [*args, text]),
+            # text then Enter in one tmux call (then=[";", ...]): recorded as the two tmux commands it is
+            # (the beat between them, run-shell SEND_ENTER_GAP, is not a key: left out)
+            "tmux_exec_text": lambda loc, args, text, then=None, **kw: (
+                self.fake_tmux(loc, [*args, text]) if not then
+                else ([self.fake_tmux(loc, [*args, text])] + [self.fake_tmux(loc, c) for c in _cmds(then)
+                                                              if c[0] != "run-shell"])[-1]),
             "require_unlock_if_outside_sandbox": lambda location: None,
             "_start_stuck_input_check": lambda *a: self.checks.append(a),
         }
@@ -43,6 +65,23 @@ class SendMessageTest(unittest.TestCase):
         (d / "meta.json").write_text(json.dumps({"id": sid, "preset": preset, "tmux_name": sid,
                                                   "tmux_location": "container"}))
         (d / "events.jsonl").write_text("")
+
+    def test_a_talkto_says_where_it_came_from_and_viewers_do_not_see_it(self):
+        # 漏洩対策 2026-12-09: the research extraction needs the sender's owner and kind, decided here
+        self.session("aaaa00000001", "claude-tui")
+        saved = B.spawn_kind_of
+        B.spawn_kind_of = lambda sid: {"aaaa0000000b": "mail"}.get(sid, "devbox")
+        try:
+            B.send_message("aaaa00000001", "hello", from_user="🔗 連携「x」", talk_origin="aaaa0000000b")
+            B.send_message("aaaa00000001", "mine")
+        finally:
+            B.spawn_kind_of = saved
+        evs = [json.loads(l) for l in (self.root / "aaaa00000001" / "events.jsonl").read_text().splitlines() if l]
+        msgs = [e for e in evs if e.get("type") == "user_message"]
+        self.assertEqual(msgs[0]["talk_origin"], {"owner": B.getpass.getuser(), "session": "aaaa0000000b", "kind": "mail"})
+        self.assertNotIn("talk_origin", msgs[1])
+        self.assertNotIn("talk_origin", B.event_for_viewer("aaaa00000001", msgs[0], "bob"))
+        self.assertIn("talk_origin", B.event_for_viewer("aaaa00000001", msgs[0], None))
 
     def test_codex_gets_a_bracketed_paste_then_enter(self):
         self.session("cccc00000001", "codex-tui")
@@ -192,20 +231,30 @@ class StuckInputCheckTest(unittest.TestCase):
         B._stuck_input_check("s1", "host", "s1", SENT)
         self.assertEqual((self.events, self.keys), ([], []))
 
+    def test_an_enter_that_came_too_soon_is_sent_once_more_quietly(self):
+        # 2026-12-08: most often the first Enter only came too soon; one more at once, nothing said
+        self.screens = [STUCK_SCREEN, TAKEN_SCREEN]
+        B._stuck_input_check("s4", "host", "s4", SENT)
+        self.assertEqual((self.keys, self.events), ([["send-keys", "-t", "s4", "Enter"]], []))
+
+    def test_a_paste_shown_as_pasted_text_counts_as_stuck(self):
+        box = "──────\n❯ [Pasted text #1 +12 lines]\n──────\n"
+        self.assertTrue(B._text_still_in_composer(box, SENT))
+
     def test_stuck_warns_retries_enter_and_reports_when_taken(self):
-        # first check, retry 1 (before/after Enter), retry 2 (before/after Enter)
-        self.screens = [STUCK_SCREEN, STUCK_SCREEN, STUCK_SCREEN, STUCK_SCREEN, TAKEN_SCREEN]
+        # first check, the quick Enter (still there), retry 1 (before/after Enter), retry 2 (before/after Enter)
+        self.screens = [STUCK_SCREEN, STUCK_SCREEN, STUCK_SCREEN, STUCK_SCREEN, STUCK_SCREEN, TAKEN_SCREEN]
         B._stuck_input_check("s2", "host", "s2", SENT)
-        self.assertEqual(self.keys, [["send-keys", "-t", "s2", "Enter"]] * 2)
+        self.assertEqual(self.keys, [["send-keys", "-t", "s2", "Enter"]] * 3)
         self.assertEqual(len(self.events), 2)
         self.assertIn("受け付けていません", self.events[0])
         self.assertIn("受け付けました", self.events[1])
         self.assertNotIn("s2", B._stuck_input_checks)
 
     def test_stops_when_the_prompt_is_gone(self):
-        self.screens = [STUCK_SCREEN, "$ "]
+        self.screens = [STUCK_SCREEN, STUCK_SCREEN, "$ "]
         B._stuck_input_check("s3", "host", "s3", SENT)
-        self.assertEqual(self.keys, [])
+        self.assertEqual(self.keys, [["send-keys", "-t", "s3", "Enter"]])            # the quick one
         self.assertEqual(len(self.events), 1)
 
 

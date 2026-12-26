@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""消した発言が、Claude Code の会話記録に残っていないかを数える(the deployment notes)。読むだけで、何も変えない。
+
+    aiza-redact-left [--home DIR]
+
+本人の箱の中で、本人の権限で動かす(root では動かない)。出すのは件数とチャットの ID だけで、発言の
+中身・長さ・形・時刻は出さない。DIR は .aiza と .claude のある所(省くと ~/sandhome か ~)。
+
+チャットの記録(.aiza/<ID>/events.jsonl)の「消した」印(redacted)の発言ごとに、そのチャットの会話記録の
+同じ時刻の人の発言を見る(印の無い発言と同じ文の行は、その発言の物として除く):
+  残っている     置き換わっていない。同じ行の写しが同じフォルダの別の会話記録に残っている時も。
+  一部だけ       置き換えた行と、そうでない行がある(差出人の行など、道具が足した行のこともある)
+  確かめられない 会話記録か、同じ時刻の行が無い(記録が消えた、root の会話、Claude 以外、/clear の前の会話など)
+動いているチャットの分は、次に再開する前に置き換わる(それまでは「残っている」に入る)。
+続きや分岐で写したチャットでは、同じ発言をそれぞれで数える。
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+REPLACEMENT = "(利用者の依頼で削除)"        # aiza-redact's
+BEFORE, AFTER = 5.0, 10.0                    # seconds: the log's row against the chat's
+SESSION_RE = re.compile(r"[0-9a-f]{12}")
+CONV_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# what Claude Code itself writes as the user
+NOT_SAID = ("<task-notification>", "<local-command-", "<command-", "<bash-", "[Request interrupted")
+
+
+def rows_of(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
+def _blocks(c):
+    if isinstance(c, str):
+        return c
+    texts = [b["text"] for b in c if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)] \
+        if isinstance(c, list) else []
+    return "\n".join(texts) if texts else None
+
+
+def said(path):
+    """[(time, its stamp as written, text)] of what people said in a conversation log, a queued message too."""
+    out = []
+    for o in rows_of(path):
+        text = None
+        if o.get("type") == "user" and not o.get("isMeta") and isinstance(o.get("message"), dict):
+            text = _blocks(o["message"].get("content"))
+        elif o.get("type") == "queue-operation":
+            text = _blocks(o.get("content"))
+        elif o.get("type") == "attachment" and isinstance(o.get("attachment"), dict) \
+                and o["attachment"].get("type") == "queued_command":
+            text = _blocks(o["attachment"].get("prompt"))
+        if text is None or text.lstrip().startswith(NOT_SAID):
+            continue
+        try:
+            t = datetime.datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, AttributeError, ValueError):
+            continue
+        out.append((t, o["timestamp"], text.strip()))
+    return out
+
+
+def state(text):
+    """"gone", "part" or "left"."""
+    lines = [x.strip() for x in text.split("\n") if x.strip()]
+    if all(x == REPLACEMENT for x in lines):        # (none: a short one, replaced by "")
+        return "gone"
+    return "part" if REPLACEMENT in lines else "left"
+
+
+def look(events, conv, logs):
+    """One chat: {"left", "part", "unknown": how many}. `events`: its people's messages; `conv`: its
+    conversation's log or None; logs(folder) -> {path: said(path)}."""
+    n = {"left": 0, "part": 0, "unknown": 0}
+    taken = [e for e in events if e.get("redacted")]
+    rows = logs(conv.parent).get(conv, []) if conv else []
+    others = [(e["ts"], e["text"].strip()) for e in events if not e.get("redacted")]
+    of = {id(e): [] for e in taken}
+    for t, stamp, text in rows:
+        if any(-BEFORE <= t - ts <= AFTER and (text == x or len(x) >= 8 and x in text) for ts, x in others if x):
+            continue
+        near = min(taken, key=lambda e: abs(t - e["ts"]))
+        if -BEFORE <= t - near["ts"] <= AFTER:
+            of[id(near)].append((stamp, text))
+    for e in taken:
+        got = of[id(e)]
+        if not got:
+            n["unknown"] += 1
+            continue
+        states = {state(text) for _, text in got}
+        # the row's own copies in the folder's other logs (a conversation gone on from as a new one)
+        stamps = {s for s, _ in got}
+        copies = {state(text) for p, rs in logs(conv.parent).items() if p != conv for _, s, text in rs if s in stamps}
+        first = next(s for s in ("gone", "part", "left") if s in states)
+        for s in ("left", "part"):
+            if s == first or s in copies:
+                n[s] += 1
+                break
+    return n
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--home", type=Path)
+    a = ap.parse_args(argv)
+    if os.geteuid() == 0:
+        sys.exit("本人の権限で動かしてください(root では動きません)")
+    home = a.home or next((p for p in (Path.home() / "sandhome", Path.home()) if (p / ".aiza").is_dir()), Path.home())
+    where = {p.stem: p for p in (home / ".claude" / "projects").glob("*/*.jsonl") if CONV_RE.fullmatch(p.stem)}
+    seen = {}
+
+    def logs(folder):
+        if folder not in seen:
+            seen.clear()        # one folder at a time: they are large
+            seen[folder] = {p: said(p) for p in where.values() if p.parent == folder}
+        return seen[folder]
+    chats, failed = [], 0
+    for path in sorted((home / ".aiza").glob("*/events.jsonl")):
+        sid = path.parent.name
+        if not SESSION_RE.fullmatch(sid):
+            continue
+        try:
+            if '"redacted"' not in path.read_text(encoding="utf-8", errors="replace"):
+                continue
+            events = [e for e in rows_of(path) if e.get("type") == "user_message" and isinstance(e.get("text"), str)
+                      and isinstance(e.get("ts"), (int, float))]
+            if any(e.get("redacted") for e in events):
+                try:
+                    conv = where.get(json.loads((path.parent / "meta.json").read_text()).get("claude_session_id"))
+                except (OSError, ValueError, AttributeError):
+                    conv = None
+                chats.append((str(conv and conv.parent), sid, events, conv))
+        except OSError:
+            failed += 1
+    total = {"left": 0, "part": 0, "unknown": 0}
+    asked = 0
+    for _, sid, events, conv in sorted(chats, key=lambda c: c[:2]):
+        asked += sum(1 for e in events if e.get("redacted"))
+        try:
+            n = look(events, conv, logs)
+        except Exception as e:  # noqa: BLE001 -- its message could hold what the file does
+            failed += 1
+            print(f"{sid}  読めません({type(e).__name__})")
+            continue
+        for k in total:
+            total[k] += n[k]
+        if any(n.values()):
+            print(f"{sid}  残っている {n['left']}  一部だけ {n['part']}  確かめられない {n['unknown']}")
+    print(f"計: 消した発言 {asked}(チャット {len(chats)})  残っている {total['left']}  一部だけ {total['part']}"
+          f"  確かめられない {total['unknown']}" + (f"  読めないチャット {failed}" if failed else ""))
+
+
+if __name__ == "__main__":
+    main()

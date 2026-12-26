@@ -53,6 +53,8 @@ def load_backend():
     # broke /sessions for the live backend). Point both at a throwaway dir
     # for every test; a test that needs its own may still override them.
     scratch = Path(tempfile.mkdtemp(prefix="aiza-test-sessions-"))
+    # The study's parts count as installed, whatever this host or this copy has (tests/test_research_present.py).
+    mod.RESEARCH_PARTS = (str(BACKEND),)
     mod.SESSIONS_DIR = scratch / "sandhome"
     mod.MAIL_SESSIONS_DIR = scratch / "mailbox"
     # The host-only store (the deployment notes): never the real ~/.aiza-state.
@@ -72,6 +74,9 @@ B = load_backend()
 B.DISCORD_DM_HELPER = "/nonexistent/aiza-discord-dm"
 # Nor a hint written into the real gateway's shares index.
 B.PEER_SOCK = "/nonexistent/peer.sock"
+# Never the host's real work tree (2026-12-03: a test made 🤝 teams in the real store for made-up
+# sessions; a test that wants a store sets its own TREE_SOCK).
+B.TREE_SOCK = "/nonexistent/aiza-tree.sock"
 
 WORD = "needle"
 # session id -> (shared_with, tmux_location)
@@ -102,7 +107,7 @@ class SharedSearchTest(unittest.TestCase):
         stubs = {
             "session_roots": lambda: [self.root],
             "_unlockd_call": self.fake_unlockd,
-            "list_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [],
             "list_host_tmux_sessions": lambda: [],
             "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None,
@@ -147,11 +152,35 @@ class SharedSearchTest(unittest.TestCase):
     def test_owner_sees_own_ungated_sessions(self):
         ids, locked = self.found(None)
         self.assertEqual(ids, {s for s, (_, loc) in SESSIONS.items() if loc == "container"})
-        self.assertEqual(locked, 2)
+        self.assertEqual(locked, 1)
 
     def test_collaborator_sees_only_sessions_shared_with_them(self):
-        self.assertEqual(self.found("bob"), ({"aaaa000000000001", "aaaa000000000002", "aaaa000000000006"}, 1))
+        self.assertEqual(self.found("bob"), ({"aaaa000000000001", "aaaa000000000002"}, 1))
         self.assertEqual(self.found("carol"), ({"aaaa000000000002", "aaaa000000000004"}, 0))
+
+    def test_a_talkto_s_origin_is_not_in_a_hit_or_an_export(self):
+        # 漏洩対策 2026-12-09 (talk-origin, 低): the sender's session and kind reach nobody through a path
+        # that does not go by event_for_viewer
+        ev = {"type": "user_message", "seq": 3, "ts": 3, "text": f"{WORD} talkto", "from": "🔗 連携「x」",
+              "talk_origin": {"owner": "me", "session": "ffff00000000beef", "kind": "mail"}}
+        with open(self.root / "aaaa000000000001" / "events.jsonl", "a") as f:
+            f.write(json.dumps(ev) + "\n")
+        for who in ("bob", None):
+            self.assertNotIn("ffff00000000beef", json.dumps(B.search_events(WORD, who), ensure_ascii=False))
+        self.assertNotIn("ffff00000000beef", B.build_transcript("aaaa000000000001"))
+        self.assertNotIn("mail", B.build_transcript("aaaa000000000001"))
+
+    def test_a_search_is_recorded_as_a_view_by_search(self):
+        seen = []
+        saved = B.research_view
+        B.research_view = lambda sid, viewer, mode, via="open": seen.append((sid, viewer, via))
+        try:
+            self.found("bob")
+            self.found(None)                                   # the owner's own: nothing
+        finally:
+            B.research_view = saved
+        self.assertEqual(sorted(seen), [(s, "bob", "search") for s in
+                                        ("aaaa000000000001", "aaaa000000000002")])
 
     def test_stranger_sees_nothing(self):
         for who in ("dave", "", "bo", "bobby", "Bob", "bob "):
@@ -160,23 +189,23 @@ class SharedSearchTest(unittest.TestCase):
     def test_query_that_matches_everything_still_filtered(self):
         for q in ("a", "0", "の", '"', "\\", "type"):
             ids, _ = self.found("bob", q)
-            self.assertLessEqual(ids, {"aaaa000000000001", "aaaa000000000002", "aaaa000000000006"}, q)
+            self.assertLessEqual(ids, {"aaaa000000000001", "aaaa000000000002"}, q)
 
     def test_unshare_takes_effect_on_next_search(self):
         meta_path = self.root / "aaaa000000000001" / "meta.json"
         meta = json.loads(meta_path.read_text())
         meta["shared_with"] = []
         meta_path.write_text(json.dumps(meta))
-        self.assertEqual(self.found("bob")[0], {"aaaa000000000002", "aaaa000000000006"})
+        self.assertEqual(self.found("bob")[0], {"aaaa000000000002"})
 
     def test_gated_shared_sessions_need_the_window(self):
         self.unlocked_tier = "host"
         self.assertEqual(self.found("bob"),
-                         ({"aaaa000000000001", "aaaa000000000002", "aaaa000000000005", "aaaa000000000006"}, 0))
+                         ({"aaaa000000000001", "aaaa000000000002", "aaaa000000000005"}, 0))
         self.unlocked_tier = "root"
         self.assertEqual(self.found("bob"),
                          ({"aaaa000000000001", "aaaa000000000002",
-                           "aaaa000000000005", "aaaa000000000006"}, 0))
+                           "aaaa000000000005"}, 0))
         # The window never widens the sharing.
         self.assertEqual(self.found("dave"), (set(), 0))
 
@@ -203,7 +232,8 @@ class SearchRouteTest(SharedSearchTest):
     def setUp(self):
         super().setUp()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()

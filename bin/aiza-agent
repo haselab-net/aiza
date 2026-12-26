@@ -21,7 +21,10 @@ Requests (one JSON object per line, "id" echoed back in the reply):
   {"op": "take_talkto", "session": SID} talkto-remote's queued lines, removed
   {"op": "project_key", "posix_cwd": P} Claude Code's ~/.claude/projects key
                                        for that cwd (no `cygpath` process)
-  {"op": "list_jsonl", "key": K}       [[name, mtime, size], ...] in that project dir
+  {"op": "list_jsonl", "key": K, "base": B}
+                                       [[name, mtime, size], ...] in $HOME/B/projects/K
+                                       (B: ".claude", the default, or an aiza user's
+                                       own ".aiza-claude/<user>"; echoed back)
 Events (no "id"): {"ev": "changed", "session": NAME}
 
 Change signal: tmux runs `pipe-pane -O 'exec cat >> <file>'` for the pane and
@@ -44,6 +47,7 @@ CTL_SESSION = "_aiza-ctl"
 CTL_TIMEOUT = 10
 SIGNAL_POLL = 0.2
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+BASE_RE = re.compile(r"^(\.claude|\.aiza-claude/[a-z_][a-z0-9_.-]{0,31})$")
 IS_WINDOWS = os.name == "nt"
 
 _out_lock = threading.Lock()
@@ -325,7 +329,10 @@ class Agent:
         key = req["key"]
         if not re.match(r"^[A-Za-z0-9-]+$", key):
             return {"rc": 1, "stderr": "bad key"}
-        d = os.path.join(home_native(), ".claude", "projects", key)
+        base = req.get("base") or ".claude"
+        if not BASE_RE.match(base):
+            return {"rc": 1, "stderr": "bad base"}
+        d = os.path.join(home_native(), *base.split("/"), "projects", key)
         out = []
         try:
             for name in os.listdir(d):
@@ -337,7 +344,7 @@ class Agent:
                         pass
         except OSError:
             pass
-        return {"rc": 0, "files": out}
+        return {"rc": 0, "files": out, "base": base}
 
     def op_hello(self, req):
         return {"rc": 0, "pid": os.getpid(), "platform": sys.platform, "home": home_native()}

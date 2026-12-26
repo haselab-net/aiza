@@ -232,7 +232,7 @@ class HookSecurityTest(unittest.TestCase):
         self.assertIsNone(H['stop_reminder'](self.stop_payload(turn_id='t2',stop_hook_active=True)))
         self.assertIsNotNone(H['stop_reminder'](self.stop_payload(turn_id='t2')))
     def test_stop_reminder_respects_declared_handoffs(self):
-        for line in ('状態: 済み — 確認済み','**状態： 要判断 — 選択**','> 状態: 寝かせ 11/20 — 反映待ち'):
+        for line in ('状態: 済み — 確認済み','**状態： 要判断 — 選択**','> 状態: 寝かせ 11/20 — 反映待ち','状態: 要確認 — 画面','状態: 要手伝い — ログイン'):
             self.assertIsNone(H['stop_reminder'](self.stop_payload(last_assistant_message='本文\n'+line)))
         self.assertFalse((self.session/'codex-stop-reminders.json').exists())
     def test_stop_reminder_does_not_restart_other_events_or_unknown_inputs(self):

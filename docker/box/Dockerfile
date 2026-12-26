@@ -13,4 +13,9 @@ COPY docker/box/requirements.txt /opt/aiza-agent/requirements.txt
 RUN python3 -m venv /opt/aiza-agent/venv \
  && /opt/aiza-agent/venv/bin/pip install --no-cache-dir -r /opt/aiza-agent/requirements.txt
 COPY docker/box/agent-turn.py /opt/aiza-agent/agent-turn.py
-RUN chmod 755 /opt/aiza-agent/agent-turn.py
+# The room's work tree and links from inside the box (2026-11-29): both only
+# write a line to $AIZA_TALKTO (in $HOME, shared with the room) and wait for
+# the room's backend to answer next to it -- no network.
+COPY bin/aiza-tree bin/talkto /usr/local/bin/
+COPY lib/aiza_session_io.py lib/aiza_session_path.py /usr/local/lib/
+RUN chmod 755 /opt/aiza-agent/agent-turn.py /usr/local/bin/aiza-tree /usr/local/bin/talkto

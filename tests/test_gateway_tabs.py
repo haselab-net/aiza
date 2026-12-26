@@ -25,7 +25,8 @@ class TabRoutesTest(unittest.TestCase):
         self.saved = G.STATIC_DIR
         G.STATIC_DIR = self.static
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -43,7 +44,7 @@ class TabRoutesTest(unittest.TestCase):
 
     def test_each_tab_is_the_page(self):
         # Not logged in here: the login page, as /agents/ answers.
-        for path in ("/work", "/work/", "/work/ball", "/work/week", "/work/usage", "/inbox", "/settings"):
+        for path in ("/work", "/work/", "/work/ball", "/work/week", "/work/usage", "/work/search", "/inbox", "/settings"):
             status, _, body = self.get(path)
             self.assertEqual((status, body), (200, b"LOGIN"), path)
 
@@ -70,6 +71,24 @@ class TabRoutesTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("text/css"), headers["content-type"])
         self.assertEqual(body, b":root { --accent: #4285f4; }")
+
+
+    def test_one_languages_words(self):
+        # the deployment notes: i18n.js?lang=<code> is that language's words only (made from i18n.js);
+        # without, or for another code, the whole file
+        whole = (Path(__file__).resolve().parent.parent / "static" / "i18n.js").read_bytes()
+        (self.static / "i18n.js").write_bytes(whole)
+        for lang in ("ja", "en", "zh-CN"):
+            status, headers, body = self.get(f"{G.BASE_PATH}/i18n.js?lang={lang}")
+            self.assertEqual(status, 200)
+            self.assertTrue(headers["content-type"].startswith("application/javascript"))
+            self.assertLess(len(body), len(whole) // 2, lang)
+            self.assertEqual(body, G.i18n_one_language(lang, self.static))
+        self.assertEqual(self.get(f"{G.BASE_PATH}/i18n.js")[2], whole)
+        self.assertEqual(self.get(f"{G.BASE_PATH}/i18n.js?lang=fr")[2], whole)
+        # each language its own validator (a 304 for ja is not one for en)
+        tags = {self.get(f"{G.BASE_PATH}/i18n.js?lang={lang}")[1]["etag"] for lang in ("ja", "en")}
+        self.assertEqual(len(tags), 2)
 
 
 if __name__ == "__main__":

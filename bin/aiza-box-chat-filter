@@ -1,0 +1,540 @@
+#!/usr/bin/python3 -I
+"""aiza-box-chat-filter <sent> -- the host's side of the Email box's 会話だけ (the deployment notes 段4,
+漏洩対策 2026-12-09: E3 and condition 1b/4). Runs on the host, as the user, in the session's pane:
+
+  sudo the box's launcher --chat … box mail DIR  <&3  |  aiza-box-chat-filter <sent>  >> chat.out
+
+It reads what the box gives back (Claude's stdout, to which the box's own processes can add lines) and
+writes only what aiza shows, built anew -- nothing before filtering is written anywhere on the host:
+the conversation's own text deltas, the question cards (AskUserQuestion: in this box the other
+permission requests are denied inside it, aiza-box-chat), the answers to aiza's requests, the
+built-in commands' text, the compact notices and result's mark. What a line holds is capped.
+
+The check (a guard, not a nicety): every user line Claude replays (--replay-user-messages) must be one
+aiza sent -- <sent> holds the sha256 of each, appended by the backend before it writes the line -- and
+every control_response Claude gives must answer one of aiza's requests, or be Claude's replay of aiza's
+answer to one of Claude's own requests this filter passed (Claude echoes those back with its own id). Anything else means something
+in the box got a line into Claude's input: the session is stopped (this pane's process group) and a
+notice is written. Claude's own notices are the exception (2026-12-16, 漏洩対策の
+監査): queued inside Claude and replayed with Claude's `origin` -- a background task's end
+({kind: task-notification}) passes unshown; a subagent's handback ({kind: peer, handback: true,
+handbackToolUseId}) passes shown, marked as from another Claude (aiza_peer_notice); any other origin
+stops as before. Only while every init line says a version in CHECKED_VERSIONS (or root's PROBED_LIST): those drop an `origin`
+given on Claude's input (tests/probe_claude_origin.py, run again before a new version is added), so a
+line written into its input comes back without one and is checked as before. Before the first init, or
+once an init names another version, the exception is closed.
+
+Lines waiting inside Claude when a turn begins (after an interrupt, or a turn's plain end) come back as
+one line, joined with a newline in the order given, otherwise unchanged (2026-12-25,
+tests/probe_claude_queue.py). That is no exception: Sent.take_joined passes it only when the whole of it
+is texts aiza sent and not yet seen back, in the order sent, each used up; a word more, and it stops.
+
+No line goes by unlooked at: Claude writes one JSON object a line, so after the first of them a line that is
+not one stops (before it, the box's start may say something), and so does whatever this filter fails on. A line
+over LINE_MAX is ordinary -- a PDF read whole is three times its size, an Edit's result holds the whole file --
+and is dropped as a tool's result is, once every byte of it was looked through for the marks of the lines checked
+here (HIDDEN: inside a JSON string its quotes would be escaped). With one (a tool's structured result can have such
+a key), it is read as any other line, or stops when it is over READ_MAX.
+"""
+import bisect
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import stat
+import sys
+import time
+
+LINE_MAX = 4 << 20
+# A replayed user line or an answer, wherever it is in a line (Claude's JSON has no spaces; the relay's has one)
+HIDDEN = re.compile(rb'"isReplay" ?:|"type" ?: ?"control_response"')
+READ_MAX = 32 << 20
+HIDDEN_MAX = 32         # longer than any match: what is looked at again with the next piece
+STR_MAX = 4000
+
+
+def cut(v, depth=0):
+    if depth > 8:
+        return None
+    if isinstance(v, str):
+        return v[:STR_MAX]
+    if isinstance(v, list):
+        return [cut(x, depth + 1) for x in v[:100]]
+    if isinstance(v, dict):
+        return {str(k)[:100]: cut(x, depth + 1) for k, x in list(v.items())[:100]}
+    return v if isinstance(v, (int, float, bool)) or v is None else None
+
+
+MODEL_PROTOCOL = "4"
+MODEL_ID = "aiza-model-"
+RUNTIME_PREFIX = "aiza-runtime-"
+RUNTIME_ID = re.compile(r"^aiza-runtime-[0-9a-f]{32}$")
+RUNTIME_EFFORTS = {"low", "medium", "high", "max", "xhigh"}
+CHECKED_VERSIONS = {"2.1.347", "2.1.348", "2.1.349", "2.1.350", "2.1.351"}    # Claude drops an input's origin (tests/probe_claude_origin.py)
+# More versions the same probe passed, added by root's morning aiza-compat (案 A): read only
+# when root owns it and its directory and neither is writable by anyone else; anything else -> CHECKED_VERSIONS only.
+PROBED_LIST = "/var/lib/aiza-compat/filter-versions.json"
+PROBED_MAX = 1 << 20
+VERSION_RE = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,6}")   # fullmatch: "$" would let a trailing newline in
+
+
+def probed_versions(path=PROBED_LIST, owner=0):
+    """The versions in root's list ({"versions": {"X.Y.Z": {...}}}), or an empty set."""
+    try:
+        d = os.stat(os.path.dirname(path))
+        if not stat.S_ISDIR(d.st_mode) or d.st_uid != owner or d.st_mode & 0o022:
+            return set()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022 or st.st_size > PROBED_MAX:
+                return set()
+            data = os.read(fd, PROBED_MAX + 1)
+        finally:
+            os.close(fd)
+        vs = json.loads(data).get("versions")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    if not isinstance(vs, dict):
+        return set()
+    return {v for v in vs if isinstance(v, str) and VERSION_RE.fullmatch(v)}
+REPORTED_MODEL = re.compile(r"[a-z][a-z0-9.\-]{0,48}(\[1m\])?")
+SET_MODEL_LINE = re.compile(r"<local-command-stdout>Set model to `[^`\r\n<>]{1,100}`</local-command-stdout>")
+
+
+class ModelChange:
+    """Match Claude's model echo and its reply to the single request delivered by the host."""
+
+    def __init__(self, fd):
+        self.fd = fd
+        self.echo_until = None
+
+    def observe(self, *, echo_args=None, response=None):
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        try:
+            raw = os.pread(self.fd, 512, 0)
+            status = raw[:1]
+            if status not in (b"P", b"A") or not raw.endswith(b"\n"):
+                return "a model echo or answer without a live request"
+            pending = json.loads(raw[1:])
+            if time.monotonic() >= pending["until"]:
+                return "a model echo or answer without a live request"
+            if response is None:
+                if self.echo_until is not None or echo_args != pending["model"]:
+                    return "an unexpected model echo"
+                if status == b"A":
+                    self._mark(b"C")
+                else:
+                    self.echo_until = pending["until"]
+            elif response.get("request_id") != pending["id"] or status == b"A":
+                return "an unexpected model answer"
+            elif response.get("subtype") != "success":
+                self._mark(b"R")
+                if self.echo_until is not None or response.get("subtype") != "error":
+                    return "a model change was not confirmed"
+            else:
+                payload = response.get("response")
+                model = payload.get("model") if isinstance(payload, dict) else None
+                pending["reported"] = model if isinstance(model, str) and REPORTED_MODEL.fullmatch(model) else None
+                status = b"C" if self.echo_until is not None else b"A"
+                self.echo_until = None
+                self._record_answer(status, pending)
+        except (OSError, ValueError, TypeError, KeyError):
+            return "the model request could not be checked"
+        finally:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        return None
+
+    def _mark(self, status):
+        if os.pwrite(self.fd, status, 0) != 1:
+            raise OSError("model result could not be recorded")
+
+    def _record_answer(self, status, pending):
+        self._mark(b"X")
+        data = (json.dumps(pending) + "\n").encode()
+        if os.pwrite(self.fd, data, 1) != len(data):
+            raise OSError("model result was cut short")
+        os.ftruncate(self.fd, 1 + len(data))
+        self._mark(status)
+
+
+def model_ready(fifo_fd, state_fd, ready_fd):
+    pipe, state = os.fstat(fifo_fd), os.fstat(state_fd)
+    if not stat.S_ISFIFO(pipe.st_mode):
+        raise OSError("model readiness requires the run's input FIFO")
+    fcntl.flock(ready_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    ready = f"{MODEL_PROTOCOL} {pipe.st_dev} {pipe.st_ino} {state.st_dev} {state.st_ino}\n".encode()
+    if os.write(ready_fd, ready) != len(ready):
+        raise OSError("model readiness could not be written")
+
+
+JOINED_WORK = 64 << 20      # bytes hashed at most for one joined line; more: not passed
+
+# What a stop's record may say of the line (never its text; each from a fixed list, since the box may have written it)
+ORIGIN_KINDS = {"task-notification", "peer", "human", "channel", "coordinator"}
+
+
+def size_class(n):
+    return next((f"<{top}" for top in (100, 1000, 10000, 100000) if n < top), ">=100000")
+
+
+def stop_detail(obj, content, sent):
+    origin = obj.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return {"origin": "none" if "origin" not in obj else
+            kind if isinstance(kind, str) and kind in ORIGIN_KINDS else "other",
+            "content": "text" if isinstance(content, str) else "blocks" if isinstance(content, list) else "other",
+            "size": size_class(len(content)) if isinstance(content, str) else None,
+            "lines": min(content.count("\n") + 1, 1000) if isinstance(content, str) else None,
+            "waiting": min(len(sent.left), 1000), "version_ok": sent.version_ok, "after": sent.last}
+
+
+class Sent:
+    """The hashes aiza sent, each used once."""
+
+    def __init__(self, path, model=None, checked=None):
+        self.path, self.pos, self.left = path, 0, []     # left: in the order sent
+        self.checked = frozenset(CHECKED_VERSIONS if checked is None else checked)
+        self.model = model
+        self.asked = set()      # Claude's request ids passed on (its replay of the answer comes back once)
+        self.runtime_seen = set()
+        self.last = None        # the kind of the last line before this one (stop_detail)
+        self.detail = None      # of the user line that stopped it
+        self.version_ok = None  # every init's version checked (None: no init yet; False: stays closed)
+
+    def _read(self):
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read()
+        except OSError:
+            return
+        end = data.rfind(b"\n") + 1
+        self.pos += end
+        for h in data[:end].decode("ascii", "replace").split():
+            if not h.startswith("-"):
+                self.left.append(h)
+            elif h[1:] in self.left:        # taken back: its line did not go in (the backend's chat_write)
+                at = len(self.left) - 1 - self.left[::-1].index(h[1:])
+                del self.left[at]
+
+    def take(self, text):
+        self._read()
+        try:
+            h = hashlib.sha256(text.encode()).hexdigest()
+        except UnicodeEncodeError:      # half a character: nothing aiza can have sent
+            return False
+        if h in self.left:
+            self.left.remove(h)
+            return True
+        return False
+
+    def take_joined(self, text):
+        """Two or more texts sent and not yet seen back, joined with newlines in the order sent: used up, True.
+        Else nothing is used. A text may hold newlines itself, so every line's end is tried as a text's end;
+        best[p] is the way to p whose last text was sent earliest (whatever can follow another way can follow it)."""
+        self._read()
+        try:
+            data = text.encode()
+        except UnicodeEncodeError:
+            return False
+        ends = [i for i, c in enumerate(data) if c == 10] + [len(data)]
+        places = {}
+        for i, h in enumerate(self.left):
+            places.setdefault(h, []).append(i)
+        best, work = {0: ()}, 0         # where a text may begin -> the places in left used up to there
+        for start in [0] + [e + 1 for e in ends[:-1]]:
+            used = best.get(start)
+            if used is None:
+                continue
+            last = used[-1] if used else -1
+            digest, at = hashlib.sha256(), start
+            for end in ends[bisect.bisect_left(ends, start):]:
+                work += end - at + 64
+                if work > JOINED_WORK:
+                    return False
+                digest.update(data[at:end])
+                at = end
+                i = next((i for i in places.get(digest.hexdigest(), ()) if i > last), None)
+                if i is None:
+                    continue
+                if end == len(data):
+                    if not used:
+                        continue        # one text alone is take's
+                    gone = {*used, i}
+                    self.left = [h for k, h in enumerate(self.left) if k not in gone]
+                    return True
+                if end + 1 not in best or i < best[end + 1][-1]:
+                    best[end + 1] = (*used, i)
+        return False
+
+
+def shown(obj, sent):
+    """(the line to keep or None, why to stop or None)."""
+    kind = obj.get("type")
+    if kind != "user" and "isReplay" in obj:
+        return None, "a line that could not be read"    # only user lines have it: one cut in two on its way
+    if kind == "user":
+        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        c = msg.get("content")
+        if obj.get("isReplay"):
+            if isinstance(c, str) and sent.take(c):
+                return None, None
+            if (obj["isReplay"] is True and "origin" not in obj and msg.get("role") == "user"
+                    and obj.get("parent_tool_use_id") is None and isinstance(c, str) and "\n" in c
+                    and sent.take_joined(c)):
+                return None, None       # texts that waited, given back as one (see above)
+            origin = obj.get("origin")
+            if sent.version_ok and obj["isReplay"] is True and isinstance(c, str) and isinstance(origin, dict):
+                if origin.get("kind") == "task-notification":
+                    return None, None   # a background task's end (see above): not shown, not stopped
+                if (origin.get("kind") == "peer" and origin.get("handback") is True
+                        and isinstance(origin.get("handbackToolUseId"), str)):
+                    return {"type": "aiza_peer_notice", "text": c[:STR_MAX]}, None   # shown, marked
+            command = obj.get("local_command_run")
+            if (sent.model is not None and obj["isReplay"] is True and msg.get("role") == "user"
+                    and obj.get("parent_tool_use_id") is None and isinstance(command, dict)
+                    and command.get("command") == "model" and isinstance(command.get("args"), str)
+                    and isinstance(c, str) and SET_MODEL_LINE.fullmatch(c)):
+                return None, sent.model.observe(echo_args=command["args"])
+            sent.detail = stop_detail(obj, c, sent)
+            return None, "a user line aiza did not send"
+        return None, None
+    if kind == "stream_event":
+        if obj.get("parent_tool_use_id") is not None:
+            return None, None
+        ev = obj.get("event") if isinstance(obj.get("event"), dict) else {}
+        t = ev.get("type")
+        if t in ("message_start", "content_block_start"):
+            return {"type": "stream_event", "parent_tool_use_id": None, "event": {"type": t}}, None
+        d = ev.get("delta") if isinstance(ev.get("delta"), dict) else {}
+        if t == "content_block_delta" and d.get("type") == "text_delta" and isinstance(d.get("text"), str):
+            return {"type": "stream_event", "parent_tool_use_id": None,
+                    "event": {"type": t, "delta": {"type": "text_delta", "text": d["text"]}}}, None
+        return None, None
+    if kind == "control_request":
+        rid, req = obj.get("request_id"), obj.get("request") if isinstance(obj.get("request"), dict) else {}
+        if (isinstance(rid, str) and len(rid) <= 100 and req.get("subtype") == "can_use_tool"
+                and req.get("tool_name") == "AskUserQuestion" and isinstance(req.get("input"), dict)):
+            sent.asked.add(rid)
+            return {"type": "control_request", "request_id": rid, "request": {
+                "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": cut(req["input"])}}, None
+        return None, None
+    if kind == "control_cancel_request" and isinstance(obj.get("request_id"), str):
+        return {"type": "control_cancel_request", "request_id": obj["request_id"][:100]}, None
+    if kind == "control_response":
+        r = obj.get("response") if isinstance(obj.get("response"), dict) else {}
+        rid = r.get("request_id")
+        if isinstance(rid, str) and rid.startswith(RUNTIME_PREFIX):
+            if not RUNTIME_ID.fullmatch(rid) or rid in sent.runtime_seen or len(sent.runtime_seen) >= 2048:
+                return None, "an invalid runtime control response"
+            sent.runtime_seen.add(rid)
+            subtype = r.get("subtype")
+            if subtype == "error":
+                return {"type": "control_response", "response": {
+                    "subtype": "error", "request_id": rid, "error": "runtime control failed"}}, None
+            if subtype != "success":
+                return None, "an invalid runtime control response"
+            payload = r.get("response") if "response" in r else {}
+            if not isinstance(payload, dict):
+                return None, "an invalid runtime control response"
+            if ({"applied", "effective"} <= set(payload)
+                    and isinstance(payload.get("applied"), dict)
+                    and "effort" in payload["applied"]
+                    and isinstance(payload["applied"].get("effort"), str)
+                    and payload["applied"]["effort"] in RUNTIME_EFFORTS
+                    and isinstance(payload.get("effective"), dict)
+                    and "fastMode" in payload["effective"]
+                    and (type(payload["effective"].get("fastMode")) is bool
+                         or payload["effective"].get("fastMode") is None)):
+                clean = {"applied": {"effort": payload["applied"]["effort"]},
+                         "effective": {"fastMode": payload["effective"]["fastMode"]}}
+            elif ({"totalTokens", "maxTokens"} <= set(payload)
+                  and type(payload.get("totalTokens")) is int
+                  and type(payload.get("maxTokens")) is int
+                  and 0 <= payload["totalTokens"] <= payload["maxTokens"] <= (1 << 53) - 1
+                  and payload["maxTokens"] > 0):
+                clean = {"totalTokens": payload["totalTokens"], "maxTokens": payload["maxTokens"]}
+            elif payload == {}:
+                clean = {}
+            else:
+                return None, "an invalid runtime control response"
+            return {"type": "control_response", "response": {
+                "subtype": "success", "request_id": rid, "response": clean}}, None
+        model_answer = isinstance(rid, str) and rid.startswith(MODEL_ID)
+        if model_answer:
+            why = sent.model.observe(response=r) if sent.model is not None else "a model answer without a live request"
+            if why:
+                return None, why
+        elif isinstance(rid, str) and rid in sent.asked:
+            sent.asked.discard(rid)         # the replay of aiza's answer to a card: not shown again
+            return None, None
+        if not isinstance(rid, str) or not rid.startswith("aiza-") or len(rid) > 100:
+            return None, "an answer to a request aiza did not make"
+        keep = {"subtype": "error" if r.get("subtype") == "error" else "success", "request_id": rid}
+        if keep["subtype"] == "error" and not model_answer:
+            keep["error"] = str(r.get("error") or "")[:200]
+        elif rid == "aiza-init" and isinstance(r.get("response"), dict):
+            keep["response"] = {"commands": [
+                {"name": c["name"][:64], "description": str(c.get("description") or "")[:300]}
+                for c in (r["response"].get("commands") or [])[:400] if isinstance(c, dict) and isinstance(c.get("name"), str)]}
+        return {"type": "control_response", "response": keep}, None
+    if kind == "assistant" and obj.get("parent_tool_use_id") is None:
+        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        if msg.get("model") == "<synthetic>" and not obj.get("error"):
+            blocks = [{"type": "text", "text": b["text"][:8000]} for b in (msg.get("content") or [])[:20]
+                      if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+            if blocks:
+                return {"type": "assistant", "parent_tool_use_id": None,
+                        "message": {"model": "<synthetic>", "content": blocks}}, None
+        return None, None
+    if kind == "system":
+        if obj.get("subtype") == "init" and sent.version_ok is not False:
+            v = obj.get("claude_code_version")
+            sent.version_ok = isinstance(v, str) and v in sent.checked
+        if obj.get("subtype") == "status" and obj.get("status") == "compacting":
+            return {"type": "system", "subtype": "status", "status": "compacting"}, None
+        if obj.get("subtype") == "compact_boundary":
+            m = obj.get("compact_metadata") if isinstance(obj.get("compact_metadata"), dict) else {}
+            keep = {k: m.get(k) for k in ("pre_tokens", "post_tokens") if type(m.get(k)) is int}
+            if m.get("trigger") == "auto":
+                keep["trigger"] = "auto"
+            return {"type": "system", "subtype": "compact_boundary", "compact_metadata": keep}, None
+        return None, None
+    if kind == "result":
+        return {"type": "result", "is_error": obj.get("is_error") is True,
+                "stop_reason": obj.get("stop_reason") if isinstance(obj.get("stop_reason"), str) else None}, None
+    return None, None
+
+
+def line_kind(obj, before):
+    """What a stop's record calls the line before it: a fixed word. The stream's own lines do not count."""
+    kind = obj.get("type")
+    if kind == "control_response":
+        return "answer"
+    if kind == "system":
+        return "init" if obj.get("subtype") == "init" else before
+    if kind == "user":
+        return "replay" if obj.get("isReplay") else "user"
+    return kind if kind in ("result", "assistant", "control_request") else before
+
+
+def write(obj):
+    # half a character (a text cut inside an emoji) becomes "?"
+    os.write(1, (json.dumps(obj, ensure_ascii=False) + "\n").encode(errors="replace"))
+
+
+class ModelEchoTimeout(Exception):
+    pass
+
+
+def stop(why, detail=None):
+    # Only this filter emits this type. The backend ends the session and its box processes.
+    try:
+        write({"type": "aiza_filter_stop", "why": why, **({"detail": detail} if detail else {})})
+        print(f"aiza-box-chat-filter: stopped: {why}", file=sys.stderr)
+    except OSError:
+        pass            # (a full disk): it stops all the same
+    try:
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    except OSError:
+        pass
+    return 4
+
+
+def look_through(raw, inp):
+    """The rest of a line over LINE_MAX: (whether a mark of a checked line is in it, the line up to READ_MAX or None)."""
+    found, tail, kept, size = False, b"", [], 0
+    while raw:
+        found = found or HIDDEN.search(tail + raw) is not None
+        size += len(raw)
+        if size <= READ_MAX:
+            kept.append(raw)
+        else:
+            kept.clear()
+        if raw.endswith(b"\n"):
+            break
+        tail = (tail + raw)[-HIDDEN_MAX:]
+        raw = inp.readline(LINE_MAX + 1)
+    return found, b"".join(kept) if found and size <= READ_MAX else None
+
+
+def filter_lines(sent):
+    armed_until = None
+    started = False         # Claude's first line came
+    inp = sys.stdin.buffer
+    while True:
+        raw = inp.readline(LINE_MAX + 1)
+        if not raw:
+            if armed_until is not None:
+                raise ModelEchoTimeout
+            return 0
+        if len(raw) > LINE_MAX:
+            found, raw = look_through(raw, inp)
+            if not found:
+                continue
+            if raw is None:
+                return stop("a line too long to check")
+        if not raw.endswith(b"\n"):
+            continue        # cut by the end of the input
+        if not raw.strip():
+            continue
+        try:
+            obj = json.loads(raw)
+        except (ValueError, RecursionError):
+            obj = None
+        if not isinstance(obj, dict):
+            if started or HIDDEN.search(raw):
+                return stop("a line that could not be read")
+            continue
+        started = True
+        keep, why = shown(obj, sent)
+        if why:
+            return stop(why, sent.detail)
+        sent.last = line_kind(obj, sent.last)
+        if sent.model is not None and sent.model.echo_until != armed_until:
+            armed_until = sent.model.echo_until
+            delay = 0 if armed_until is None else max(0.000001, armed_until - time.monotonic())
+            signal.setitimer(signal.ITIMER_REAL, delay)
+        if keep is not None:
+            write(keep)
+
+
+def main(argv):
+    if len(argv) != 1:
+        print("usage: aiza-box-chat-filter <sent>", file=sys.stderr)
+        return 2
+    # Reopen the inherited files independently: the shell keeps its copies while the pipeline
+    # runs, and must not keep the filter's locks alive if the filter exits.
+    model = None
+    locked = []
+    try:
+        try:
+            locked.append(os.open("/proc/self/fd/4", os.O_RDWR | os.O_CLOEXEC))
+            locked.append(os.open("/proc/self/fd/5", os.O_RDWR | os.O_CLOEXEC))
+            model_ready(3, *locked)
+        except OSError:
+            pass    # Normal chat can run without model switching.
+        else:
+            model = ModelChange(locked[0])
+
+            def echo_timeout(_signum, _frame):
+                if model.echo_until is not None:
+                    raise ModelEchoTimeout
+
+            signal.signal(signal.SIGALRM, echo_timeout)
+        return filter_lines(Sent(argv[0], model, CHECKED_VERSIONS | probed_versions()))
+    except ModelEchoTimeout:
+        return stop("a model echo was not confirmed")
+    except Exception as e:      # noqa: BLE001 -- never ended without a word: said (its kind only), and stopped
+        return stop(f"the filter failed ({type(e).__name__})")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        for fd in locked:
+            os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

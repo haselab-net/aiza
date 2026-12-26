@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEC 測定(ループバック)</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:12px;background:#111;color:#eee}
+button{font:inherit;padding:10px 14px;margin:4px 4px 4px 0;border-radius:8px;border:1px solid #888;background:#222;color:#eee}
+button.on{background:#2a6;border-color:#2a6}
+pre{white-space:pre-wrap;background:#1b1b1b;padding:8px;border-radius:8px;margin:6px 0}
+#bar{height:14px;background:#333;border-radius:7px;overflow:hidden}#fill{height:100%;width:0;background:#2a6}
+.dim{color:#999}
+</style></head><body>
+<h3>AEC 測定(マイクの音量で見る)</h3>
+<pre id="env">(スクリプト読み込み前)</pre>
+<div>AEC:
+ <button data-aec="off">off</button><button data-aec="true" class="on">true</button><button data-aec="all">'all'</button>
+</div>
+<div>再生:
+ <button data-play="direct" class="on">直接(今の鳴らし方)</button><button data-play="loop">ループバック(RTCPeerConnection)</button>
+</div>
+<div><button id="go">① マイクを開く</button> <button id="say">② 読み上げて測る(黙っていてください)</button> <button id="talk">③ 3秒間、声を出して測る(読み上げなし)</button> <button id="stop">停止</button></div>
+<p class="dim">①でマイクを開き、②を押して読み上げの間は黙る。読み上げ中のマイク音量(RMS)を、読み上げ前の無音と比べます。AEC が効けば、読み上げ中の値が下がります。組み合わせを変えて何度か試してください。</p>
+<div id="bar"><div id="fill"></div></div>
+<pre id="now">-</pre>
+<pre id="res">結果:</pre>
+<script src="aec-loop.js"></script></body></html>

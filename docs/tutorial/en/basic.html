@@ -29,22 +29,24 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
   .warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
   .warn strong { color: var(--warn); }
+  .warn p, .warn ul { margin: 6px 0; } .warn q { quotes: "“" "”"; }
   nav.toc { background: var(--card); border-radius: 10px; padding: 12px 18px; margin: 20px 0; }
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -71,331 +73,347 @@
 <div class="wrap">
 
 <h1>AI-za Tutorial: Basics</h1>
-<nav class="langs" aria-label="Language"><a href="../basic.html" lang="ja">日本語</a><a href="../en/basic.html" lang="en" class="here" aria-current="page">English</a><a href="../zh/basic.html" lang="zh-CN">简体中文</a></nav>
+<nav class="langs" aria-label="Language"><a href="../basic.html" lang="ja">日本語</a><a href="basic.html" lang="en" class="here" aria-current="page">English</a><a href="../zh/basic.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">Start</a><a href="docker.html">Try with Docker</a><a href="basic.html" class="here">Basics</a><a href="advanced.html">Advanced</a></div>
 
-<p class="lead">A guide to using AI agents on a server (Claude Code and others) from the browser on your phone or PC. Basics takes you from creating an account to doing everyday AI coding. The features installed differ a little from server to server, so ask your administrator about anything that is unclear.</p>
+<p class="lead">A guide to getting work done by talking with AI (Claude Code, Codex) that runs on a server, from the browser on your phone or PC. Basics goes from getting an account to asking the AI for work, checking it, and working together with other people.</p>
 
-<p>AI-za is a chat-style screen that opens at <code>https://&lt;server&gt;/</code>. Instructions you write in the chat go to Claude Code running in your own private container on the server, and its replies come back to the chat.</p>
+<p>In AI-za, a conversation with an AI is called a <strong>chat</strong>. What you write goes to an AI working in a place of your own on the server (your <strong>devbox</strong>), and its answer comes back to the chat. The AI keeps working after you close the browser.</p>
 
 <nav class="toc">
 <strong>Contents</strong>
 <ol>
-  <li><a href="#account">Creating an account</a></li>
-  <li><a href="#screens">Finding your way around the screens</a></li>
-  <li><a href="#coding">Everyday AI coding</a></li>
-  <li><a href="#share">Sharing with others</a></li>
-  <li><a href="#keys">Key input</a></li>
-  <li><a href="#screen-vs-chat">How the terminal screen and the chat relate</a></li>
-  <li><a href="#faq">Troubleshooting</a></li>
+  <li><a href="#account">Get an account</a></li>
+  <li><a href="#login">Log in to the AI</a></li>
+  <li><a href="#screens">Find your way around</a></li>
+  <li><a href="#start">Start a chat</a></li>
+  <li><a href="#talk">Talk with the AI</a></li>
+  <li><a href="#turn">See whose turn it is</a></li>
+  <li><a href="#tree">Work trees</a></li>
+  <li><a href="#helpers">Helper chats</a></li>
+  <li><a href="#share">Share with other people</a></li>
+  <li><a href="#screen">With and without a screen</a></li>
+  <li><a href="#voice">Voice and notifications</a></li>
+  <li><a href="#faq">When something goes wrong</a></li>
 </ol>
 </nav>
-<p>Folders and work trees, By turn, patrol, notifications, passkeys, host and root sessions, other machines and so on are covered in <a href="advanced.html">Advanced</a>.</p>
+<p>If you do not know what an icon means, press ⓘ at the top of the screen and then press the icon. You get an explanation, and nothing else happens. Press ⓘ again to go back to normal.</p>
 
-<!-- ===================================================================== -->
-<h2 id="account">1. Creating an account</h2>
-
-<p>If you have a Google account in a domain the administrator has allowed, you can create your own account from the AI-za screen (on servers where this feature is enabled). Otherwise, ask the administrator to create one for you.</p>
-
-<ol class="steps">
-  <li>Open <code>https://&lt;server&gt;/</code> in your browser and, under “Sign in with Google”, choose <strong>an account in an allowed domain</strong>.</li>
-  <li>If you don’t have an account yet, a “Create account” form appears. Choose a <strong>username</strong> and submit it.
-    <ul>
-      <li>Allowed characters are lowercase letters, digits, <code>-</code> and <code>_</code>. It must start with a lowercase letter or <code>_</code>. Up to 32 characters.</li>
-      <li>You cannot change it yourself later.</li>
-    </ul>
-  </li>
-  <li>When you submit, <strong>your SSH private key is shown once and only once</strong>. Be sure to save it before closing the screen. It will never be shown again.</li>
-  <li>You can now use aiza. From next time on, just sign in with Google.</li>
-</ol>
-
-<h3>Setting up SSH access too (needed to register a passkey)</h3>
-<p>If you only use AI-za, you don’t need SSH. However, <a href="advanced.html#passkey">registering a passkey for mailbox and host sessions</a> requires one SSH login, so it saves trouble to do it early. Follow whichever procedure matches your PC.</p>
-<div class="note">Some servers accept SSH only from inside the organization’s network. In that case, when connecting by SSH from outside, first get onto the internal network using the method your administrator provides. The AI-za screen (in the browser) works from outside as is.</div>
-
-<h4>Mac, Linux, and MSYS2 on Windows (Git Bash works the same)</h4>
-<pre><code># On your PC: save the key you received and restrict its permissions
-mkdir -p ~/.ssh
-mv ~/Downloads/id_ed25519_&lt;username&gt; ~/.ssh/
-chmod 600 ~/.ssh/id_ed25519_&lt;username&gt;
-
-# First login. Right after logging in you are asked to set a password
-ssh -i ~/.ssh/id_ed25519_&lt;username&gt; &lt;username&gt;@&lt;server&gt;</code></pre>
-<p>In MSYS2, <code>~</code> is the MSYS2 home (e.g. <code>C:\msys64\home\&lt;name&gt;</code>), which is separate from the Windows home (<code>C:\Users\&lt;name&gt;</code>). Downloaded files are in <code>/c/Users/&lt;Windows name&gt;/Downloads/</code>. A key placed in MSYS2’s <code>~/.ssh</code> is not visible to PowerShell’s <code>ssh</code>.</p>
-
-<h4>Windows built-in OpenSSH (PowerShell)</h4>
-<p>Windows 10/11 comes with <code>ssh</code> (if it is missing, add “OpenSSH Client” under “Settings → System → Optional features”). Run the following in PowerShell. <code>chmod</code> is not available, so permissions are restricted with <code>icacls</code>.</p>
-<pre><code># Move the key to C:\Users\&lt;Windows name&gt;\.ssh\
-mkdir -Force $env:USERPROFILE\.ssh
-Move-Item $env:USERPROFILE\Downloads\id_ed25519_&lt;username&gt; $env:USERPROFILE\.ssh\
-$key = "$env:USERPROFILE\.ssh\id_ed25519_&lt;username&gt;"
-
-# Make it unreadable by anyone but you (cut inheritance, grant read to yourself only)
-icacls $key /inheritance:r
-icacls $key /grant:r "$($env:USERNAME):(R)"
-
-# First login. Right after logging in you are asked to set a password
-ssh -i $key &lt;username&gt;@&lt;server&gt;</code></pre>
-<p>If you are told “UNPROTECTED PRIVATE KEY FILE” or “bad permissions”, run the two <code>icacls</code> lines again. In PowerShell the <code>~</code> in <code>-i ~/.ssh/...</code> is sometimes not expanded, which is why <code>$env:USERPROFILE</code> is used here.</p>
-
-<p>Until you set it at this first login, your password cannot be used by anyone. From the second time on, you can log in with the same command.</p>
-
-<h4>Avoiding typing <code>-i</code> every time</h4>
-<p>Put the following in your config file and <code>ssh aiza</code> alone will log you in. The config file is <code>~/.ssh/config</code> on Mac, Linux and MSYS2, and <code>C:\Users\&lt;Windows name&gt;\.ssh\config</code> (no extension) with the Windows built-in one. In either case, <code>ssh</code> reads the <code>~</code> in <code>IdentityFile</code> as your home.</p>
-<pre><code>Host aiza
-    HostName &lt;server&gt;
-    User &lt;username&gt;
-    IdentityFile ~/.ssh/id_ed25519_&lt;username&gt;</code></pre>
-
-<div class="note">If you cannot log in to AI-za with an account the administrator created for you, log in by SSH and run <code>aiza-set-email you@example.com</code> once. You can then log in with the Google account for that email address.</div>
-
-<!-- ===================================================================== -->
-<h2 id="screens">2. Finding your way around the screens</h2>
-
-<p>Along the top of AI-za are three tabs: <strong>Work</strong> (sessions and work trees), <strong>Inbox</strong> (a digest of new mail and the like; only for people who use it) and <strong>Settings</strong>. A session is one workplace that keeps running on the server (Claude Code or a shell); opening one brings up the <strong>chat</strong> screen. Open <code>https://&lt;server&gt;/</code> in your browser and you land on Work.</p>
-
-<h3>Work (top screen)</h3>
-<div class="shot">
-  <figure><img src="img/01-top.png" alt="The Work tab of AI-za. Tabs (Work, Settings) at the top, below them the view tabs (Tree, By turn, Week, Usage), a row of tools, the Show filter, and a folder holding a work tree and sessions"><figcaption>The 🌳 Tree view of Work. The folder “Research” holds a work tree (🌳 “Conference prep”) and sessions</figcaption></figure>
-  <div class="side">
-    <table>
-      <tr><th>Where</th><th>What it means</th></tr>
-      <tr><td>Logo</td><td>What is AI-za (an explanation)</td></tr>
-      <tr><td>Work, Inbox, Settings</td><td>Tabs. The number on Work is how many items are “Your turn”. The browser’s Back button does not go back from one tab to another</td></tr>
-      <tr><td>📖</td><td>A screen for reading the server’s documentation (not on every server)</td></tr>
-      <tr><td>Microphone</td><td>Read-aloud and voice mode (<a href="advanced.html">Advanced</a>)</td></tr>
-      <tr><td>🌳 Tree, 🙋 By turn, 📅 Week, 📊 Usage</td><td>Ways to view your work. 🌳 Tree shows folders, work trees and sessions; 🙋 By turn lists things by whose turn it is (<a href="advanced.html#tree">Advanced</a>)</td></tr>
-      <tr><td>＋ 🤖 AI</td><td>Start a new session (<a href="#coding">Chapter 3</a>)</td></tr>
-      <tr><td>＋ 📁 / ＋ 🌳</td><td>Make a folder / make a new job (tree). When a branch of a tree is selected, ＋ 🌳 adds a branch under it</td></tr>
-      <tr><td>🔍 Search</td><td>Search the contents of your chats</td></tr>
-      <tr><td>↕</td><td>Arrange. Drag the ⠿ at the left of a row to move it into a folder or under an item of a tree (<a href="advanced.html#folders">Advanced</a>)</td></tr>
-      <tr><td>Below ＋ and ↕</td><td>The input area for the button you pressed opens right below the row of tools, and that button gets a blue outline. Press the same button again or <kbd>Esc</kbd> to close it</td></tr>
-      <tr><td>Show</td><td>All / 🙋 Your turn / ⏳ Stuck 3 days. “Stopped sessions too” also shows stopped sessions</td></tr>
-      <tr><td>Folder and tree rows</td><td><strong>Press once to select</strong> (the frame lights up blue). <strong>Press a selected row again to open or close it</strong> (the ▶/▼ at the bottom right of 📁 or 🌳 also opens and closes it). The ＋ buttons in the row of tools create things inside the selected folder or branch</td></tr>
-      <tr><td>📁 and 🌳</td><td>📁 is a folder, 🌳 the root of a work tree. The small mark at the bottom right is ▶ closed or ▼ open (▽ on a tree means finished branches are shown too). A 🔒 at the bottom left of 🌳 means the tree is not shared with anyone. Nesting is shown by frames. A gray <strong>&gt;_</strong> mark is a <strong>directory</strong> (a place on the server, such as a working directory), which is not one of AI-za’s folders</td></tr>
-      <tr><td>Icon before the name</td><td>Where the session runs. 🛠️ devbox (everyday Claude etc.), 📫 mailbox, 🏠 host, 🔒 root, 💻 another machine connected over ssh (with 🖥 and the machine name on the row’s second line)</td></tr>
-      <tr><td>● on each row</td><td>Green means running, grey means stopped. <strong>Tap a green one to stop it; tap a grey one with a blue ring to resume where it left off</strong> (both ask for confirmation)</td></tr>
-      <tr><td>⋯ at the right of a row</td><td>For a session: rename, link to another session, archive (only hides it from the list), delete. For a folder: Rename, Set working directory, Share the folder…, Archive, delete (only when empty). For a branch of a tree: Mark done, share and more (<a href="advanced.html#tree">Advanced</a>)</td></tr>
-      <tr><td>At the very bottom</td><td>🗄 the archive, 🧑‍🤝‍🧑 shared logs (sessions others have shared with you, <a href="#share">Chapter 4</a>), 🖥 Machines (the Windows machines board)</td></tr>
-    </table>
-  </div>
-</div>
-
-<h3 id="tree-intro">Work trees (in brief)</h3>
-<p>A <strong>work tree</strong> writes one job (for example “Conference prep”) as branches (“Rehearse the talk”, “Prepare for Q&amp;A” …) and shows, for each branch, <strong>whose turn it is now</strong> (🙋 a person, 🤖 AI, 💤 waiting, ✓ done). It is for seeing where a job that people and AI work on together is stuck.</p>
+<h2 id="account">1. Get an account</h2>
+<p>You log in to AI-za with a Google account. The first setup differs from server to server, so <strong>ask your administrator</strong>. It is usually one of these.</p>
 <ul>
-  <li><strong>Where it is</strong>: in the Work 🌳 Tree, a row with 🌳 is a tree’s root (“Conference prep” and “Tidy the data” in the picture above). Trees can sit in folders. Make one with “＋ 🌳” on the top row.</li>
-  <li><strong>Linked to sessions</strong>: a branch can be linked to a session. The session shows under the branch, and the branch’s turn follows the session’s state (waiting for you, working, done …). A session started with “＋ 🤖 AI” while a branch is selected is linked to that branch. Claude also adds branches and marks them done from inside its session.</li>
-  <li><strong>Sharing a tree</strong>: people who can see a tree can open its linked <strong>devbox</strong> sessions read-only (they are shared automatically). mailbox, host and root sessions are not shared through the tree; share them separately if you want others to see them (<a href="#share">Chapter 4</a>).</li>
+  <li><strong>Make it yourself</strong>: open <code>https://&lt;server&gt;/</code> in a browser and log in with Google. The first time, you are asked to choose a username. At the end, an SSH private key is shown <strong>only once</strong>. Save it right then if you are going to use SSH.</li>
+  <li><strong>Have your administrator make it</strong>: when you log in with Google, a page says the account is not registered yet and shows a command. Connect to the server by SSH and run that command. From then on, that Google account can log in.</li>
 </ul>
-<p>How to make branches, 🧭 leads and 🤝 helpers, and who can see a tree are in <a href="advanced.html#tree">Advanced</a>.</p>
+<p>After that, you only log in with Google. On a phone, choose “Add to Home Screen” in the browser's menu. AI-za then opens like an app and can send you notifications (on an iPhone, notifications work only after you do this).</p>
 
-<h3>Settings</h3>
+<h2 id="login">2. Log in to the AI</h2>
+<p>Before using an AI, log in once with your own Claude or ChatGPT account.</p>
 <div class="shot">
-  <figure><img src="img/07-settings.png" alt="The Settings tab. Cards for Display (Language), AI logins (a row for each place under Claude, Codex and Other hosts) and Read-aloud and voice"><figcaption>The Settings tab. Claude is logged in on devbox and gpu-1; the other rows are not logged in yet</figcaption></figure>
-  <div class="side">
-    <p>The cards are stacked vertically: <strong>Display</strong> (the display language), <strong>AI logins</strong>, <strong>Read-aloud and voice</strong>, <strong>Notifications</strong> (whether to notify this device) and <strong>Account</strong> (Log out).</p>
-    <p><strong>First of all, log in to Claude for the devbox on the AI logins card</strong> (<a href="#login">“Logging in to Claude” below</a>). Claude does not work in places where you are not logged in.</p>
-  </div>
-</div>
-
-<h3>Chat screen</h3>
-<div class="shot">
-  <figure><img src="img/02-chat.png" alt="The chat screen. At the top the Back button, session name, microphone, 🖥️ and ⋯; below them the patrol bar; the conversation in the middle; the key row and input box at the bottom"><figcaption>Having Claude create hello.py</figcaption></figure>
-  <div class="side">
-    <table>
-      <tr><th>Where</th><th>What it means</th></tr>
-      <tr><td><code>←</code></td><td>Back to the tab you opened it from (swiping the screen to the right or the browser’s Back button also works)</td></tr>
-      <tr><td>● (left of the name)</td><td>Whether it is running. <strong>If green, tap to stop; if grey, tap to resume where it left off</strong> (asks for confirmation)</td></tr>
-      <tr><td>Microphone</td><td>Voice input and read-aloud (<a href="advanced.html">Advanced</a>)</td></tr>
-      <tr><td>🖥️</td><td>Open or close the terminal screen (the screen panel). <a href="#screen-vs-chat">Chapter 6</a></td></tr>
-      <tr><td>⋯</td><td>This session’s menu: 🔗 Link with another session, 💾 Save the conversation log, 📨 Move into Email, 📮 Send to the desk (bug / request), and sharing with others (<a href="#share">Chapter 4</a>)</td></tr>
-      <tr><td>Patrol bar</td><td>The bar below the header. ‹ Prev / Next › move to the previous or next session in the list. ✏️ rename, 🗄 archive and 🗑 delete are here too (<a href="advanced.html#patrol">Advanced</a>)</td></tr>
-      <tr><td>Key row</td><td>📎 (attach a file) at the left end, then <kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd> …; it scrolls sideways. <a href="#keys">Chapter 5</a></td></tr>
-      <tr><td><strong>Send</strong> / <strong>Run</strong></td><td>Run adds Enter, Send does not. <a href="#keys">Chapter 5</a></td></tr>
-    </table>
-    <p>The patrol bar is open from the start. Tap the chat’s name (right of 🛠️) to close it, and again to open it. Sessions keep running even if you close the browser. Reopen one from Work and you can pick up right where it is. On a phone, if you “Add to Home Screen”, you get a notification when a reply arrives (on iPhone this is required).</p>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="coding">3. Everyday AI coding</h2>
-
-<p>Normally you just choose <strong>Claude</strong>, create a session, and give instructions in the chat. Claude creates files and runs commands inside your own private container (the <strong>devbox</strong>).</p>
-
-<h3 id="login">Logging in to Claude (the first time)</h3>
-<p>Before using Claude, log in with your Claude account <strong>once for each place you use it</strong>. Do the devbox, which you use every day, first.</p>
-<div class="shot">
-  <figure><img src="img/20-login.png" alt="The “Claude ログイン” (Claude login) chat. An explanation of the steps at the top, and the login URL below it"><figcaption>The chat opened by “Log in” in Settings. Tap the URL to open it</figcaption></figure>
+  <figure><img src="img/07-settings.png" alt="The settings page. The card “Claude Code sign-in” has a row for each place, with the buttons “Log in” and “Log out”" width="390" height="844" loading="lazy"><figcaption>The settings page. The devbox is logged in, the others are not</figcaption></figure>
   <div class="side">
 <ol class="steps">
-  <li>Press <strong>Settings</strong> in the tabs at the top and look at the <strong>AI logins</strong> card. Under the <strong>Claude</strong> heading there is a row for each place (devbox, host, and root for people allowed it), and if there are other machines, a row for each machine under <strong>Other hosts</strong>.</li>
-  <li>Each row shows its current state on the right: if logged in, <strong>the account’s email address</strong> (with the auth method, organization and plan); if not, <strong>“Not logged in”</strong> in yellow. While it is being checked it shows “Checking…”, and to people who can’t use that place it shows “No access”.</li>
-  <li>Press <strong>Log in</strong> on the <strong>devbox</strong> row. A chat called “Claude ログイン” (Claude login) opens.</li>
-  <li>Tap the URL that appears in the chat to open it in your browser, log in with the Claude account you want to use, and <strong>approve</strong>.</li>
-  <li>Copy the code shown, go back to the AI-za chat, paste it into the input box and press <strong>Run</strong>. The pasted code does not appear in the chat, and that is normal.</li>
-  <li>A single line saying success or failure appears, and the login chat disappears from the list automatically. Go back to Settings with <code>←</code>; once the devbox row shows your email address, you are done. If it doesn’t change right away, refresh with the ⟳ next to the heading.</li>
+  <li>Press <strong>Settings</strong> at the top and open the card <strong>Claude Code sign-in</strong>.</li>
+  <li>Press <strong>Log in</strong> on the <strong>devbox</strong> row. A login chat opens.</li>
+  <li>Press the URL in the chat and approve your Claude account on the page that opens.</li>
+  <li>Copy the code you are given, paste it into the box at the bottom of the chat, and send it. The code you paste is not shown in the chat.</li>
+  <li>When it is done, the login chat disappears from the list. You are logged in if the devbox row in the settings shows your email address. If the row has not changed, press <strong>Recheck sign-in status</strong>.</li>
 </ol>
+<p>For Codex, start from the card <strong>Codex sign-in</strong> in the same way. The code goes in the other direction: you type the code from the chat into the page that opened.</p>
   </div>
 </div>
-<ul>
-  <li><strong>Separate for each place</strong>: the devbox, host, root and other machines are each logged in separately. To use Claude on the host or another machine, follow the same steps on that row too (<a href="advanced.html#settings">Advanced</a>).</li>
-  <li><strong>If you start a session on a devbox or host where you are not logged in</strong>: a login chat opens instead of the session. Finish steps 4–6 above, then start the session again.</li>
-  <li><strong>If you stopped halfway</strong>: only one login at a time per place. Pressing Log in again opens the unfinished login chat as it is. <strong>A code obtained from a different URL you opened earlier won’t work</strong>, so open the URL shown in that chat again.</li>
-  <li><strong>Switching accounts</strong>: press <strong>Log out</strong> on that row (asks for confirmation), then Log in again.</li>
-  <li><strong>Codex</strong> (a ChatGPT account) is logged in the same way from the Codex rows of the same card. The direction is reversed, though: on the page the URL opens, you <strong>enter the code shown in the AI-za chat</strong>.</li>
-  <li><strong>🧑‍🤝‍🧑 Everyone's logins</strong> at the bottom of the card shows, for everyone on this server, which accounts they are logged in to and where (view only; root logins are shown only to people who have root unlocked).</li>
-</ul>
-
-<h3>Creating a session</h3>
 <div class="shot">
-  <figure><img src="img/17-start.png" alt="The Start a session screen. Where to put it (Research), what to run (Claude) and where (devbox), the name (claudeD2) and Start, the working directory (sandhome), resume (New), and Don’t ask before each AI action"><figcaption>After selecting the folder “Research” and pressing “＋ 🤖 AI”. It opens right below the row of tools, with “Research” filled in as where to put it</figcaption></figure>
+  <figure><img src="img/20-login.png" alt="The login chat, showing a URL and asking for a code" width="390" height="844" loading="lazy"><figcaption>The login chat. Press the URL to open it</figcaption></figure>
+  <div class="side">
+<p>If you stopped halfway, press <strong>Log in</strong> again to return to the same chat. A code from a page you opened earlier does not work, so open the URL shown now.</p>
+<p>Each place has its own login. If you use an AI outside your devbox, on the host or on another machine, log in on that row too (<a href="advanced.html#where">Advanced</a>).</p>
+  </div>
+</div>
+
+<h2 id="screens">3. Find your way around</h2>
+<div class="shot">
+  <figure><img src="img/01-top.png" alt="The Work page. “Work” and “Settings” at the top, then “All”, “People's turn”, “Search” and “Usage”. Chats in folders, and work trees below them" width="390" height="844" loading="lazy"><figcaption>The Work page, with folders, chats and work trees</figcaption></figure>
+  <div class="side">
+<p>After you log in, you see the <strong>Work</strong> page.</p>
+<table>
+  <tr><th>Part</th><th>Meaning</th></tr>
+  <tr><td>The number by Work</td><td>How many chats are waiting for you</td></tr>
+  <tr><td>All</td><td>All folders, chats and work trees</td></tr>
+  <tr><td>People's turn</td><td>Only what is waiting for a person (<a href="#turn">chapter 6</a>)</td></tr>
+  <tr><td>Search</td><td>Search by state, by name, by what was done, or by what was said</td></tr>
+  <tr><td>Usage</td><td>What moved forward this week, and how much AI was used</td></tr>
+  <tr><td>⇅</td><td>Rearrange. Drag the handles to put things into folders or change their order</td></tr>
+  <tr><td>☰ at the right of a row</td><td>What you can do with that folder, chat or branch</td></tr>
+  <tr><td>Green and grey dots</td><td>Green is running. Grey is stopped</td></tr>
+  <tr><td>Yellow labels</td><td>Something you are asked to do (To check, Needs you, Needs a hand)</td></tr>
+  <tr><td>Ask AI</td><td>Ask a quick question. It stays out of the list until you name it</td></tr>
+</table>
+<p>Press a folder's row to open or close it. Press a chat's name to open the chat.</p>
+  </div>
+</div>
+
+<h2 id="start">4. Start a chat</h2>
+<div class="shot">
+  <figure><img src="img/13-place-menu.png" alt="The menu opened from the ☰ at the bottom of the list" width="390" height="844" loading="lazy"><figcaption>Start from the ☰ at the bottom of the list</figcaption></figure>
+  <div class="side">
+<p>Start a new chat from <strong>the ☰ of the place you want it in</strong>.</p>
+<ul>
+  <li><strong>In no folder</strong>: the ☰ at the very bottom of the list, to the right of “Start a chat →”</li>
+  <li><strong>In a folder</strong>: the ☰ on that folder's row</li>
+  <li><strong>On a branch of a work tree</strong>: the ☰ on that branch</li>
+</ul>
+<p>In each case, choose <strong>Start a chat</strong> in the menu.</p>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/17-start.png" alt="The start form: where to put the chat, what to run and where, its name, its directory, whether to continue a conversation, and whether to confirm" width="390" height="844" loading="lazy"><figcaption>The start form, opened from the ☰ of the folder “Research”</figcaption></figure>
   <div class="side">
 <ol class="steps">
-  <li>If there is a folder you want the session in, first press its row once to select it (the frame lights up blue). If you select a branch of a work tree, the session will work on that branch.</li>
-  <li>Press <strong>＋ 🤖 AI</strong> in the row of tools above the 🌳 Tree in Work. The Start a session screen opens right below the row of tools (press ＋ 🤖 AI again or ✕ to close it).</li>
-  <li>Choose <strong>Claude</strong> for what to run and <strong>devbox</strong> for where to run it (this combination is selected from the start). Other machines connected over ssh are listed under where to run it too.</li>
-  <li>The name comes pre-filled with a suggestion such as <code>claudeD</code> (the AI’s name plus one letter for the place, with a number added if the name is taken). You can change it.</li>
-  <li>📍 Where to put it is already filled in with the folder or branch you selected. You can change it here (if nothing was selected, it is “(in no folder)”).</li>
-  <li>Choose the <strong>working directory</strong> (a place on the server) in the row with the gray <strong>&gt;_</strong> mark. It starts at <code>sandhome</code> (your home inside the container). Use “Open a subdirectory…” to go down one level at a time, <code>↑</code> to go up, and <code>＋</code> to create a new directory where you are.</li>
-  <li>Normally leave the ⏱ field at “New”. To continue an earlier conversation, choose it here (see “Picking up later” below).</li>
-  <li>You can normally leave “Don’t ask before each AI action” on. Since this is inside the container, nothing outside is affected when Claude rewrites files.</li>
-  <li>Press <strong>Start</strong> and the chat screen appears. Going back from the chat returns you to the tab you opened it from.</li>
-  <li>If you start on a devbox or host where you have not logged in to Claude yet, a login screen opens instead. Log in, then start again (<a href="#login">“Logging in to Claude” above</a>).</li>
+  <li>Leave what to run at <strong>Claude</strong> and where to run it at <strong>devbox</strong>. (You can also choose Codex, or Shell to type commands.)</li>
+  <li>Give it a name. A name that says what the work is makes it easier to find later.</li>
+  <li>If the work belongs in a particular directory, choose it in the fields below. ＋ makes a new one.</li>
+  <li>Press <strong>Start</strong>. The chat opens.</li>
 </ol>
+<ul>
+  <li>To continue an earlier conversation, choose it in the field with the clock icon instead of “New”.</li>
+  <li>The checkbox that stops the AI from asking before each action is normally left on in the devbox. The AI can reach only your own work area (<code>~/sandhome</code>). It can still change or delete files there, so keep copies of anything important.</li>
+  <li>If you have not logged in yet, a login chat opens instead. Log in, then start again.</li>
+</ul>
   </div>
 </div>
 
-<h3>Giving instructions and getting results</h3>
+<h2 id="talk">5. Talk with the AI</h2>
+<div class="shot">
+  <figure><img src="img/02-chat.png" alt="A chat. Your messages are on the right, the AI's on the left, and the box and send button at the bottom" width="390" height="844" loading="lazy"><figcaption>A chat. You are on the right, the AI on the left</figcaption></figure>
+  <div class="side">
 <ul>
-  <li>Write in the input box (Japanese is fine) and press <strong>Run</strong>. The return key on a phone keyboard does the same as Run (for a line break inside the input box, use Shift+Enter).</li>
-  <li>You can keep sending instructions while Claude is thinking.</li>
-  <li><strong>Handing over a file you have</strong>: choose it with 📎 (several at once if you like) or paste it into the input box. It is saved on the server and its path goes into the input box, so follow it with something like “Look at this file and…”. Up to 100MB per file.</li>
-  <li><strong>Having images or files shown to you</strong>: ask “show the resulting graph in the chat”, and Claude puts it in the designated place; an image or a download link appears in the chat. Tap a 3D model (.glb etc.) to open a viewer.</li>
+  <li><strong>Send</strong>: write in the box at the bottom and press ↑. Enter on the keyboard also sends. Shift+Enter makes a new line.</li>
+  <li><strong>Send more</strong>: you can send while the AI is thinking.</li>
+  <li><strong>Interrupt</strong>: while the AI is working, ↑ turns into ■. Press it to stop only what it is doing now.</li>
+  <li><strong>Give it files</strong>: choose them with the paper clip, or paste them into the box. Each file can be up to 100 MB.</li>
+  <li><strong>See pictures and files</strong>: ask, for example, “show the graph in the chat”, and it appears there.</li>
+  <li><strong>Ask on the side</strong>: write <code>/btw what are you doing now?</code> to ask something without stopping the work.</li>
+</ul>
+<p>To go back to the list, swipe right or press the handle at the left edge. The previous and next buttons under the name take you to the neighbouring chats without going back to the list.</p>
+  </div>
+</div>
+
+<h3 id="card">Answer a question card</h3>
+<div class="shot">
+  <figure><img src="img/25-card.png" alt="A question card from the AI, with two choices, an explanation of each, a field for your own words, and “Send”" width="390" height="844" loading="lazy"><figcaption>The card you get when the AI wants you to choose</figcaption></figure>
+  <div class="side">
+<p>When the AI wants you to choose something, a card appears. Press a choice, or write in “Other (type and press Enter)”, then press <strong>Send</strong>.</p>
+<p>To answer in your own words without the card, press <strong>Write in the chat instead</strong>.</p>
+  </div>
+</div>
+
+<h3 id="conversation-settings">Conversation settings</h3>
+<div class="shot">
+  <figure><img src="img/26-conversation-settings.png" alt="Conversation settings: reasoning effort, fast mode, context usage and conversation history" width="390" height="844" loading="lazy"><figcaption>Conversation settings</figcaption></figure>
+  <div class="side">
+<p>The settings of the conversation are just above the box.</p>
+<ul>
+  <li><strong>Permission mode</strong>: whether the AI asks you before it acts (<a href="#mode">see below</a>). It is the leftmost button, with a shield.</li>
+  <li><strong>Model</strong>: which AI model to use.</li>
+  <li><strong>Conversation settings</strong>: change <strong>Reasoning effort</strong> or <strong>Fast mode</strong>, and see how long the conversation has become. Fast mode can cost extra.</li>
+</ul>
+<p>If a long conversation makes the AI forget what was said earlier, press <strong>Compress context</strong> to have it summarized. For a different subject, start a new chat instead.</p>
+  </div>
+</div>
+
+<h3 id="mode">How much to leave to the AI</h3>
+<div class="shot">
+  <figure><img src="img/31-mode.png" alt="The “Permission mode” window: Ask (Manual), Accept edits, Plan, Auto and Bypass permissions" width="390" height="844" loading="lazy"><figcaption>Choosing the permission mode</figcaption></figure>
+  <div class="side">
+<p>The button with a shield, above the box, shows the current mode. Press it to change the mode, even in the middle of a conversation.</p>
+<table>
+  <tr><th>Mode</th><th>What the AI does</th></tr>
+  <tr><td>Ask (Manual)</td><td>Asks with a card before it uses a tool</td></tr>
+  <tr><td>Accept edits</td><td>Edits files without asking</td></tr>
+  <tr><td>Plan</td><td>Only looks into it and proposes a plan; changes nothing</td></tr>
+  <tr><td>Auto</td><td>Stops only the actions it judges risky</td></tr>
+  <tr><td>Bypass permissions</td><td>Asks nothing</td></tr>
+</table>
+<p>The modes on offer differ from chat to chat. “Bypass permissions” is there only in chats started with “Don't ask before each AI action” on.</p>
+  </div>
+</div>
+
+<h3 id="delete-message">Delete a message</h3>
+<div class="shot">
+  <figure><img src="img/32-message-menu.png" alt="The menu from “…” at the top right of a message: “Branch the chat from here” and “Delete this message…”" width="390" height="844" loading="lazy"><figcaption>The “…” menu of a message</figcaption></figure>
+  <div class="side">
+<p>If you pasted something by mistake, press “…” at the top right of the message and choose <strong>Delete this message…</strong>. The row stays, and a note that it was deleted replaces the text. You can then also choose later lines that contain the same words, and delete those.</p>
+<table>
+  <tr><th>Deleted</th><th>Not deleted</th></tr>
+  <tr><td>The text in the chat, AI-za's records, and Claude Code's log of the conversation (if the chat is running, before it is next resumed)</td><td>What was already sent to the AI provider, notifications already delivered, screens other people have already seen, files the AI wrote</td></tr>
+</table>
+  </div>
+</div>
+<div class="warn"><strong>If you pasted a password or a key, deleting the message is not enough.</strong> It has already been sent to the AI provider. Revoke that key and make a new one.</div>
+
+<h3 id="stop">Stop and resume a chat</h3>
+<ul>
+  <li><strong>Stop</strong>: press the green dot to the left of the name and confirm. The conversation is kept.</li>
+  <li><strong>Resume</strong>: press the grey dot to go on from where it stopped. Sending a message to a stopped chat also resumes it. Shared chats work the same way.</li>
+  <li><strong>Put away</strong>: <strong>Archive</strong> in the ☰ moves it into “Archive” in the list. You can bring it back at any time. <strong>Delete</strong> erases the conversation, and you cannot undo it.</li>
 </ul>
 
-<h3>Picking up later</h3>
+<h2 id="turn">6. See whose turn it is</h2>
+<div class="shot">
+  <figure><img src="img/18-turn.png" alt="The “People's turn” page, with only the chats labelled “Needs you” and “To check”" width="390" height="844" loading="lazy"><figcaption>“People's turn” shows only what is waiting</figcaption></figure>
+  <div class="side">
+<p>When the AI reaches a point where it can hand over, it tells you who does what next. Even with many jobs running, <strong>you only need to look at the ones waiting for you</strong>.</p>
+<table>
+  <tr><th>Label</th><th>Meaning</th><th>What to do</th></tr>
+  <tr><td>To check</td><td>Look at the result</td><td>If it is fine, press <strong>Checked</strong>. If not, write what to change</td></tr>
+  <tr><td>Needs you</td><td>A decision is needed</td><td>Answer on the card or in words</td></tr>
+  <tr><td>Needs a hand</td><td>A person has to do something, such as log in or handle a device</td><td>Do it, then say it is done</td></tr>
+  <tr><td>A moon and a date</td><td>Snoozed: waiting for a reply or something else</td><td>Nothing. The AI starts again at that time</td></tr>
+  <tr><td>Done</td><td>The work you asked for is finished</td><td>Nothing</td></tr>
+</table>
+<p><strong>People's turn</strong> opens with <strong>Your turn</strong>. Switch to <strong>Everyone's turn</strong> to see what is waiting for other people too.</p>
+  </div>
+</div>
+<p>Ask the AI something like “check on Friday at 9 a.m. whether the reply has come”, and it snoozes the chat until then and checks by itself.</p>
+
+<h2 id="tree">7. Work trees</h2>
+<p>A <strong>work tree</strong> splits a big job into small branches so that you can see how far each one has got. For example, a tree “Conference preparation” can have the branches “Practice talk” and “Prepare for Q&amp;A”. The chat that does the work is attached to its branch.</p>
+<div class="shot">
+  <figure><img src="img/28-branch-menu.png" alt="The ☰ menu of a branch: start a chat, add a branch, change its state, mark it done, share it, rewrite its description, and more" width="390" height="844" loading="lazy"><figcaption>The ☰ menu of a branch</figcaption></figure>
+  <div class="side">
 <ul>
-  <li>Sessions keep running, so you can continue by opening them from the 🌳 Tree in Work. Archiving ones you aren’t using with 🗄 in the row’s ⋯ (or in the chat’s patrol bar) tidies up the list (view archived ones with “🗄 Open the archive” at the very bottom, and bring them back with 📤). Stopped sessions are hidden at first; “Stopped sessions too” shows them.</li>
-  <li><strong>Stop</strong>: tap the green ● and confirm to stop it. Claude is sent <kbd>Ctrl</kbd>+<kbd>C</kbd> twice, the same as its usual way of quitting, so the conversation is saved (any command running in the background is stopped).</li>
-  <li><strong>Resume</strong>: tap the grey ● (with a blue ring) of a stopped session and confirm, and it resumes <strong>where it left off</strong> in the same folder. The same session simply continues, and the chat so far is kept. A session that was running Claude inside a shell also resumes from where Claude left off.</li>
-  <li>Even if you delete a session, the conversation remains. When creating a new one, choose the same folder and pick from the date and summary in the ⏱ field to resume where it left off.</li>
+  <li><strong>Make a tree</strong>: <strong>Make a job (tree)</strong> in the ☰ of a folder or at the bottom of the list.</li>
+  <li><strong>Add a branch</strong>: <strong>Make a branch</strong> in the ☰ of the tree or a branch.</li>
+  <li><strong>Have an AI work on a branch</strong>: <strong>Start a chat</strong> in the ☰ of the branch.</li>
+  <li><strong>Finish it</strong>: <strong>Mark done</strong> in the ☰ of the branch.</li>
+</ul>
+<p>A branch can have a <strong>description</strong>. Write what to do, why, and when it counts as done. The AI in the chat reads it and works from it.</p>
+<p>You do not have to build all this yourself. Say “split this job into a tree and work through it”, and the AI makes the branches and records its progress.</p>
+  </div>
+</div>
+
+<h2 id="helpers">8. Helper chats</h2>
+<div class="shot">
+  <figure><img src="img/27-chat-menu.png" alt="The ☰ menu of a chat. The lower part shows its branch, its folder, and the connected chat “Write the notes”" width="390" height="844" loading="lazy"><figcaption>The ☰ of a chat. Its connections are in the lower part</figcaption></figure>
+  <div class="side">
+<p>Several chats can share one job. The one in charge is the <strong>Lead</strong>, and the ones that help are <strong>Helper</strong> chats.</p>
+<ol class="steps">
+  <li>Open the ☰ of the chat that will be the lead and press <strong>＋ Connect</strong>.</li>
+  <li>Press <strong>Make a helper chat</strong>. The start form opens, and once you start the new chat, the two are connected.</li>
+  <li>To connect a chat you already have, press <strong>Pick in the list</strong>, choose it, and press <strong>Make it a helper (this one leads)</strong>.</li>
+</ol>
+<p>The AIs in connected chats can send each other messages when they need to. You can also tell the lead's AI, “make a helper chat and have it do the research”.</p>
+<p>To end a connection, press the scissors in the same place.</p>
+  </div>
+</div>
+
+<h2 id="share">9. Share with other people</h2>
+<div class="shot">
+  <figure><img src="img/09-share.png" alt="The share panel, with “Everyone”, “Co-work” and the button “Share”" width="390" height="844" loading="lazy"><figcaption>Sharing a chat. It starts at “Everyone” and “Co-work”</figcaption></figure>
+  <div class="side">
+<ol class="steps">
+  <li>Press <strong>Share</strong> in the ☰ of the chat.</li>
+  <li>Choose who. <strong>Everyone</strong> means every user of this AI-za. For one person, choose <strong>A specific user</strong> and enter the username.</li>
+  <li>Choose how, and press <strong>Share</strong>.</li>
+</ol>
+<ul>
+  <li><strong>Co-work</strong>: they can also write in the chat and stop it. If a devbox chat, or a <a href="advanced.html#where">mailbox</a> chat without a screen, is stopped, a message from them resumes it, and you are notified. If you do not want that, archive the chat or stop sharing it.</li>
+  <li><strong>Read-only</strong>: they can only read the conversation.</li>
+</ul>
+<p>To end it, press <strong>Stop sharing</strong> beside the person on the same panel.</p>
+  </div>
+</div>
+<div class="warn"><strong>“Everyone” and “Co-work” are chosen at first.</strong> People you co-work with run the AI with your permissions and can reach the files in your work area. If you only want to show the chat, change it to “Read-only” before you share.</div>
+<div class="warn" id="cowork-terms">
+<p><strong>The terms of personal plans forbid sharing your credentials and making your account available to other people</strong> (both Anthropic and OpenAI, checked 2026-12-25).</p>
+<p>Sharing in AI-za is not a way to lend your account. It is for working together on the owner's work, in the owner's chat. AI-za does not hand your credentials to the other person. However, through the AI, a person you co-work with can read the files in the owner's devbox. These include the AI's login information. Co-work only with people you trust.</p>
+<p>What a co-worker sends is processed under the owner's plan. Do not let them use it for their own work. For that, they should <a href="#fork-shared">branch the chat</a> to their own account or use their own plan. Only Claude chats in the devbox can be branched, and the other person needs an account on this AI-za and their own Claude login.</p>
+<p>This is the author's reading, not something the providers have confirmed. A provider may decide to restrict your use. Check the terms and use this at your own judgment.</p>
+<p>From the terms:</p>
+<ul>
+  <li><a href="https://www.anthropic.com/legal/consumer-terms">Anthropic Consumer Terms</a>: <q lang="en">You may not share your Account login information, Anthropic API key, or Account credentials with anyone else.</q> <q lang="en">You also may not make your Account available to anyone else.</q></li>
+  <li><a href="https://openai.com/policies/terms-of-use/">OpenAI Terms of Use</a>: <q lang="en">You may not share your account credentials or make your account available to anyone else</q></li>
+</ul>
+</div>
+<div class="shot">
+  <figure><img src="img/10-shared.png" alt="“Shared with me” opened, with a folder named after the person and a read-only chat in it" width="390" height="844" loading="lazy"><figcaption>“Shared with me” and “Archive” opened</figcaption></figure>
+  <div class="side">
+<p>Chats other people share with you are under <strong>Shared with me</strong> in the list, grouped by person.</p>
+<p>You can also share a whole folder or a whole work tree (<a href="advanced.html#folders">Advanced</a>).</p>
+  </div>
+</div>
+
+<h3 id="fork-shared">Continue a shared chat with your own account</h3>
+<div class="shot">
+  <figure><img src="img/33-fork-shared.png" alt="The Fork window: an explanation, how to start (Go on with the whole conversation, or Start from the text), the new chat's name, and “Fork”" width="390" height="844" loading="lazy"><figcaption>Branching a chat shared for co-work</figcaption></figure>
+  <div class="side">
+<p>You can copy another person's Claude chat and go on with it as a chat of your own. This is called <strong>branching</strong> (or forking). The original chat does not change.</p>
+<ol class="steps">
+  <li>Press “…” at the top right of the message to go on from, and choose <strong>Branch the chat from here</strong>.</li>
+  <li>Choose how to start, and press <strong>Fork</strong>.</li>
+</ol>
+<ul>
+  <li><strong>Go on with the whole conversation</strong>: also takes over the results of the tools the AI used and the contents of files it read. You can choose this if the chat is shared with you for co-work.</li>
+  <li><strong>Start from the text</strong>: takes over only what people wrote and the AI's answers. For a “Read-only” chat, it is always this one.</li>
+</ul>
+  </div>
+</div>
+<ul>
+  <li>The new chat runs in your devbox, on your own AI plan and usage. It starts in a mode that asks before it acts.</li>
+  <li>The owner is told who branched the chat and how much was taken over.</li>
+  <li>The conversation you take over is sent to your own AI account. With a company or school plan, its administrators may be able to read it.</li>
+  <li>The copy stays even if the sharing is stopped later. If you are the one sharing, check first that the conversation has nothing in it that others should not read.</li>
+</ul>
+<p>If the item is not in the “…” menu, the chat cannot be branched (chats outside the devbox and Codex chats, for example).</p>
+
+<h2 id="screen">10. With and without a screen</h2>
+<p>Claude and Codex in the devbox start <strong>without a screen</strong>: there is no terminal, and you do everything in the chat. That is enough for everyday work.</p>
+<div class="shot">
+  <figure><img src="img/03-screen.png" alt="A chat with a screen. The terminal is in the upper half, and a row of keys is at the bottom" width="390" height="844" loading="lazy"><figcaption>A chat with a screen, with its terminal open</figcaption></figure>
+  <div class="side">
+<p>If you want the AI tool's own terminal screen, you can attach one.</p>
+<ul>
+  <li><strong>Attach</strong>: <strong>Attach a screen</strong> in the ☰. The same conversation continues.</li>
+  <li><strong>Look at it</strong>: press the screen icon at the top. Press it again to close it.</li>
+  <li><strong>Remove</strong>: <strong>Remove the screen</strong> in the ☰.</li>
+</ul>
+<p>Shell chats work the same way as chats with a screen.</p>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/06-ctrl.png" alt="Ctrl pressed, with letter and number keys showing" width="390" height="844" loading="lazy"><figcaption>After pressing Ctrl. Press c next for Ctrl+C</figcaption></figure>
+  <div class="side">
+<p>Chats with a screen and Shell chats have a row of keys above the box, so you can send keys a phone keyboard does not have.</p>
+<ul>
+  <li><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Tab</kbd> <kbd>Esc</kbd> and others are sent as soon as you press them. The row scrolls sideways.</li>
+  <li><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> are combined with the next key you press.</li>
+  <li>When a menu appears, choose with <kbd>↑</kbd> <kbd>↓</kbd>, then press the round ↑ button with the box empty.</li>
+  <li>The square <strong>Send</strong> button sends the text without Enter.</li>
+</ul>
+  </div>
+</div>
+
+<h2 id="voice">11. Voice and notifications</h2>
+<ul>
+  <li><strong>Use your voice</strong>: press the microphone at the top of a chat and turn on <strong>voice mode</strong>. You can then speak your requests and hear the replies. Use Chrome or Edge. Choose the voice and its speed under “Display and more” in the settings.</li>
+  <li><strong>Get notifications</strong>: turn on <strong>Notify this device</strong> under “Display and more” in the settings. That device tells you when it is your turn. Set this on each device.</li>
 </ul>
 
-<!-- ===================================================================== -->
-<h2 id="share">4. Sharing with others</h2>
-<div class="shot">
-  <figure><img src="img/09-share.png" alt="The menu under the chat’s ⋯. Buttons for Link with another session, Save the conversation log, Move into Email and Send to the desk, an explanation of read-only, selectors for who (Everyone) and type (Read-only), and a Share button"><figcaption>The menu opened with the chat’s ⋯. The lower part is for sharing. It starts at “Everyone, Read-only”</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li>Press <strong>⋯</strong> at the top right of the chat screen, choose who and what type in the lower part, and press <strong>Share</strong>. It starts at <strong>Everyone, Read-only</strong>.</li>
-      <li><strong>Read-only</strong>: the other person sees only the chat log. They cannot use the screen panel, send or stop. <strong>Everyone</strong> means all AI-za users on this server.</li>
-      <li><strong>Co-work</strong>: available only when you enter a name under “A specific user”. The other person can also send messages, type keys and stop. If you share a host session for co-work, the other person can run commands with your permissions.</li>
-      <li>Root sessions can only be shared read-only. mailbox sessions can be shared <strong>only with a named user</strong> (not with Everyone). Read-only shows the chat log; co-working also lets them send and stop. Only you can answer the cards that allow sending out.</li>
-      <li>To stop sharing, press <strong>Remove</strong> next to the person listed in the panel.</li>
-    </ul>
-  </div>
-</div>
-<div class="shot">
-  <figure><img src="img/10-shared.png" alt="“Shared logs” at the bottom of Work, opened. There is a folder per owner (v), with a read-only session (“Paper draft”) inside"><figcaption>Sessions others share with you go into “🧑‍🤝‍🧑 Shared logs”</figcaption></figure>
-  <div class="side">
-    <p>Sessions others have shared with you go into <strong>🧑‍🤝‍🧑 Open shared logs</strong> at the very bottom (like the archive, it starts closed). Open it to see one folder (📁) per owner; open a folder to see that person’s sessions. When you open a read-only session there is no input box, and “&lt;name&gt;’s shared log (read-only)” appears at the top.</p>
-  </div>
-</div>
-
-<p>You can also share a whole folder (<a href="advanced.html#folders">Advanced</a>).</p>
-
-<!-- ===================================================================== -->
-<h2 id="keys">5. Key input</h2>
-
-<h3>Send and Run</h3>
+<h2 id="faq">12. When something goes wrong</h2>
 <div class="scroll"><table>
-  <tr><th>Button</th><th>What it sends</th><th>When to use it</th></tr>
-  <tr><td><strong>Run</strong></td><td>Text + Enter. Just Enter if the input box is empty</td><td>Everyday instructions. To accept the current item in a selection menu, press it with the box empty</td></tr>
-  <tr><td><strong>Send</strong></td><td>Text only (no Enter)</td><td>When you want to type text while a menu is showing, or type part of a command and Tab-complete it</td></tr>
+  <tr><th>Problem</th><th>What to do</th></tr>
+  <tr><td>You cannot log in to AI-za</td><td>Check that you chose a Google account that is allowed. If that does not help, ask your administrator (<a href="#account">chapter 1</a>)</td></tr>
+  <tr><td>The AI does not answer</td><td>Check that the devbox does not say “Not logged in” in the settings (<a href="#login">chapter 2</a>). It may also be waiting for you to answer a question card</td></tr>
+  <tr><td>You want the AI to stop</td><td>Press ■. To stop the whole chat, press the green dot to the left of its name</td></tr>
+  <tr><td>It stopped and mentions a usage limit</td><td>You have reached the AI's usage limit. AI-za asks it to go on when the limit resets</td></tr>
+  <tr><td>You cannot find a chat</td><td>Use <strong>Search</strong> to look for its name or content. Also look in folders, branches and “Archive”</td></tr>
+  <tr><td>The page looks out of date</td><td>Reload it. If you added it to the home screen, close it and open it again</td></tr>
+  <tr><td>You want another language or brightness</td><td>“Display and more” in the settings</td></tr>
+  <tr><td>You want to report a problem or ask for something</td><td>Tell your administrator. On a server with a desk, you can also send it with <strong>Desk</strong> in the ☰ of a chat</td></tr>
 </table></div>
+<p><a href="advanced.html">Advanced</a> covers keeping things in order, working outside the devbox, passkeys and more.</p>
 
-<h3>The key row (soft keyboard)</h3>
-<div class="shot">
-  <figure><img src="img/05-menu-down.png" alt="Claude’s model selection menu shown in the screen panel, with the cursor mark on the second item"><figcaption>Pressing <kbd>↓</kbd> in the <code>/model</code> menu. That ❯ moved can be seen only in the screen panel</figcaption></figure>
-  <figure><img src="img/06-ctrl.png" alt="Ctrl pressed and turned blue, with letter and digit keys shown"><figcaption>Pressing <kbd>Ctrl</kbd> brings up letters and digits. Then <kbd>c</kbd> gives Ctrl+C</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>Tab</kbd> <kbd>⇧Tab</kbd> <kbd>Esc</kbd> <kbd>⏎</kbd>(Enter)<kbd>⌫</kbd> <kbd>Del</kbd> <kbd>🏡</kbd>(Home)<kbd>End</kbd> <kbd>PgU</kbd> <kbd>PgD</kbd> <kbd>Spc</kbd> are sent as soon as you tap them.</li>
-      <li><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> <strong>act as held down</strong>. Tap one and it lights up; it is sent combined with the next key you press, then turns off. Pressing Ctrl brings up letter and digit keys.</li>
-    </ul>
-    <h3>Common combinations</h3>
-    <table>
-      <tr><th>To do this</th><th>Press</th></tr>
-      <tr><td>Stop what Claude is doing</td><td><kbd>Esc</kbd></td></tr>
-      <tr><td>Interrupt a shell command</td><td><kbd>Ctrl</kbd> → <kbd>c</kbd></td></tr>
-      <tr><td>Choose a menu item</td><td>Move with <kbd>↑</kbd> <kbd>↓</kbd>, then <kbd>⏎</kbd> (or <strong>Run</strong> with the box empty)</td></tr>
-      <tr><td>Close a menu</td><td><kbd>Esc</kbd></td></tr>
-      <tr><td>Switch Claude’s mode (permission prompts, plan mode)</td><td><kbd>⇧Tab</kbd></td></tr>
-      <tr><td>Recall an instruction you sent earlier</td><td><kbd>↑</kbd></td></tr>
-    </table>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="screen-vs-chat">6. How the terminal screen and the chat relate</h2>
-
-<p>On the server, Claude and shells run <strong>inside a real terminal</strong>. AI-za shows it to you in two forms.</p>
-
-<div class="diagram" role="img" aria-label="The terminal's contents are appended to the chat as a record, and shown as they are in the screen panel">
-<svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg" font-size="13">
-  <defs><marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker></defs>
-  <text x="24" y="28" font-size="15" font-weight="600">The terminal’s contents, seen in two forms</text>
-  <rect class="acc" x="24" y="88" width="210" height="96" rx="8"/>
-  <text x="129" y="122" text-anchor="middle" font-weight="600">Terminal on the server</text>
-  <text x="129" y="146" text-anchor="middle" class="q" font-size="12">Where Claude Code or</text>
-  <text x="129" y="164" text-anchor="middle" class="q" font-size="12">a shell actually runs</text>
-  <rect class="box" x="436" y="52" width="300" height="72" rx="8"/>
-  <text x="586" y="80" text-anchor="middle" font-weight="600">Chat (speech bubbles)</text>
-  <text x="586" y="104" text-anchor="middle" class="q" font-size="12">A record that appends output; reread it later</text>
-  <rect class="box" x="436" y="150" width="300" height="72" rx="8"/>
-  <text x="586" y="178" text-anchor="middle" font-weight="600">Screen panel (🖥️)</text>
-  <text x="586" y="202" text-anchor="middle" class="q" font-size="12">The live screen, menu cursor and all</text>
-  <path class="ln" d="M234 120 C 330 120, 330 88, 434 88" marker-end="url(#ar1)"/>
-  <path class="ln" d="M234 156 C 330 156, 330 186, 434 186" marker-end="url(#ar1)"/>
-  <text x="334" y="96" text-anchor="middle" class="q" font-size="12">New lines</text>
-  <text x="334" y="196" text-anchor="middle" class="q" font-size="12">Screen every 0.3 s</text>
-  <text x="129" y="226" text-anchor="middle" class="q" font-size="12">Driven by key row &amp; input box</text>
-</svg>
-</div>
-
-<div class="shot">
-  <figure><img src="img/03-screen.png" alt="Chat screen with the screen panel open. The top half is a monospaced terminal screen, the bottom half the chat bubbles"><figcaption>Press 🖥️ to open the screen panel at the top. Below is the usual chat</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li>The <strong>chat</strong> is a record. New output piles up as bubbles in order, and you can read it back later or save it with 💾 inside ⋯.</li>
-      <li>The <strong>screen panel</strong> is the current screen itself. “In-place rewrites”, such as the ❯ moving in a selection menu or a progress display changing, don’t appear in the chat, so watch them in the screen panel.</li>
-      <li>Keys work on both. When a menu appears, open the screen panel and operate it with the key row.</li>
-      <li>Scroll the screen panel all the way up to go back through screens that have scrolled away. “● Back to live” at the top left returns to the current screen.</li>
-      <li>The 🤖 at the top right shows the subagents Claude is running in the background.</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="faq">7. Troubleshooting</h2>
-<div class="scroll"><table>
-  <tr><th>Symptom</th><th>What to do</th></tr>
-  <tr><td>Can’t log in to AI-za</td><td>Check that you chose an account in an allowed domain. If the administrator created your account, run <code>aiza-set-email</code> over SSH (<a href="#account">Chapter 1</a>)</td></tr>
-  <tr><td>SSH won’t connect, times out, or asks about an unknown host key</td><td>The server may accept SSH only from the internal network. Get onto the internal network using the method your administrator provides, then SSH (<a href="#account">Chapter 1</a>). If you connected from outside and saved the wrong key, remove it with <code>ssh-keygen -R &lt;server&gt;</code></td></tr>
-  <tr><td>Claude doesn’t reply, or asks you to log in</td><td>On the Settings screen, check whether that location’s row says “Not logged in” (in yellow), and log in (<a href="#login">Chapter 3</a>). If it still doesn’t work after logging in, refresh with the ⟳ next to the card’s heading, and check that it isn’t a different account</td></tr>
-  <tr><td>The chat seems stuck</td><td>Open the screen panel with 🖥️. It is often waiting on a menu or a confirmation question, so answer with the key row</td></tr>
-  <tr><td>Pressed Run but Claude doesn’t move (the text stays in its input box)</td><td>AI-za notices within a few seconds, shows ⚠ in the chat, and resends Enter every 30 seconds. Once it goes through, an “accepted” message appears. If you are in a hurry, pressing <strong>Run</strong> without typing anything does the same</td></tr>
-  <tr><td>Want the screens in English or Chinese</td><td>Choose under “Display” in the Settings tab (<a href="advanced.html#settings">Advanced</a>)</td></tr>
-  <tr><td>Pressing keys seems to have no effect</td><td>In-place rewrites don’t appear in the chat. Check in the screen panel (<a href="#screen-vs-chat">Chapter 6</a>)</td></tr>
-  <tr><td>A mailbox or host session asks to “unlock” and won’t proceed</td><td>Check that you registered a passkey, and on that device (<a href="advanced.html#passkey">Advanced</a>). If a locked banner is shown, tap it</td></tr>
-  <tr><td>Want to stop what Claude is doing</td><td><kbd>Esc</kbd>. To stop the whole session, tap the green ● left of the name to stop it (the conversation is saved, and tapping the grey ● resumes it where it left off)</td></tr>
-  <tr><td>The screen is out of date</td><td>Reload the page (for an app added to the Home Screen, close it and open it again)</td></tr>
-  <tr><td>Can’t find a session</td><td>It may be inside a folder or under a branch of a work tree. Tap a 📁 row to open it. Stopped ones appear with “Stopped sessions too”. If you remember archiving it, use “🗄 Open the archive” at the very bottom (<a href="advanced.html#folders">Advanced</a>)</td></tr>
-  <tr><td>Still stuck</td><td>Ask your administrator</td></tr>
-</table></div>
-
-<footer>AI-za Tutorial · Basics · 2026-11-27 · Screenshots taken at phone width. Usernames, machine names and the like have been replaced, or the screenshots were taken of the same screens with mock data</footer>
+<footer>AI-za Tutorial: Basics · 2026-12-26 · Screens are phone-sized and show made-up data</footer>
 </div>
 </body>
 </html>

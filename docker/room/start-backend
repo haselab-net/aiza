@@ -15,7 +15,26 @@ sock="/run/aiza-backend/$user-backend.sock"
     setpriv --reuid="$user" --regid="$user" --init-groups \
       env -i HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/local/bin:/usr/bin:/bin \
           LANG=C.UTF-8 TERM=xterm-256color AIZA_NOTIFY_HOST=127.0.0.1 AIZA_DEMO_ROOM="${AIZA_DEMO_ROOM:?}" \
-          setsid /usr/local/sbin/aiza-backend </dev/null >>"/var/log/aiza-room/$user.log" 2>&1 &
+          setsid /usr/local/sbin/aiza-backend </dev/null >>"/var/log/aiza-room/$user.log" 2>&1 9>&- &
+    # 9>&-: the backend must not keep the lock's file open -- it would hold
+    # the lock for good, and every later connection of this person (any two
+    # requests at once from the page) would wait at flock forever.
+    # The 新着 tab's server (ext/digest/gateway.py): this person's sample
+    # items, 127.0.0.1:22000+n, checked with the seat's viewer key.
+    data="$home/digest-demo"
+    if [ ! -e "$data/items.json" ]; then
+      install -d -o "$user" -g "$user" -m 700 "$data" "$data/local"
+      install -o "$user" -g "$user" -m 600 /opt/aiza-digest-sample/items.json "$data/items.json"
+      install -o "$user" -g "$user" -m 600 /opt/aiza-digest-sample/config.json "$data/local/config.json"
+    fi
+    # the key here, not in sandhome (the box writes there; review); $home itself is not the box's
+    install -o "$user" -g "$user" -m 600 "/etc/aiza/demo-viewer/$user.key" "$data/viewer.key"
+    if ! pgrep -u "$user" -f /opt/aiza-digest/server.mjs >/dev/null; then
+      setpriv --reuid="$user" --regid="$user" --init-groups \
+        env -i HOME="$home/sandhome" USER="$user" LOGNAME="$user" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+            DIGEST_DATA="$data" DIGEST_VIEWER_KEY="$data/viewer.key" DIGEST_NO_TOOLS=1 DIGEST_PORT=$((22000 + ${user#demo})) DIGEST_HOST=127.0.0.1 \
+            setsid node /opt/aiza-digest/server.mjs </dev/null >>"/var/log/aiza-room/$user-digest.log" 2>&1 9>&- &
+    fi
     i=0
     while [ ! -S "$sock" ]; do
       i=$((i + 1)); [ $i -gt 150 ] && { echo "backend for $user did not start" >&2; exit 1; }

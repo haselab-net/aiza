@@ -10,7 +10,7 @@ import { CODE, DATA, LOCAL, MAILBOX_HOME } from './conf.mjs'; import { allExts, 
 const EXT = process.env.DIGEST_EXT || path.join(CODE, 'private');
 export const TEMPLATES = { 'PROCEDURE.md': 'PROCEDURE.in.md', 'CLAUDE.md': 'CLAUDE.in.md' };
 const PROMPTS = ['prompts/regular.md', 'prompts/quick.md'];
-const VALUES = new Set(['bin', 'code', 'data', 'local', 'gmail', 'gcal', 'last', 'start', 'q']);
+const VALUES = new Set(['bin', 'code', 'data', 'local', 'gmail', 'gcal', 'last', 'start', 'q', 'procedure', 'local-procedure', 'local-rules']);
 export const NOTE = '<!-- 組み立てた文書(compose.mjs が書く)。直すときは型(digest/*.in.md)・拡張の断片・local/ を直す -->';
 
 // 入口のあるフォルダ: 写し方式はコードそのもの、共用方式は DATA に置いた入口(どちらも ~/digest)
@@ -18,8 +18,13 @@ const BIN = DATA === CODE ? CODE : DATA;
 export function values(abs = false) {
   const home = process.env.HOME || MAILBOX_HOME, t = p => !abs && (p === home || p.startsWith(home + '/')) ? '~' + p.slice(home.length) : p;
   return { bin: t(BIN), code: t(CODE), data: t(DATA), local: t(LOCAL), gmail: t(path.join(MAILBOX_HOME, 'gmail.py')), gcal: t(path.join(MAILBOX_HOME, 'gcal.py')),
-    last: process.env.LAST || '', start: process.env.START || '', q: process.env.Q || '' };
+    last: process.env.LAST || '', start: process.env.START || '', q: process.env.Q || '',
+    // 定期チェックの依頼文に手順書・本人の追記・定形ルールをそのまま入れる(2026-12-04: 回ごとに同じ頭がキャッシュに効くように。
+    // 回ごとに変わる値は依頼文の最後の欄だけ)
+    procedure: readText(path.join(DATA, 'PROCEDURE.md')), 'local-procedure': readText(path.join(LOCAL, 'PROCEDURE.md')) || '(なし)',
+    'local-rules': readText(path.join(LOCAL, 'RULES.md')) || '(なし)' };
 }
+function readText(f) { try { return fs.readFileSync(f, 'utf8').replace(/\s+$/, ''); } catch { return ''; } }
 
 export function fragments(ext = EXT) {
   const dir = path.join(ext, 'text'), slots = {};
@@ -47,7 +52,7 @@ export function expand(t, slots, vals) {
     return (slots[inl] || []).map(x => x.text).join('');
   });
   // 値だけを埋める(断片から入った文の中の {{名前}} は口として読み直さない)
-  return out.replace(/\{\{(bin|code|data|local|gmail|gcal|last|start|q)\}\}/g, (m, k) => vals[k]);
+  return out.replace(/\{\{(bin|code|data|local|gmail|gcal|last|start|q|procedure|local-procedure|local-rules)\}\}/g, (m, k) => vals[k]);
 }
 
 // どの型にも無い口の名前を断片が書いていたら失敗(置き間違えた断片が黙って落ちないように)

@@ -10,7 +10,7 @@ ARG SEATS=8
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      python3 python3-venv tmux socat procps util-linux git ca-certificates \
+      python3 python3-venv tmux socat procps util-linux git ca-certificates nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt
@@ -30,8 +30,17 @@ COPY lib/ /opt/sandbox-shared/tools/lib/
 COPY static/ /opt/aiza/static/
 COPY docker/room/sandbox-missing /usr/local/bin/sandbox
 COPY docker/room/start-backend /usr/local/sbin/aiza-room-start-backend
+COPY docker/start-tree-store /usr/local/sbin/aiza-start-tree-store
 COPY docker/room/entrypoint.sh /usr/local/sbin/aiza-room-entrypoint
-RUN rm -rf /usr/local/sbin/__pycache__ \
+# The 新着 tab (ext/digest/gateway.py): the digest's server per seat, on
+# sample items (docker/room/digest-sample), never mail.
+COPY ext/digest/backend.py ext/digest/gateway.py /usr/local/lib/aiza/ext/digest/
+COPY ext/digest/static/ /usr/local/lib/aiza/ext/digest/static/
+# The whole folder, not the files the server reads today (a list here fell behind them, and no room's
+# digest started); its extensions (private/) are kept out by .dockerignore, and again below.
+COPY email-digest/digest/ /opt/aiza-digest/
+COPY docker/room/digest-sample/ /opt/aiza-digest-sample/
+RUN rm -rf /usr/local/sbin/__pycache__ /opt/aiza-digest/private \
  && chmod 755 /usr/local/sbin/aiza-* /usr/local/bin/sandbox \
  && ln -s /usr/local/sbin/talkto /usr/local/bin/talkto
 

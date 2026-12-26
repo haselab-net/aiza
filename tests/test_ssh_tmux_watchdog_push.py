@@ -1,4 +1,4 @@
-"""aiza-ssh-tmux-watchdog's push (the root audit R5, 2026-11-24): it runs as
+"""aiza-ssh-tmux-watchdog's push (the root audit, 2026-11-24): it runs as
 root and reads each notified user's own push subscriptions, a file that user
 can write. It reads it without following a link anywhere on the way, only a
 regular file of the user's own with one name, and posts only to the browsers'

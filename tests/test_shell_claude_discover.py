@@ -141,7 +141,8 @@ class ShellClaudeDiscoverTest(unittest.TestCase):
         self.assertFalse(self.foreground())
         self.thread = None
 
-    def test_an_error_ends_it_and_clears_the_mark(self):
+    def test_an_error_in_a_batch_skips_it_and_goes_on(self):
+        """2026-12-11: one bad batch (a KeyError on a tool_diff) killed every shell's Claude watcher; it is skipped now."""
         self.write(NEW, assistant("x"))
         self.age(NEW, 10)
         saved = B._split_assistant_text_events
@@ -150,7 +151,14 @@ class ShellClaudeDiscoverTest(unittest.TestCase):
         self.start()
         self.settle(self.foreground, timeout=0.5)
         self.write(NEW, assistant("y"))
-        self.thread.join(2)
+        self.thread.join(1)
+        self.assertTrue(self.thread.is_alive())
+        self.assertTrue(self.foreground())
+        meta = self.root / self.sid / "meta.json"          # then stopped as any other
+        m = json.loads(meta.read_text())
+        m["stopped"] = True
+        meta.write_text(json.dumps(m))
+        self.thread.join(3)
         self.assertFalse(self.thread.is_alive())
         self.assertFalse(self.foreground())
         self.thread = None

@@ -123,6 +123,44 @@ class RemoteAskTest(unittest.TestCase):
         self.assertEqual(got["permissionDecision"], "allow")
         self.assertEqual(got["updatedInput"]["answers"], {"Tea or coffee?": "Tea"})
 
+    # The card matrix's ssh row (test_card_matrix, 2026-12-06): two questions with previews, a pick
+    # with its その他 words and a multi-select's picks; deny with a reason; 答えずにチャットで書く;
+    # このセッション中は許可. What Claude gets is the machine hook's stdout.
+    def test_matrix_question_with_previews_and_other(self):
+        inp = {"questions": [
+            {"question": "形は", "header": "形", "multiSelect": False,
+             "options": [{"label": f"案{k}", "description": "d", "preview": f"[{k}]"} for k in range(4)]},
+            {"question": "どれを", "header": "複", "multiSelect": True,
+             "options": [{"label": f"o{k}", "description": "d", "preview": f"<{k}>"} for k in range(4)]}]}
+        answers = {"形は": "案1 — 注: 青で", "どれを": "o1, o2"}
+        for mode, pm in (("perm", "default"), ("pre", "bypassPermissions")):
+            payload = {"tool_name": "AskUserQuestion", "tool_input": inp, "session_id": CONV, "permission_mode": pm}
+            proc, ask_id = self.card(payload, mode=mode)
+            self.assertEqual([o["preview"] for o in B._ask_find(SID, ask_id)["questions"][0]["options"]], ["[0]", "[1]", "[2]", "[3]"])
+            page_answer(SID, {"ask_id": ask_id, "answer": {"answers": answers}})
+            out, _ = self.finish(proc)
+            h = json.loads(out)["hookSpecificOutput"]
+            upd = h["decision"]["updatedInput"] if mode == "perm" else h["updatedInput"]
+            self.assertEqual(upd, dict(inp, answers=answers), mode)
+
+    def test_matrix_deny_dismiss_and_session_allow(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": "make test"}, "session_id": CONV,
+                   "permission_mode": "default",
+                   "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow",
+                                               "destination": "localSettings"}]}
+        for answer, want in (({"behavior": "deny", "message": " やめて "}, {"behavior": "deny", "message": "やめて"}),
+                             ({"dismiss": True}, {"behavior": "deny", "message": H.DISMISS_MESSAGE, "interrupt": True})):
+            proc, ask_id = self.card(payload)
+            page_answer(SID, {"ask_id": ask_id, "answer": answer})
+            out, _ = self.finish(proc)
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["decision"], want)
+        proc, ask_id = self.card(payload)
+        page_answer(SID, {"ask_id": ask_id, "answer": {"behavior": "allow", "session": True}})
+        out, _ = self.finish(proc)
+        d = json.loads(out)["hookSpecificOutput"]["decision"]
+        self.assertEqual((d["behavior"], [(u["type"], u["destination"]) for u in d["updatedPermissions"]]),
+                         ("allow", [("addRules", "session")]))
+
     def test_forged_and_replayed_answers_print_nothing(self):
         payload = {"tool_name": "Bash", "tool_input": {"command": "rm -rf /data"}, "session_id": CONV}
         proc, ask_id = self.card(payload)
@@ -167,10 +205,11 @@ class RemoteAskTest(unittest.TestCase):
         out, _ = self.finish(proc)
         self.assertEqual(json.loads(out), H.output("perm", payload, {"behavior": "allow"}))
         kept = json.loads((B.ASK_ANSWERS_DIR / f"{SID}.open.json").read_text())
-        self.assertEqual(list(kept[ask_id]), ["hash"])      # over: the request is dropped
+        self.assertEqual(kept[ask_id]["closed"], "phone")
+        self.assertNotIn("remote", kept[ask_id])
 
     def test_old_and_big_requests_are_not_kept(self):
-        # 漏洩対策 N2: the request is the tool's whole input.
+        # 漏洩対策: the request is the tool's whole input.
         payload = {"tool_name": "Bash", "tool_input": {"command": "make test"}, "session_id": CONV}
         proc, ask_id = self.card(payload)
         path = B.ASK_ANSWERS_DIR / f"{SID}.open.json"

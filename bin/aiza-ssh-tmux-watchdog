@@ -14,8 +14,8 @@ Run from aiza-ssh-tmux-watchdog.timer. Per machine, each run:
 
   1. connectivity probe (`true`) -- a machine that is off/asleep is not
      a tmux problem, so nothing below happens for it
-  2. `tmux list-sessions` with a timeout -- a hang here means the server
-     is wedged ("no server running" is a quick, healthy answer)
+  2. `tmux list-sessions` with a timeout -- a hang here can also be SSH
+     timing out before the command starts ("no server running" is a quick, healthy answer)
   3. the list of tmux processes, read from /proc (no ps/awk pattern
      matching on the remote side: a pattern in a command line matches the
      shell running it, which is how a hand-run cleanup once killed itself)
@@ -56,12 +56,25 @@ CONNECT_TIMEOUT = 20
 LIST_TIMEOUT = 20
 WEDGE_STRIKES = 2
 STUCK_STRIKES = 3
+SKIP_WARNING = 12
 
 # Emits "pid|winpid|stdin|cmdline" for every process whose command line
 # mentions tmux. winpid only exists on Cygwin/MSYS2, where `kill -9` does not
 # reliably stop a wedged tmux server (measured 2026-09-25) and taskkill on
 # the Windows pid is needed instead.
+#
+# On Cygwin/MSYS2 the executable's name (exename) is looked at first, and the
+# command line is read only for tmux and bash (the servers, the clients and
+# aiza-backend's new-session wrappers): reading a native Windows process's
+# command line opens its memory for reading, which the key watch on a
+# keyshare machine records as an unknown process reading Claude
+# (the deployment notes; 2026-12-01: it turned the user's key over every
+# few minutes). Linux has no exename file and is read as before.
 PROC_SCRIPT = r'''for d in /proc/[0-9]*; do
+  e=$(cat "$d/exename" 2>/dev/null)
+  if [ -n "$e" ]; then
+    case "${e##*/}" in tmux|tmux.exe|bash|bash.exe) ;; *) continue ;; esac
+  fi
   c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null) || continue
   case "$c" in *tmux*) ;; *) continue ;; esac
   printf '%s|%s|%s|%s\n' "${d#/proc/}" "$(cat "$d/winpid" 2>/dev/null)" "$(readlink "$d/fd/0" 2>/dev/null)" "$c"
@@ -74,7 +87,15 @@ def log(msg):
     print(msg, flush=True)
 
 
-def ssh(machine, remote_cmd, timeout):
+LIST_BEGIN = "AIZA_LIST_BEGIN"
+LIST_END = "AIZA_LIST_END"
+
+
+def ssh(machine, remote_cmd, timeout, *, list_probe=False):
+    # Each SSH call opens a new connection. A previous successful true
+    # cannot tell us whether this shell ran. Keep session names off the wire.
+    if list_probe:
+        remote_cmd = f"echo {LIST_BEGIN}; {remote_cmd} >/dev/null; echo {LIST_END}"
     # setpriv rather than runuser/sudo: no PAM session, so no two journal
     # lines per ssh call every couple of minutes.
     pw = pwd.getpwnam(SSH_USER)
@@ -85,7 +106,12 @@ def ssh(machine, remote_cmd, timeout):
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                               stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if list_probe:
+            # TimeoutExpired carries partial stdout as bytes even in text mode.
+            lines = (exc.stdout or b"").splitlines()
+            if LIST_BEGIN.encode() not in lines or LIST_END.encode() in lines:
+                return subprocess.CompletedProcess(argv, 255)
         return None
 
 
@@ -128,7 +154,7 @@ def kill_procs(machine, procs):
 
 
 # The browsers' push services a subscription may name (2026-11-24, the root
-# audit R5: the subscriptions file is the user's, and this runs as root --
+# audit: the subscriptions file is the user's, and this runs as root --
 # it must not POST wherever that file says). Exact hosts, and host suffixes.
 PUSH_HOSTS = {"fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"}
 PUSH_SUFFIXES = (".notify.windows.com", ".push.apple.com", ".push.services.mozilla.com")
@@ -151,7 +177,7 @@ def push_endpoint_ok(url):
 def read_subscriptions(pw):
     """~user/.aiza-state/push_subscriptions.json, read as root without
     following a link anywhere on the way (every component O_NOFOLLOW), and
-    only a regular file of the user's own with one name (audit R5): a link or
+    only a regular file of the user's own with one name (audit): a link or
     a hard link to someone else's file is not read."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -208,19 +234,27 @@ def _is_other_socket(cmd, sockets):
     return any(f"/{s})" in cmd or f"-L {s} " in cmd or cmd.endswith(f"-L {s}") for s in sockets)
 
 
+def skipped(machine, state, reason):
+    count = state.get("skipped", 0) + 1
+    warning = "、tmux の状態を確かめられない" if count >= SKIP_WARNING else ""
+    log(f"{machine}: {reason}, skipped (連続{count}回{warning})")
+    return {**state, "skipped": count}
+
+
 def check(machine, spec, state, other_sockets=()):
     tmux_bin = spec["tmux"]
     r = ssh(machine, "true", timeout=CONNECT_TIMEOUT + 10)
     if r is None or r.returncode != 0:
-        log(f"{machine}: unreachable, skipped")
-        return {}
+        # After sleep or reboot the same PIDs may belong to new processes.
+        return skipped(machine, {"skipped": state.get("skipped", 0)}, "unreachable")
 
-    r = ssh(machine, f"{shlex.quote(tmux_bin)} list-sessions", timeout=LIST_TIMEOUT)
+    r = ssh(machine, f"{shlex.quote(tmux_bin)} list-sessions", timeout=LIST_TIMEOUT, list_probe=True)
+    if r is not None and r.returncode == 255:
+        return skipped(machine, state, "SSH interrupted or list-sessions timeout outside tmux")
     hung = r is None
     procs = list_tmux_procs(machine, tmux_bin)
     if procs is None:
-        log(f"{machine}: could not list processes")
-        return state
+        return skipped(machine, state, "could not list processes")
     # A desktop variant's server runs in the user's interactive session and
     # can only be restarted from there, so never count or kill it here.
     procs = [p for p in procs if not _is_other_socket(p["cmd"], other_sockets)]
@@ -234,8 +268,17 @@ def check(machine, spec, state, other_sockets=()):
         f"{sum(p['kind'] == 'server' for p in procs)} server(s), {len(stale)} non-interactive client(s), "
         f"{len(stuck)} stuck")
 
+    # Never charge a timeout to a server that starts on the next check.
+    victims = [p for p in procs if p["kind"] == "server" or p["pid"] in stale]
+    if hung and not victims:
+        log(f"{machine}: HUNG だが対象の tmux server も非対話 client も無い。処理・通知なし")
+        return {}
     if wedge >= WEDGE_STRIKES:
-        victims = [p for p in procs if p["kind"] == "server" or p["pid"] in stale]
+        if not any(p["kind"] == "server" for p in victims):
+            log(f"{machine}: killing {len(victims)} hung client(s): " + ", ".join(p["pid"] for p in victims))
+            kill_procs(machine, victims)
+            notify(f"{machine}: 応答しない tmux client {len(victims)} 個を整理しました。")
+            return {}
         log(f"{machine}: tmux server wedged ({wedge} hung list-sessions in a row) -- killing "
             + ", ".join(f"{p['kind']}:{p['pid']}" for p in victims))
         kill_procs(machine, victims)

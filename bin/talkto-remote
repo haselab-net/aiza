@@ -31,7 +31,8 @@
 
 set -u
 
-WAIT_SECONDS=15
+WAIT_SECONDS=${AIZA_TALKTO_WAIT:-15}  # the env: tests only
+case "$WAIT_SECONDS" in ""|*[!0-9]*) WAIT_SECONDS=15 ;; esac
 
 help() {
     cat <<EOF
@@ -40,7 +41,7 @@ help() {
         複数行の文
         END
 
-aiza の「セッション連携」でこのセッションとつながっている、もう一方のセッション
+aiza の「接続」でこのセッションとつながっている、もう一方のセッション
 (別の Claude Code など)に、文を1つ送ります。送られるのは talkto に渡した文だけで、
 あなたの応答が自動で転送されることはありません。
 送り先は必ず指定します: 1人に送るときは --to にその名前(aiza の一覧の名前)、
@@ -50,17 +51,19 @@ aiza の「セッション連携」でこのセッションとつながってい
 
 送ったあと、aiza が転送した結果を最大${WAIT_SECONDS}秒待って表示します:
   届きました(…)            相手の入力欄に入った(終了コード 0)
-  解錠が閉じている…          相手が sandbox の外で、解錠を待っている(終了コード 1)
+  箱の外の鍵が閉まっている…  相手が箱の外で、解錠を待っている(終了コード 1)
   まだ確認できません          時間内に結果が来なかった。連携がつながっていないときもこれになる。
                              あとで届くことがあるので、同じ文を送り直さないでください(終了コード 0)
 「届きました」は相手の入力欄に入ったところまでで、相手が返事をするかは分かりません。
 
 オプション:
   -h, --help, -help   この説明を表示する(何も送らない)
-  --to 名前           つながっている相手のうち、その名前の1人だけに送る
+  --to ID             つながっている相手のうち、その ID(先頭6桁でも可。名前でも可)の1人だけに送る
   --all               つながっている全員に送る(--to か --all のどちらかが要る)
-  --list              今つながっている相手(名前・種類・動いているか)を表示する(何も送らない)
-  --no-wait           結果を待たずに終わる
+  --list              今つながっている相手(--to に渡す ID・名前・種類・動いているか)を表示する(何も送らない)
+  --urgent            急ぎ。担当・親が30分以上止まっていると、協力・子からの報告はためて後でまとめて届きます
+                      (最長2時間。ためた時はそう表示)。担当の返事が無いと進めない時だけ付けると、すぐ届きます
+  --no-wait           届くのを待たずに終わる(相手の確かめは待ち、だめなら送らずにエラー)
   -                   文を標準入力から読む(文の引数が無いときも同じ)
   --                  ここから後はオプションでなく文として扱う(- で始まる文を送るとき)
 
@@ -71,11 +74,12 @@ EOF
 
 usage_error() {
     echo "talkto: $1" >&2
-    echo '使い方: talkto --to 名前 "相手に送る文"   (全員へは --all。詳しくは talkto --help)' >&2
+    echo '使い方: talkto --to ID "相手に送る文"   (全員へは --all。詳しくは talkto --help)' >&2
     exit 2
 }
 
 no_wait=0
+urgent=
 from_stdin=0
 list=0
 to=
@@ -85,11 +89,12 @@ while [ "$#" -gt 0 ]; do
         --) shift; break ;;
         -h|--help|-help) help; exit 0 ;;
         --no-wait) no_wait=1; shift ;;
+        --urgent) urgent=',"urgent":true'; shift ;;
         --all) [ -z "$to" ] || usage_error "--to と --all は一緒に使えません"; all=1; shift ;;
-        --to) [ "$#" -ge 2 ] || usage_error "--to のあとに相手の名前がありません"; [ "$all" -eq 0 ] || usage_error "--to と --all は一緒に使えません"
-              to=$2; [ -n "${to//[[:space:]]/}" ] || usage_error "--to の名前が空です"; shift 2 ;;
+        --to) [ "$#" -ge 2 ] || usage_error "--to のあとに相手の ID がありません"; [ "$all" -eq 0 ] || usage_error "--to と --all は一緒に使えません"
+              to=$2; [ -n "${to//[[:space:]]/}" ] || usage_error "--to の ID が空です"; shift 2 ;;
         --to=*) [ "$all" -eq 0 ] || usage_error "--to と --all は一緒に使えません"
-                to=${1#--to=}; [ -n "${to//[[:space:]]/}" ] || usage_error "--to の名前が空です"; shift ;;
+                to=${1#--to=}; [ -n "${to//[[:space:]]/}" ] || usage_error "--to の ID が空です"; shift ;;
         --list) [ "$#" -eq 1 ] || usage_error "--list にはほかの引数を付けられません"; list=1; shift ;;
         -) shift; [ "$#" -eq 0 ] || usage_error "'-'(標準入力から読む)のあとに文は付けられません"; from_stdin=1; break ;;
         -?*) usage_error "知らないオプションです: $1('-' で始まる文は talkto -- \"$1…\" で送れます)" ;;
@@ -98,7 +103,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$list" -eq 0 ] && [ -z "$to" ] && [ "$all" -eq 0 ]; then
     # 2026-11-27 (the user): no broadcast without --all. Nothing is sent.
-    echo "talkto: --to <名前> か --all(全員へ)を付けてください。送っていません。相手は talkto --list で分かります。" >&2
+    echo "talkto: --to <ID> か --all(全員へ)を付けてください。送っていません。相手は talkto --list で分かります。" >&2
     exit 1
 fi
 if [ "$list" -eq 1 ]; then
@@ -145,24 +150,32 @@ else
     else
         target="\"to_b64\":\"$(printf '%s' "$to" | base64 | tr -d '\r\n')\""
     fi
-    printf '{"ts":%s,"id":"%s","b64":"%s",%s}\n' "$(date +%s)" "$id" "$b64" "$target" >> "$path" || exit 1
+    printf '{"ts":%s,"id":"%s","b64":"%s",%s%s}\n' "$(date +%s)" "$id" "$b64" "$target" "$urgent" >> "$path" || exit 1
 fi
-if [ "$no_wait" -eq 1 ]; then
-    echo "talkto: 送りました(結果は待っていません)"
-    exit 0
-fi
-
 end=$(( $(date +%s) + WAIT_SECONDS ))
 while [ "$(date +%s)" -lt "$end" ]; do
-    line=$(grep -F "\"id\": \"$id\"" "$status" 2>/dev/null | tail -n 1)
+    line=$(grep -F "\"id\": \"$id\"" "$status" 2>/dev/null | grep -vF '"status": "accepted"' | tail -n 1)
+    if [ -z "$line" ] && [ "$no_wait" -eq 1 ] \
+            && grep -F "\"id\": \"$id\"" "$status" 2>/dev/null | grep -qF '"status": "accepted"'; then
+        # --no-wait waits for the checks only (the deployment notes)
+        echo "talkto: 送りました(届いたかは待っていません)"
+        exit 0
+    fi
     if [ -n "$line" ]; then
         msg=$(printf '%s' "$line" | sed -n 's/.*"msg_b64": "\([A-Za-z0-9+\/=]*\)".*/\1/p' | base64 -d 2>/dev/null)
         if [ "$list" -eq 1 ]; then
             echo "${msg:-$line}"
             case "$line" in *'"status": "list"'*) exit 0 ;; *) exit 1 ;; esac
         fi
-        echo "talkto: ${msg:-$line}"
-        case "$line" in *'"status": "delivered"'*) exit 0 ;; *) exit 1 ;; esac
+        case "$line" in
+            *'"status": "delivered"'*)
+                if [ "$no_wait" -eq 1 ]; then echo "talkto: 送りました(届いたかは待っていません)"
+                else echo "talkto: ${msg:-$line}"; fi
+                exit 0 ;;
+        esac
+        if [ "$no_wait" -eq 1 ]; then echo "talkto: ${msg:-$line}" >&2
+        else echo "talkto: ${msg:-$line}"; fi
+        exit 1
     fi
     sleep 1
 done

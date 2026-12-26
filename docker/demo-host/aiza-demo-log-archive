@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+"""aiza-demo-log-archive — root, daily (aiza-demo-log-archive.timer), on the demo host.
+
+The door appends who came from where to /var/log/aiza-demo-door/rooms-<day>.jsonl
+(addresses, and the Google account of a room's maker). The door faces outside, so it
+must not be able to read or remove the past (the leak review): every day before
+today is moved here into ARCHIVE (root 0700, files root 0600), and days older than
+KEEP_DAYS are removed from it. Prints what it did.
+"""
+import os, re, shutil, stat, sys, time
+
+SRC = os.environ.get("DOOR_LOG", "/var/log/aiza-demo-door")
+ARCHIVE = os.environ.get("DOOR_LOG_ARCHIVE", "/var/log/aiza-demo-door-archive")
+KEEP_DAYS = int(os.environ.get("DOOR_LOG_DAYS", "180"))     # half a year (the user, 2026-11-28)
+NAME = re.compile(r"^rooms-(\d{4}-\d\d-\d\d)\.jsonl$")
+
+
+def main(now=None):
+    now = time.time() if now is None else now
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    os.makedirs(ARCHIVE, mode=0o700, exist_ok=True)
+    os.chmod(ARCHIVE, 0o700)
+    for n in sorted(os.listdir(SRC)):
+        m = NAME.match(n)
+        if not m or m.group(1) >= today:
+            continue
+        src, dst = os.path.join(SRC, n), os.path.join(ARCHIVE, n)
+        try:
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)   # the door's folder: no link, no fifo
+        except OSError:
+            continue
+        with open(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                continue
+            with open(os.open(dst, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "ab") as g:
+                shutil.copyfileobj(f, g)
+        if os.geteuid() == 0:
+            os.chown(dst, 0, 0)
+        os.chmod(dst, 0o600)
+        os.remove(src)
+        print("archived", n)
+    for n in sorted(os.listdir(ARCHIVE)):
+        m = NAME.match(n)
+        if m and time.mktime(time.strptime(m.group(1), "%Y-%m-%d")) < now - KEEP_DAYS * 86400:
+            os.remove(os.path.join(ARCHIVE, n))
+            print("removed", n)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

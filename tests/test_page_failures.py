@@ -21,6 +21,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 from page_harness import EVENTS, T0, serve
+from page_run import with_until
 from test_page_flow import CHROME
 
 S0 = "aaaaaaaaaa00"
@@ -36,7 +37,7 @@ UNLOCK = {"status": 403, "body": {"error": "unlock", "unlock_required": True, "t
 # The probe: the page opened on s0's chat, then each step (JS run in the
 # page) with the wait before the next; `out` (with the page's errors) is
 # written into the page for the test to read.
-PROBE = r"""
+PROBE = with_until(r"""
 (function () {
   const out = {};
   window.__alerts = [];
@@ -77,7 +78,7 @@ PROBE = r"""
   }
   setTimeout(next, 2500);
 })();
-"""
+""")
 
 
 def ev(seq, text, kind="agent_output"):
@@ -117,6 +118,18 @@ CASES = {
     ]}, [
         ("", 1500),
         ("out.agent = bubbles('.bubble.agent'); out.user = bubbles('.bubble.user')", 100),
+    ]),
+    # 2026-12-08 (on a train): a status poll with no answer keeps the window as it was, says it is
+    # waiting for the connection, asks for no passkey; the next answer decides (here: still open).
+    "an unanswered unlock status keeps the window": ({"GET /unlock/status": [
+            {"body": {"ok": True, "unlocked": True, "enrolled": True, "tier": "root", "expires_at": T0 + 7200}},
+            {"status": 502, "body": {"error": "bad gateway"}}, {"status": 502, "body": {"error": "bad gateway"}},
+            {"status": 502, "body": {"error": "bad gateway"}},
+            {"body": {"ok": True, "unlocked": True, "enrolled": True, "tier": "root", "expires_at": T0 + 7200}, "every": True}]}, [
+        ("", 2000),
+        ("const b = document.querySelector('.unlock-badge'); out.open = [b.hidden, b.textContent]", 5500),
+        ("const b = document.querySelector('.unlock-badge'); out.lost = [b.hidden, b.textContent, b.title.includes('つながりを待っています')]", 16000),
+        ("const b = document.querySelector('.unlock-badge'); out.back = [b.hidden, b.textContent]", 100),
     ]),
     "the passkey window closes under the stream": ({STREAM: [{"status": 403, "body": UNLOCK["body"]}],
                                                     PAGE: [{"body": {"events": EVENTS, "has_more": False}}, UNLOCK]}, [
@@ -193,12 +206,13 @@ CASES = {
         "GET /search?q=old": [{"after": "GET /search?q=new", "body": {
             "hits": [{"session_id": S1, "seq": 1, "ts": T0, "type": "user_message", "label": "s1", "preset": "claude-tui",
                       "archived": False, "snippet": "old hit"}], "locked": 0, "truncated": False}}],
-        "GET /search?q=new": [{"body": {
+        # every time: the window the passkey stand-in opened closes at the next poll, and the rows are asked for again
+        "GET /search?q=new": [{"every": True, "body": {
             "hits": [{"session_id": S1, "seq": 1, "ts": T0, "type": "user_message", "label": "s1", "preset": "claude-tui",
                       "archived": False, "snippet": "new hit"}], "locked": 0, "truncated": False}}],
     }, [
         ("location.hash = ''", 1500),
-        ("document.getElementById('search-toggle-btn').click()", 500),
+        ("document.getElementById('search-toggle-btn').click(); document.querySelector('.search-modes [data-mode=full]').click();", 500),
         ("const i = document.getElementById('search-input'), f = document.getElementById('search-form');"
          " i.value = 'old'; f.requestSubmit(); i.value = 'new'; f.requestSubmit()", 2000),
         ("out.hits = [...document.querySelectorAll('.search-hit-row .snippet')].map((e) => e.textContent)", 100),
@@ -214,11 +228,11 @@ class PageFailureTest(unittest.TestCase):
             cls.results = dict(zip(CASES, pool.map(lambda kv: cls.run_case(*kv[1]), CASES.items())))
 
     @staticmethod
-    def run_case(faults, steps, static=None):
+    def run_case(faults, steps, static=None, agent=False):
         """static: another copy of the page's files (a check that these
-        tests notice it broken)."""
+        tests notice it broken); agent: the Claude sessions as the agent preset."""
         js = "[" + ",".join(f"[() => {{ {s} }}, {w}]" for s, w in steps) + "]"
-        srv = serve(PROBE.replace("__STEPS__", js), **({"static": static} if static else {}), faults=faults)
+        srv = serve(PROBE.replace("__STEPS__", js), **({"static": static} if static else {}), faults=faults, agent=agent)
         try:
             with tempfile.TemporaryDirectory() as prof:
                 url = f"http://127.0.0.1:{srv.server_address[1]}/agents/#{S0}"
@@ -245,7 +259,9 @@ class PageFailureTest(unittest.TestCase):
 
     @staticmethod
     def sent(out):
-        return [b for m, p, b in out["log"] if m == "POST" and p == f"/sessions/{S0}/messages"]
+        # each send carries its 送る印 (the deployment's changelog): checked, then left out of the comparison
+        return [{k: v for k, v in b.items() if k != "send_id"} for m, p, b in out["log"]
+                if m == "POST" and p == f"/sessions/{S0}/messages" and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", b.get("send_id", ""))]
 
     @staticmethod
     def streams(out):
@@ -295,6 +311,14 @@ class PageFailureTest(unittest.TestCase):
         self.assertEqual(self.streams(out)[0], "0")
         self.assertEqual(out["user"], ["needle"])
         self.assertEqual(out["agent"], ["二つ目"])
+
+    def test_an_unanswered_unlock_status_keeps_the_window(self):
+        out = self.got("an unanswered unlock status keeps the window")
+        self.assertEqual(out["open"], [False, "🔓"])
+        self.assertEqual(out["lost"], [False, "🔓⏳", True])
+        self.assertEqual(out["back"], [False, "🔓"])                       # answered again: goes on
+        # no passkey asked while waiting: only the one the stand-in's start asks for (as in every case here)
+        self.assertEqual(len([p for m, p, _ in out["log"] if p.startswith("/unlock/begin-assertion")]), 1)
 
     def test_a_closed_passkey_window_stops_the_stream(self):
         out = self.got("the passkey window closes under the stream")

@@ -54,11 +54,13 @@ class RecordTest(unittest.TestCase):
             d.mkdir()
         self.meta = {"id": "abcdef012345", "preset": "claude-tui", "tmux_location": "container", "record": 1}
         self.saved = {n: getattr(B, n) for n in ("RECORD_DIR", "MAIL_RECORD_DIR", "STATE_DIR", "load_meta",
-                                                   "_record_ensure_thread", "sandbox_roots", "MAIL_TREE_PRESETS")}
+                                                   "_record_ensure_thread", "sandbox_roots", "MAIL_TREE_PRESETS",
+                                                   "MAIL_PRESETS", "MAILBOX")}
         B.STATE_DIR = self.state
         B.RECORD_DIR = self.state / "records"
         B.MAIL_RECORD_DIR = self.box / ".aiza-records"
-        B.MAIL_TREE_PRESETS = {"mail-tui", "mail-shell"}
+        B.MAIL_TREE_PRESETS, B.MAIL_PRESETS = {"mail-tui", "mail-shell"}, {"mail-tui"}
+        B.MAILBOX = {"container_name": "box", "dir": self.box, "label": "Email"}
         B.load_meta = lambda sid: dict(self.meta)
         B._record_ensure_thread = lambda sid: None
         B.sandbox_roots = lambda: [self.box]
@@ -75,6 +77,18 @@ class RecordTest(unittest.TestCase):
             for o in objs:
                 f.write(json.dumps(o) + "\n")
         return path
+
+    def mail(self):
+        """The session is an Email one: its logs are the box's own."""
+        self.meta.update(preset="mail-tui", tmux_location="host")
+        self.proj = self.box / ".claude" / "projects" / "-box"
+        self.proj.mkdir(parents=True)
+
+    def cursor(self, **convs):
+        f = B.MAIL_RECORD_DIR / "abcdef012345" / "state.json"
+        st = json.loads(f.read_text())
+        st["convs"].update({k.replace("_", "-"): v for k, v in convs.items()})
+        f.write_text(json.dumps(st))
 
     def records(self, rdir):
         return [json.loads(l) for l in (rdir / "record.jsonl").read_text().splitlines()]
@@ -135,7 +149,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual([(r["k"], r["line"], r["why"]) for r in recs], [("conv", 7, "resume")])
 
     def test_mail_session_keeps_content_in_the_box(self):
-        self.meta.update(preset="mail-tui", tmux_location="host")
+        self.mail()
         path = self.write_log(CONV, lines())
         B.record_follow("abcdef012345", path)
         B.record_pump("abcdef012345")
@@ -153,6 +167,59 @@ class RecordTest(unittest.TestCase):
         self.assertEqual([r["k"] for r in refs], [r["k"] for r in inside])
         self.assertTrue(all(len(r["h"]) == 64 for r in refs if r["k"] not in ("conv", "upto")))
         self.assertNotIn("byte", text)
+
+    def test_mail_session_reads_only_its_own_logs(self):
+        """The cursor lies in the box: whatever it names, only the box's own conversation logs are read."""
+        other = self.proj / f"{CONV2}.jsonl"
+        other.write_text(json.dumps(lines()[1]) + "\n")
+        sub = self.proj / CONV2 / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-a1.jsonl").write_text('{"type": "user"}\n')
+        self.mail()
+        path = self.write_log(CONV, lines()[:1])
+        B.record_follow("abcdef012345", path)
+        rdir = B.MAIL_RECORD_DIR / "abcdef012345"
+        inside = self.box / ".claude" / "projects"
+        for where in (other, inside / ".." / ".." / ".." / "proj" / other.name, inside / ".." / other.name,
+                      inside / other.name, self.box / other.name, inside / "-box" / "x" / other.name, 5, None):
+            with self.subTest(where=str(where)[-60:]):
+                self.cursor(**{CONV2: {"path": where if where is None or where == 5 else str(where), "off": 0, "line": 0}})
+                B.record_pump("abcdef012345")
+                self.assertFalse([r for r in self.records(rdir) if r["conv"] == CONV2])
+                self.assertFalse((rdir / "subagents" / CONV2).exists())
+                self.assertNotIn(CONV2, B._redact_transcripts_of("abcdef012345", self.meta))
+        # its own went on being read, and a second one in the box is
+        self.assertIn("user", [r["k"] for r in self.records(rdir)])
+        self.write_log(CONV2, lines())
+        self.cursor(**{CONV2: {"path": str(self.proj / other.name), "off": 0, "line": 0}})
+        B.record_pump("abcdef012345")
+        self.assertIn("tool_use", [r["k"] for r in self.records(rdir) if r["conv"] == CONV2])
+        self.assertEqual(B._redact_transcripts_of("abcdef012345", self.meta),
+                         {CONV: str(path), CONV2: str(self.proj / other.name)})
+
+    def test_mail_session_does_not_follow_a_log_outside(self):
+        path = self.write_log(CONV, lines())
+        self.mail()
+        B.record_follow("abcdef012345", path)
+        self.assertFalse(B.MAIL_RECORD_DIR.exists())
+
+    def test_a_broken_cursor_does_not_stop_the_others(self):
+        self.mail()
+        path = self.write_log(CONV, lines())
+        B.record_follow("abcdef012345", path)
+        f = B.MAIL_RECORD_DIR / "abcdef012345" / "state.json"
+        st = json.loads(f.read_text())
+        bad = {"path": str(self.proj / f"{CONV2}.jsonl")}
+        self.write_log(CONV2, lines())
+        for c in ("x", bad, dict(bad, off=-1, line=0), dict(bad, off="0", line=0)):
+            f.write_text(json.dumps(dict(st, convs={CONV2: c, "../x": bad, **st["convs"]})))
+            self.assertTrue(B.record_pump("abcdef012345"), c)
+
+    def test_the_conversation_id_of_a_session_is_an_id(self):
+        self.meta.update(claude_session_id="../../x", cwd=str(self.box))
+        self.assertEqual(B._redact_transcripts_of("abcdef012345", self.meta), {})
+        self.meta["claude_session_id"] = CONV
+        self.assertEqual(list(B._redact_transcripts_of("abcdef012345", self.meta)), [CONV])
 
     def test_not_recorded(self):
         path = self.write_log(CONV, lines())

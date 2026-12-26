@@ -4,8 +4,7 @@ client, the deployment notes) read-only into a running devbox-<user> or
 sandbox-<user>-<name>, at the same path, without recreating it.
 
 The host's devbox launcher mounts /opt/aiza-dm into a devbox when it creates one
-(2026-11-27, the user: 「ソケットを分ける」, so that the Email box, which
-mounts /opt/aiza-ssh too, no longer reaches it). A devbox made before that,
+(2026-11-27, the user). A devbox made before that,
 or started again later, keeps its old mount table; this clones the host's
 /opt/aiza-dm (open_tree), makes the clone read-only, nosuid, nodev and
 private (not noexec: the client is a script run from there), enters the container's

@@ -26,7 +26,7 @@ CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.whi
 # A swipe from left to right over the messages (the chat's way back).
 SWIPE = ("const el = document.getElementById('messages');"
          "const tt = (x) => new Touch({ identifier: 1, target: el, clientX: x, clientY: 200 });"
-         "el.dispatchEvent(new TouchEvent('touchstart', { touches: [tt(20)], changedTouches: [tt(20)], bubbles: true }));"
+         "el.dispatchEvent(new TouchEvent('touchstart', { touches: [tt(60)], changedTouches: [tt(60)], bubbles: true }));"
          "el.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [tt(220)], bubbles: true }));")
 
 
@@ -53,10 +53,10 @@ FLOWS = {
     "settings, a session, settings again": ("", [("menu", "auth", "auth"), ("hash", "#aaaaaaaaaa00", "chat"),
                                                  ("back", None, "auth"), ("menu", "local", "list"), ("menu", "auth", "auth")]),
     "仕事's views: 番ごと, 週, 利用, 木": ("", [
-        ("click", "#work-views a[data-view=ball]", "list todo:list"),
-        ("click", "#work-views a[data-view=week]", "list todo:tree/week"),
+        ("click", "#work-views a[data-view=ball]", "list"),
         ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
-        ("click", "#work-views a[data-view=ball]", "list todo:list"),
+        ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
+        ("click", "#work-views a[data-view=ball]", "list"),
         ("click", "#work-views a[data-view=tree]", "list")]),
     "tree: a shared root's 💬 Discord link": ("", [
         ("wait", None, "list"),
@@ -64,29 +64,29 @@ FLOWS = {
          "list"),
         ("none", ".wtree a.tdiscord:not([href^='https://discord.com/channels/'])", "list")]),
     "仕事 opens with its last view": ("", [
-        ("click", "#work-views a[data-view=week]", "list todo:tree/week"),
+        ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
         ("click", "#tabs a[data-tab=settings]", "auth"),
-        ("click", "#tabs a[data-tab=work]", "list todo:tree/week")]),
+        ("click", "#tabs a[data-tab=work]", "list todo:tree/usage")]),
     # The tabs (the deployment notes): roots, switched without history entries.
     "tabs: 設定, 仕事, its views": ("", [
         ("click", "#tabs a[data-tab=settings]", "auth"),
         ("click", "#tabs a[data-tab=work]", "list"),
-        ("click", "#work-views a[data-view=week]", "list todo:tree/week"),
         ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
-        ("click", "#work-views a[data-view=ball]", "list todo:list"),
+        ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
+        ("click", "#work-views a[data-view=ball]", "list"),
         ("click", "#tabs a[data-tab=settings]", "auth"),
-        ("click", "#tabs a[data-tab=work]", "list todo:list"),
+        ("click", "#tabs a[data-tab=work]", "list"),
         ("click", "#work-views a[data-view=tree]", "list")]),
     "a session over 週, back to 週": ("", [
-        ("click", "#work-views a[data-view=week]", "list todo:tree/week"),
+        ("click", "#work-views a[data-view=usage]", "list todo:tree/usage"),
         ("hash", "#aaaaaaaaaa01", "chat"),
-        ("back", None, "list todo:tree/week")]),
+        ("back", None, "list todo:tree/usage")]),
     "list: tap a session row, ← back": ("", [("click", ".session-row[data-session-id=aaaaaaaaaa01]", "chat"),
                                                 ("click", "#back-btn", "list")]),
     "to-do list: open a session from it, back returns to it": ("", [
-        ("click", "#work-views a[data-view=ball]", "list todo:list"),
-        ("click", "#todo-modal a.body[href='/agents/#aaaaaaaaaa00']", "chat"),
-        ("back", None, "list todo:list")]),
+        ("click", "#work-views a[data-view=search]", "list"),
+        ("click", "#state-results a.body[href='/agents/#aaaaaaaaaa00']", "chat"),
+        ("back", None, "list")]),
     "⛓ from a node's ⋯, ← back to the tree": ("", [
         ("wait", None, "list"),
         ("click", ".wtree button.tmore[title='操作']", "list"),
@@ -96,42 +96,44 @@ FLOWS = {
         ("wait", None, "list"),
         ("click", ".wtree button.tmore[title='操作']", "list"),
         ("text", ".tmenu button|止めているもの", "list todo:tree/chain"),
-        ("click", "#todo-modal button.tmore[title='木で見る']", "list")]),
+        ("click", "#todo-modal a.jump.tmore[title='木で見る']", "list")]),
     "設定's ログイン, back to 設定": ("", [
         ("menu", "auth", "auth"),
+        ("click", ".set-card[data-fold=claude-login] > h3", "auth"),
         ("click", "button.auth-login[data-scope=container]", "chat"),
         ("click", "#back-btn", "auth")]),
     "設定's ログイン, browser Back to 設定": ("", [
         ("menu", "auth", "auth"),
+        ("click", ".set-card[data-fold=claude-login] > h3", "auth"),
         ("click", "button.auth-login[data-scope=container]", "chat"),
         ("back", None, "auth")]),
     "a session, then a list link": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("hash", "#machine=local", "list")]),
-    "番ごと, 設定, 仕事: 番ごと again": ("", [("click", "#work-views a[data-view=ball]", "list todo:list"),
+    "番ごと, 設定, 仕事: 番ごと again": ("", [("click", "#work-views a[data-view=ball]", "list"),
                                        ("click", "#tabs a[data-tab=settings]", "auth"),
-                                       ("click", "#tabs a[data-tab=work]", "list todo:list")]),
+                                       ("click", "#tabs a[data-tab=work]", "list")]),
     "a session shared with me": ("", [("click", "#shared-toggle-btn", "list"),
                                       ("click", "#shared-list .shared-folder", "list"),
                                       ("click", "#shared-list .shared-row", "chat"),
                                       ("back", None, "list")]),
-    "the blackboard: open, close": ("", [("click", "#machine-btn", "list overlay:board"),
-                                         ("click", "#board-modal", "list")]),
+    # the machines' blackboard is a fold of 📊 利用 (2026-12-16), no pop-up of its own
+    "the blackboard in 利用": ("", [("click", "#work-views a[data-view=usage]", "list todo:tree/usage"), ("click", ".usage-tabs [data-k=machines]", "list todo:tree/usage")]),
     "start a new session": ("", [("click", "#create-btn", "chat")]),
     # セッションを始める (the deployment notes 段3): a layer over the tab when
-    # opened from elsewhere (the tree's ▶, a folder's ⋯); ＋ 🤖 AI opens it
-    # in the top row's panel instead, with no layer (2026-11-27, the deployment notes).
+    # opened from a ⋯ (a tree item's ▶, a folder's or the top's AI のセッションを作る).
     "start screen: open, Back closes it": ("", [("eval", "ui.start.open({})", "list overlay:start"), ("back", None, "list")]),
     "start screen: ✕": ("", [("eval", "ui.start.open({})", "list overlay:start"), ("click", "#start-modal .close", "list")]),
-    "start screen in the panel: ✕": ("", [("click", "#start-btn", "list"), ("has", "#tool-panel #start-modal:not([hidden])", "list"),
-                                         ("click", "#start-modal .close", "list")]),
+    "start screen from the top's ⋯: ✕": ("", [("click", "#top-place-row > .row-more", "list"),
+                                             ("click", "#top-place-row .make-session-btn", "list overlay:start"),
+                                             ("click", "#start-modal .close", "list")]),
     "start screen: 開始 becomes the chat, Back to the tab": ("", [
-        ("click", "#start-btn", "list"), ("click", "#create-btn", "chat"), ("back", None, "list")]),
+        ("eval", "ui.start.open({})", "list overlay:start"), ("click", "#create-btn", "chat"), ("back", None, "list")]),
     "start screen: an ssh machine in どこで": ("", [
-        ("click", "#start-btn", "list"),
+        ("eval", "ui.start.open({})", "list overlay:start"),
         ("eval", "const p = document.getElementById('place'); p.value = 'ssh:winbox'; p.dispatchEvent(new Event('change'))",
-         "list m:winbox"),
-        ("has", "#preset option[value='claude-tui-winbox']", "list m:winbox")]),
+         "list overlay:start m:winbox"),
+        ("has", "#preset option[value='claude-tui-winbox']", "list overlay:start m:winbox")]),
     "start screen opened for a machine": ("", [("eval", "ui.start.open({ place: 'ssh:winbox' })", "list overlay:start m:winbox")]),
-    "stop a session from its chat": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#chat-dot", "list")]),
+    "stop a session from its chat": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#chat-dot", "chat @aaaaaaaaaa00")]),
     "resume an ended session from its chat": ("#aaaaaaaaaa05", [("wait", None, "chat @aaaaaaaaaa05"),
                                                                 ("click", "#chat-dot", "chat @aaaaaaaaaa07"),
                                                                 ("back", None, "list")]),
@@ -142,28 +144,28 @@ FLOWS = {
         ("back", None, "list")]),
     "the archived list": ("", [("click", "#archive-toggle-btn", "list"), ("click", "#archived-list .session-row", "chat"),
                                ("back", None, "list")]),
+    "search by name, open a session": ("", [("click", "#work-views a[data-view=search]", "list"),
+                                            ("click", "#search-tab-name", "list"),
+                                            ("eval", "const i = document.getElementById('search-input'); i.value = 's1';"
+                                                     "i.dispatchEvent(new Event('input'))", "list"),
+                                            ("click", ".name-hit[data-session-id]", "chat"), ("back", None, "list")]),
     "search, open a hit": ("", [("click", "#search-toggle-btn", "list"),
-                                ("eval", "document.getElementById('search-input').value = 'needle';"
+                                ("eval", "document.querySelector('.search-modes [data-mode=full]').click(); document.getElementById('search-input').value = 'needle';"
                                          "document.getElementById('search-form').requestSubmit()", "list"),
                                 ("click", ".search-hit-row", "chat"), ("back", None, "list")]),
     "share pane: → a linked session": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#share-btn", "chat"),
-                                                       ("text", ".share-links button|→ s1", "chat @aaaaaaaaaa01")]),
-    "share pane: 🔗 add another goes to the list": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#share-btn", "chat"),
-                                                                    ("text", ".share-links button|ほかのセッション", "list")]),
+                                                       ("text", ".share-links a.jump|🛠️ s1 🔗", "chat @aaaaaaaaaa01")]),
     "share pane: move to the Email box": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#share-btn", "chat"),
                                                           ("click", "#move-mail-btn", "chat @aaaaaaaaaa08")]),
     "share pane: 🌳 to its branch": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("click", "#share-btn", "chat"),
+                                                     ("eval", "document.getElementById('share-ties').open = true", "chat"),   # つながり, folded
                                                      ("click", "#tree-jump-btn", "list")]),   # 仕事's tree (段5)
     # 設定 is no machine of the panel any more (the deployment notes): another machine from it.
-    "blackboard: no 設定 in its list": ("", [("click", "#machine-btn", "list overlay:board"),
+    "blackboard: no 設定 in its list": ("", [("click", "#work-views a[data-view=usage]", "list todo:tree/usage"), ("click", ".usage-tabs [data-k=machines]", "list todo:tree/usage"),
         ("eval", "if ([...document.querySelectorAll('#board-modal .mpick')].some((b) => b.textContent.includes('設定'))) throw new Error('設定 in the panel')",
-         "list overlay:board"),
+         "list todo:tree/usage"),
         ("click", "#board-modal .mpick", "list")]),
-    "blackboard: this host from a session": ("#aaaaaaaaaa00", [("wait", None, "chat"),
-                                                             ("click", "#machine-btn", "chat overlay:board"),
-                                                             ("click", "#board-modal .mpick", "list")]),
-    "blackboard: ✕": ("", [("click", "#machine-btn", "list overlay:board"), ("click", "#board-modal .close", "list")]),
-    "blackboard: open a session using a machine": ("", [("click", "#machine-btn", "list overlay:board"),
+    "blackboard: open a session using a machine": ("", [("click", "#work-views a[data-view=usage]", "list todo:tree/usage"), ("click", ".usage-tabs [data-k=machines]", "list todo:tree/usage"),
                                                        ("click", "#board-modal a.open", "chat")]),
     "a row locked behind the passkey": ("", [("click", ".session-row[data-session-id=aaaaaaaaaa0b]", "chat")]),
     "a session whose history asks for the passkey": ("#aaaaaaaaaa0c", [("wait", None, "chat"), ("wait", None, "chat"),
@@ -172,43 +174,81 @@ FLOWS = {
         ("wait", None, "chat"), ("wait", None, "chat"), ("has", "#messages .bubble.user", "chat")]),
     "take over a session shared with me read-only": ("", [
         ("click", "#shared-toggle-btn", "list"), ("click", "#shared-list .shared-folder", "list"),
-        ("click", "#shared-list .shared-row", "chat @cccccccccc01"), ("text", ".take-btn|書き込み可", "chat @cccccccccc01"),
-        ("none", ".take-btn", "chat @cccccccccc01")]),
-    "attach a tmux session": ("", [("click", ".tmux-row button", "chat")]),
+        ("click", "#shared-list .shared-row", "chat @cccccccccc01"),
+        ("none", "#chat-header .take-btn", "chat @cccccccccc01"),         # in ☰, not in the bar (2026-12-08)
+        # its ☰ offers 🤛 引き取る only (no ✍ 共同作業 by oneself, 2026-12-08, the user's decision)
+        ("click", "#share-btn", "chat @cccccccccc01"), ("has", "#share-pane .take-btn", "chat @cccccccccc01")]),
+    "attach a tmux session": ("", [
+        ("eval", "window.__popManual = true", "list"),
+        ("click", "#top-place-row > .row-more", "list"),
+        ("click", "#top-place-row .adopt-pane-btn", "list"),
+        ("click", ".aiza-pop .pop-ok", "chat")]),
     "a GitHub issue link": ("#issue=org%2Frepo%231", [("wait", None, "chat")]),
     "patrol: next": ("#aaaaaaaaaa00", [("wait", None, "chat @aaaaaaaaaa00"), ("click", "#patrol-next", "chat @bbbbbbbbbb01")]),
-    "patrol: archive goes to the next": ("#aaaaaaaaaa00", [("wait", None, "chat @aaaaaaaaaa00"),
-                                                         ("click", "#patrol-archive", "chat @bbbbbbbbbb01")]),
+    "⋯: delete goes to the next": ("#aaaaaaaaaa00", [("wait", None, "chat @aaaaaaaaaa00"),
+                                                     ("click", "#share-btn", "chat @aaaaaaaaaa00"),
+                                                     ("click", "#patrol-delete", "chat @bbbbbbbbbb01")]),
+    "⋯: archive keeps the current chat": ("#aaaaaaaaaa00", [("wait", None, "chat @aaaaaaaaaa00"),
+                                                     ("click", "#share-btn", "chat @aaaaaaaaaa00"),
+                                                     ("click", "#patrol-archive", "chat @aaaaaaaaaa00")]),
     "another machine's list by link, then a session here": ("", [("hash", "#machine=winbox", "list m:winbox"),
                                                                 ("hash", "#aaaaaaaaaa00", "chat m:local")]),
-    "patrol: delete the last one goes to the list": ("#aaaaaaaaaa00", [
+    "⋯: delete the last one goes to the list": ("#aaaaaaaaaa00", [
         ("wait", None, "chat"),
         ("eval", "const f = document.getElementById('patrol-filter'); f.value = 'waiting'; f.dispatchEvent(new Event('change'))", "chat"),
+        ("click", "#share-btn", "chat"),
         ("click", "#patrol-delete", "list")]),
     "an extension opens a session by id": ("", [("eval", "window.aizaExt.app.openSessionById('aaaaaaaaaa01')", "chat")]),
     "an extension opens a session over the to-do list": ("", [
-        ("click", "#work-views a[data-view=ball]", "list todo:list"),
+        ("click", "#work-views a[data-view=search]", "list"),
         ("eval", "window.aizaExt.app.openSession(window.aizaExt.app.sessions()[1])", "chat")]),
-    "/todo opened directly": ("/todo", [("wait", None, "list todo:list")]),
+    "/todo opened directly": ("/todo", [("wait", None, "list")]),
     # The tabs' addresses opened directly (the deployment notes), and the old ones.
-    "/work/week opened directly": ("/work/week", [("wait", None, "list todo:tree/week"),
-                                                  ("has", "#work-views a.on[data-view=week]", "list todo:tree/week")]),
-    # 設定's cards (the deployment notes): 表示, AI のログイン, 読み上げと音声, 通知, そのほか, アカウント.
+    "/work/week opened directly": ("/work/week", [("wait", None, "list todo:tree/usage"),
+                                                  ("has", "#work-views a.on[data-view=usage]", "list todo:tree/usage")]),
+    "/work/search opened directly: only the search shows": ("/work/search", [("wait", None, "list"),
+        ("has", "#work-views a.on[data-view=search]", "list"),
+        ("has", "body.search-view #view-list.searching #search-input", "list"),
+        ("click", "#work-views a[data-view=tree]", "list"),
+        ("has", "body:not(.search-view) #search-bar[hidden]", "list")]),
+    # 設定's cards (the deployment notes): 表示, AI のログイン, 読み上げと音声, 通知, 仕事の木, 🧳 引っ越し, 🔑 パスキー (the deployment notes), 📺 箱のブラウザ (the deployment notes), 研究 (the deployment notes), そのほか, アカウント.
     "設定's cards": ("/settings", [("wait", None, "auth"),
-                                  ("has", ".set-card:nth-of-type(1) #lang-select", "auth"),
-                                  ("has", ".set-card:nth-of-type(2) #auth-rows .auth-row", "auth"),
-                                  ("has", ".set-card:nth-of-type(2) #login-list-row", "auth"),
+                                  # (2026-12-18: the cards fold; every one in its place, the small headings inside)
+                                  ("has", ".set-card[data-fold=display] #set-appearance #lang-select", "auth"),
+                                  ("has", ".set-card[data-fold=claude-login] #claude-auth-rows .auth-row", "auth"),
+                                  ("has", ".set-card[data-fold=codex-login] #codex-auth-rows .auth-row", "auth"),
+                                  ("has", ".set-card[data-fold=account] #login-list-row", "auth"),
+                                  ("none", ".set-card[data-fold=research] .auth-row", "auth"),
                                   # laid open, no balloon (2026-11-26)
-                                  ("has", ".set-card:nth-of-type(3) #speak-settings.inline select", "auth"),
-                                  ("has", ".set-card:nth-of-type(4) #notify-on", "auth"),
+                                  ("has", ".set-card[data-fold=display] #set-voice #speak-settings.inline select", "auth"),
+                                  ("has", ".set-card[data-fold=display] #set-notify #notify-on", "auth"),
                                   ("none", "#chrome-kill-row", "auth"),
+                                  ("has", ".set-card[data-fold=account] #set-movein #movein-card .movein-make", "auth"),   # 🧳 (the deployment notes)
+                                  ("has", ".set-card[data-fold=account] #set-passkey #passkey-web-card button", "auth"),   # 🔑 (the deployment notes)
+                                  ("has", ".set-card[data-fold=account] #set-boxview #box-view-card a[href$='/agents/box-view']", "auth"),
+                                  ("has", ".set-card[data-fold=research] #set-research a[href='/agents/research']", "auth"),
                                   ("has", "#ext-slot-settings[hidden]", "auth"),   # no extension here: no card
-                                  ("has", ".set-card:nth-of-type(6) #logout-btn", "auth")]),
+                                  ("has", ".set-card[data-fold=account] #set-account #logout-btn", "auth"),
+                                  # closed at first, the heading the row to press (aria-expanded), kept in this browser
+                                  ("has", ".set-card[data-fold=display] > h3[aria-expanded=false]", "auth"),
+                                  ("has", ".set-card[data-fold=display] > .set-body[hidden]", "auth"),
+                                  ("click", ".set-card[data-fold=display] > h3", "auth"),
+                                  ("has", ".set-card[data-fold=display] > h3[aria-expanded=true]", "auth"),
+                                  ("none", ".set-card[data-fold=display] > .set-body[hidden]", "auth")]),
+    "/settings opens the requested login card": ("/settings#set=codex-login", [
+        ("has", ".set-card[data-fold=codex-login] > h3[aria-expanded=true]", "auth"),
+        ("has", ".set-card[data-fold=claude-login] > h3[aria-expanded=false]", "auth"),
+        ("has", ".set-card[data-fold=research] > h3[aria-expanded=false]", "auth"),
+        ("click", ".set-card[data-fold=claude-login] > h3", "auth"),
+        ("has", ".set-card[data-fold=claude-login] > h3[aria-expanded=true]", "auth"),
+        ("has", ".set-card[data-fold=codex-login] > h3[aria-expanded=true]", "auth"),
+    ]),
     "/settings opened directly": ("/settings", [("wait", None, "auth"), ("click", "#tabs a[data-tab=work]", "list")]),
     "/settings, a session by its link, back to 設定": ("/settings#aaaaaaaaaa00", [("wait", None, "chat"), ("back", None, "auth")]),
     "/agents/#auth is /settings now": ("#auth", [("wait", None, "auth"), ("has", "#tabs a.on[data-tab=settings]", "auth")]),
     "設定's ログイン ended, a tap goes back to 設定": ("", [
         ("menu", "auth", "auth"),
+        ("click", ".set-card[data-fold=claude-login] > h3", "auth"),
         ("click", "button.auth-login[data-scope=container]", "chat"),
         ("click", "#messages", "auth")]),
     "a swipe right goes back": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("eval", SWIPE, "list")]),
@@ -216,21 +256,21 @@ FLOWS = {
                                                 ("eval", "window.__say('s1')", "chat"),
                                                 ("eval", "window.__say('戻って')", "list")]),
     "voice: やること, 戻って": ("", [VOICE_BTN("list"), VOICE_ON("list"),
-                                  ("eval", "window.__say('やること')", "list todo:list"),
+                                  ("eval", "window.__say('やること')", "list"),
                                   ("eval", "window.__say('戻って')", "list")]),
     "voice: close the session (the server's answer)": ("#aaaaaaaaaa00", [
         ("wait", None, "chat"), VOICE_BTN("chat"), VOICE_ON("chat"),
         ("eval", "window.__say('セッションを閉じる')", "list")]),
     "voice: 停止, はい": ("#aaaaaaaaaa00", [("wait", None, "chat"), VOICE_BTN("chat"), VOICE_ON("chat"),
                                           ("eval", "window.__say('停止')", "chat"),
-                                          ("eval", "window.__say('はい')", "list")]),
+                                          ("eval", "window.__say('はい')", "chat @aaaaaaaaaa00")]),
     "a session with every kind of event, answer its question": ("#aaaaaaaaaa02", [
         ("wait", None, "chat"),
         ("text", "#messages .ask button|A", "chat"),
         ("back", None, "list")]),
     # A voice 「やること」 from a session: 番ごと, the session closed (the
     # tabs are not on screen in a chat; the deployment notes).
-    "to-do list from a session": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("eval", "window.aizaExt.app.showTab('work', 'ball')", "list todo:list")]),
+    "to-do list from a session": ("#aaaaaaaaaa00", [("wait", None, "chat"), ("eval", "window.aizaExt.app.showTab('work', 'ball')", "list")]),
 }
 
 PROBE = r"""
@@ -252,7 +292,11 @@ PROBE = r"""
     else if (a === "menu") { sel().value = arg; sel().dispatchEvent(new Event("change")); }
     else if (a === "has") { if (!document.querySelector(arg)) out.missing = "nothing shows " + arg; }
     else if (a === "none") { if (document.querySelector(arg)) out.missing = "still shows " + arg; }
-    else if (a === "click") { const el = document.querySelector(arg); if (el) el.click(); else out.missing = arg; }
+    // In the ⋯, only what is seen can be tapped (2026-12-02: its 🗄 / 🗑,
+    // hidden by a CSS rule, were still clicked here).
+    else if (a === "click") { const el = document.querySelector(arg);
+      if (el && el.closest("#share-pane") && !el.getClientRects().length) out.missing = "not seen: " + arg;
+      else if (el) el.click(); else out.missing = arg; }
     else if (a === "text") {
       const [q, text] = arg.split("|");
       const el = [...document.querySelectorAll(q)].find((x) => x.textContent.includes(text));
@@ -332,7 +376,10 @@ class PageFlowTest(unittest.TestCase):
             srv.server_close()
         m = re.search(r'<pre id="probe-out">(.*?)</pre>', r.stdout, re.S)
         self.assertIsNotNone(m, "the probe did not finish")
-        return json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
+        got = json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
+        unanswered = srv.state["unanswered"].copy()
+        got["unanswered"] = sorted({re.sub(r"[0-9a-f]{10,32}", "<id>", path) for path in unanswered})
+        return got
 
     def test_flows(self):
         # Several Chromes at once (each flow has its own stand-in backend and
@@ -348,12 +395,8 @@ class PageFlowTest(unittest.TestCase):
                 self.assertEqual(seen(got, steps), [want for _, _, want in steps], name)
                 self.assertEqual(got["errors"], [], name)
                 self.assertNotIn("missing", got, name)
-        # Every API path the page asked has its own answer in the stand-in
-        # (an unknown one got {}, and the page may break on that where the
-        # real backend's answer would not break it: /ssh-workdirs, 2026-11-23).
-        import page_harness
-        self.assertEqual(sorted({re.sub(r"[0-9a-f]{10,32}", "<id>", x) for x in page_harness.UNANSWERED}), [],
-                         "give these an answer in tests/page_harness.py (GETS / POST_ENDS)")
+                # An unknown API gets {}; the real backend may return something else.
+                self.assertEqual(got["unanswered"], [], "give these an answer in tests/page_harness.py")
 
 
 KEEP_PROBE = r"""
@@ -366,9 +409,9 @@ KEEP_PROBE = r"""
     () => q("#work-views a[data-view=tree]").click(),   // 仕事's tree (the deployment notes 段5)
     () => {},
     () => q(".wtree button.tmore[title='操作']").click(),
-    // A panel with an input: ✏️ 名前を変える (＋ 子を足す left the ⋯ for the
+    // A panel with an input: ✏️ 名前を変える (🌳 枝を作る left the ⋯ for the
     // top row's ＋ 🌳, 2026-11-27; ▶'s 新規 opens the start screen since the deployment notes 段3).
-    () => { const b = byText(".tmenu button", "名前を変える"); if (b) b.click(); else out.missing = "rename"; },
+    () => { const b = byText(".tmenu button", "名前を変更"); if (b) b.click(); else out.missing = "rename"; },
     () => {
       const m = shownMenu(); out.menu = !!m;
       const inp = m && [...m.querySelectorAll("input")].find((x) => x.type !== "hidden" && getComputedStyle(x).display !== "none" && !x.closest("[hidden]"));
@@ -410,9 +453,9 @@ KEEP_PROBE = r"""
 LIST_KEEP_PROBE = r"""
 (function () {
   const out = {};
-  const row = (id) => { const a = document.querySelector(`#todo-modal a.body[href='/agents/#${id}']`); return a && a.closest(".item"); };
+  const row = (id) => { const a = document.querySelector(`#state-results a.body[href='/agents/#${id}']`); return a && a.closest(".item"); };
   const steps = [
-    () => document.querySelector("#work-views a[data-view=ball]").click(),
+    () => document.querySelector("#work-views a[data-view=search]").click(),
     () => { window.__r1 = row("aaaaaaaaaa01"); window.__r2 = row("aaaaaaaaaa02"); out.rows = !!(window.__r1 && window.__r2); fetch("/agents/api/__bump"); },
     () => {},
     () => {

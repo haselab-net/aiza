@@ -8,6 +8,9 @@ ExecStart=/usr/local/sbin/aiza-demo-door
 User=aiza-demo-door
 Group=aiza-demo-door
 Environment=DOOR_STATE=/var/lib/aiza-demo-door
+# Who came from where (rooms-<day>.jsonl, kept 180 days): root's and this service's only
+LogsDirectory=aiza-demo-door
+LogsDirectoryMode=0750
 LoadCredential=relay.secret:/etc/aiza-demo/relay.secret
 ProtectSystem=strict
 ReadWritePaths=/var/lib/aiza-demo-door /var/lib/aiza-demo-closed

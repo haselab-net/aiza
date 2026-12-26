@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from test_shared_search import B
 
@@ -39,7 +40,7 @@ class AccessTest(unittest.TestCase):
             "session_roots": lambda: [self.root],
             "_meta_fits_root": lambda sdir, meta: True,
             "_unlockd_call": lambda verb, **f: {"ok": True, "unlocked": True, "tier": "root", "expires_at": 9e9},
-            "list_tmux_sessions": lambda: [], "list_host_tmux_sessions": lambda: [], "list_root_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [], "list_host_tmux_sessions": lambda: [], "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None, "_load_links": lambda: {}, "expire_links": lambda: None,
             "send_message": rec("send"), "send_key": lambda name, loc, key, **k: self.done.append(("key", name)),
             "stop_session": rec("stop"), "delete_session": rec("delete"),
@@ -49,7 +50,8 @@ class AccessTest(unittest.TestCase):
         for n, fn in stubs.items():
             setattr(B, n, fn)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -87,6 +89,36 @@ class AccessTest(unittest.TestCase):
                self.req("POST", f"/sessions/{sid}/keys", who, {"key": "Enter"}),
                self.req("POST", f"/sessions/{sid}/stop", who))
         return got, list(self.done)
+
+    def test_view_does_not_extend_unlock(self):
+        from unittest.mock import patch
+        with patch.object(B, "_REQ", threading.local()), patch.object(B, "session_unlock_location", return_value="root"), \
+             patch.object(B, "_unlock_window_snapshot", return_value=None) as snapshot, \
+             patch.object(B, "require_unlock_if_outside_sandbox", side_effect=AssertionError):
+            self.assertEqual(B.resolve_session_access(CO, None, passive=True)[1][0], 403)
+            snapshot.return_value = {"tier": "root", "generation": "current"}
+            self.assertIsNone(B.resolve_session_access(CO, None, passive=True)[1])
+            snapshot.assert_called_with("root")
+
+    def test_only_owner_reports_a_visible_chat(self):
+        body = {"visible": True, "tab": "b" * 32, "seq": 1}
+        path = f"/sessions/{CO}/watching"
+        self.assertEqual(self.req("POST", path, "bob", body), 403)
+        self.assertEqual(self.req("POST", path, None, body), 200)
+        self.assertTrue(B._decide_viewed(CO))
+        self.assertEqual(self.req("POST", path, None, dict(body, visible=False, seq=2)), 200)
+        self.assertFalse(B._decide_viewed(CO))
+
+    def test_the_open_cards_ids_go_to_those_who_can_answer(self):
+        from unittest.mock import patch
+        cards = {sid: {"ask-1": {"type": "ask", "ask_id": "ask-1", "kind": "question"}} for sid in (CO, READ)}
+        with patch.object(B, "_ask_open", cards), patch.object(B, "ASK_ANSWERS_DIR", self.root / "ask-answers"):
+            for sid, who, want in ((CO, None, ["ask-1"]), (READ, None, ["ask-1"]), (NONE_, None, []),
+                                   (CO, "bob", ["ask-1"]), (READ, "bob", None)):
+                r = urllib.request.Request(f"http://127.0.0.1:{self.server.server_port}/sessions/{sid}/events/page?limit=5",
+                                           headers={"X-Aiza-On-Behalf-Of": who} if who else {})
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    self.assertEqual(json.loads(resp.read()).get("open_asks"), want, (sid, who))
 
     def test_the_owner_reads_and_acts_on_every_session(self):
         for sid in (CO, READ, NONE_):
@@ -128,6 +160,19 @@ class AccessTest(unittest.TestCase):
     def test_the_owner_deletes(self):
         self.assertEqual(self.req("POST", f"/sessions/{NONE_}/delete"), 200)
         self.assertEqual(self.done, [("delete", NONE_)])
+
+    def test_owner_diff_uses_the_common_session_gate(self):
+        denied = (403, {"error": "unlock required", "unlock_required": True, "tier": "host"})
+        with patch.object(B, "resolve_session_access", return_value=(None, denied)) as gate, \
+             patch.object(B, "tool_diff") as diff:
+            self.assertEqual(self.req("GET", f"/sessions/{MAIL}/diff?tu=synthetic"), 403)
+            gate.assert_called_once_with(MAIL, None)
+            diff.assert_not_called()
+        with patch.object(B, "resolve_session_access", return_value=({}, None)) as gate, \
+             patch.object(B, "tool_diff", return_value={"diff": "synthetic"}) as diff:
+            self.assertEqual(self.req("GET", f"/sessions/{MAIL}/diff?tu=synthetic"), 200)
+            gate.assert_called_once_with(MAIL, None)
+            diff.assert_called_once_with(MAIL, "synthetic")
 
 
 if __name__ == "__main__":

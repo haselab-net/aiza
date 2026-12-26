@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""aiza-desk -- the chat's AI sends a report or a deploy request to the desk
+(the deployment notes), the same intake as the page's ≡ 「窓口」 button, with a
+link to this session.
+
+Like talkto, aiza-tree and aiza-board, it never talks over the network: it
+appends one JSON line with a "desk" request to $AIZA_TALKTO and waits for
+this session's backend to answer in talkto_status.jsonl next to it. Who the
+chat is, and whether the text may leave the box, is decided there.
+"""
+import os as _aiza_os  # aigw-legacy: sessions started before the rename (2026-11-23) only have AIGW_*
+for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
+    _aiza_os.environ.setdefault("AIZA_" + _k[5:], _aiza_os.environ[_k].replace("/.aigw/", "/.aiza/").replace("/.aigw-state/", "/.aiza-state/"))
+import json
+import os
+import secrets
+import sys
+import time
+
+WAIT_SECONDS = 90          # a pull request's commit may be fetched first
+TITLE_MAX = 120
+BODY_MAX = 2000
+KINDS = ("bug", "request", "deploy")
+
+HELP = """\
+使い方:
+  aiza-desk --kind bug --title "<題>" [--body-file <ファイル>|-]      不具合を窓口に報告する
+  aiza-desk --kind request --title "<題>" [--body-file <ファイル>|-]  要望を窓口に出す
+  aiza-desk --kind deploy --title "<題>" (--branch <名前>|--pull <番号>)
+                                                                      配備を窓口に頼む(自分のリポジトリのブランチか開いているプルリク)
+
+本文は標準入力(または --body-file)から読む。省くと題だけ。
+  題: 1行・%d 字まで(要約して、何が起きたか・何が足りないかが分かる形で)
+  本文: %d 字まで(再現の手順・出たメッセージ・期待した動き。パスワード・鍵・メールの中身・人の個人情報は書かない)
+
+題と本文は、全部そのまま仕事の木に残り、研究室の皆に見える(どのチャットから送っても同じ)。見せてよい事だけを書く。
+送り先は ≡ の「窓口」ボタンと同じ受け口で、このチャットへのリンクが付く(会話の中身は付かない。devbox の会話だけ窓口の担当が読める。Email のチャットからはリンクも付かない)。
+誰のチャットかは AI座 が決める。送ると、チャットに1行残る。
+報告を出したのが AI でも、devbox のチャットなら窓口の担当(と窓口のボット)がそのチャットの会話を読める。会話に書けないことは、出す前に利用者に聞く。
+見えない文字(書式・私用・異体字セレクタ・ハングルの埋め字など)は、Email の箱では断られ、ほかでは取り除かれる。
+  devbox・ホスト・root のチャット: すぐ送る(10分に5件まで)。
+  Email の箱のチャット: 利用者に、題と本文を見せる許可のカードが出る。許可されるまで送られない
+    (メールの中身を箱の外へ出さないため。配備の依頼は出せない)。
+  他のマシンに ssh して動かしているチャット: 使えない(画面の「窓口」から)。
+
+オプション: -h, --help  この説明
+""" % (TITLE_MAX, BODY_MAX)
+
+
+def fail(msg, code=2):
+    print(f"aiza-desk: {msg}", file=sys.stderr)
+    return code
+
+
+def parse(argv):
+    opts = {"kind": None, "title": None, "body_file": None, "branch": None, "pull": None}
+    names = {"--kind": "kind", "--title": "title", "--body-file": "body_file", "--branch": "branch", "--pull": "pull"}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        key, val = (a.split("=", 1) + [None])[:2] if a.startswith("--") and "=" in a else (a, None)
+        if key not in names:
+            raise ValueError(f"知らない指示です: {a}(aiza-desk --help)")
+        if val is None:
+            i += 1
+            if i >= len(argv):
+                raise ValueError(f"{key} の後に値がありません")
+            val = argv[i]
+        opts[names[key]] = val
+        i += 1
+    return opts
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "-help", "help"):
+        print(HELP, end="")
+        return 0
+    try:
+        o = parse(argv)
+    except ValueError as e:
+        return fail(str(e))
+    if o["kind"] not in KINDS:
+        return fail("--kind は bug・request・deploy のどれかです")
+    title = " ".join((o["title"] or "").split())
+    if not title:
+        return fail("--title に題を書いてください")
+    if len(title) > TITLE_MAX:
+        return fail(f"題が長すぎます({len(title)} 字。{TITLE_MAX} 字まで)")
+    req = {"kind": o["kind"], "title": title}
+    if o["kind"] == "deploy":
+        if (o["branch"] is None) == (o["pull"] is None):
+            return fail("配備の依頼は --branch か --pull のどちらか1つを付けてください")
+        if o["branch"] is not None:
+            req["pick"] = {"branch": o["branch"]}
+        else:
+            if not o["pull"].isdigit():
+                return fail("--pull は番号で")
+            req["pick"] = {"pull": int(o["pull"])}
+        if o["body_file"]:
+            return fail("配備の依頼に本文は付けられません")
+    elif o["branch"] is not None or o["pull"] is not None:
+        return fail("--branch と --pull は --kind deploy のときだけです")
+    if o["kind"] != "deploy":
+        if o["body_file"] and o["body_file"] != "-":
+            try:
+                with open(o["body_file"], encoding="utf-8", errors="replace") as f:
+                    body = f.read(BODY_MAX * 4)
+            except OSError as e:
+                return fail(f"本文のファイルを読めません: {e.strerror}")
+        elif o["body_file"] == "-" or not sys.stdin.isatty():
+            body = sys.stdin.read(BODY_MAX * 4)
+        else:
+            body = ""
+        body = body.replace("\r\n", "\n").strip()
+        if len(body) > BODY_MAX:
+            return fail(f"本文が長すぎます({len(body)} 字。{BODY_MAX} 字まで。要点に絞ってください)")
+        if body:
+            req["body"] = body
+    path = os.environ.get("AIZA_TALKTO")
+    if not path:
+        return fail("$AIZA_TALKTO がありません -- AI座 が始めたセッションの中で使ってください", 1)
+    item_id = secrets.token_hex(8)
+    with open(path, "a") as f:
+        f.write(json.dumps({"ts": time.time(), "id": item_id, "desk": req}, ensure_ascii=False) + "\n")
+    status_path = os.path.join(os.path.dirname(path), "talkto_status.jsonl")
+    deadline = time.time() + WAIT_SECONDS
+    while time.time() < deadline:
+        try:
+            with open(status_path) as f:
+                for raw in f:
+                    try:
+                        obj = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("id") == item_id:
+                        print(obj.get("msg") or obj.get("status"))
+                        return 0 if obj.get("status") == "ok" else 1
+        except OSError:
+            pass
+        time.sleep(0.3)
+    return fail("返事がありません(AI座 のこのセッションの見張りが止まっているかもしれません)", 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

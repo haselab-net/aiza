@@ -86,6 +86,29 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(self.counts(st, "tokens"), {("before", "alice"): 1100, ("2026-11-23", "alice"): 610})
         self.assertGreater(self.counts(st, "cost")[("2026-11-23", "alice")], 0)
 
+    def test_breakdown_upgrade_preserves_old_weeks_and_adds_codex_separately(self):
+        d = self.session("aaaaaaaaaa06", [], usage={"input": 1000, "output": 100})
+        st = self.scan({})
+        # Simulate an existing collector state from before the provider split.
+        st.pop("usage_breakdown_version")
+        for c in st["counts"].values():
+            for key in ("claude_tokens", "claude_cost", "codex_tokens", "codex_cost"):
+                c.pop(key, None)
+        old = st["sessions"]["alice/c/aaaaaaaaaa06"]
+        for key in ("claude_tokens", "claude_cost", "codex_tokens", "codex_cost"):
+            old.pop(key, None)
+        (d / "usage.json").write_text(json.dumps({"by_model": {
+            "claude-opus-5-5": {"input": 1000, "output": 100},
+            "gpt-6-luna": {"input": 100000, "cached_input": 50000, "output": 2000},
+        }}))
+        st = self.scan(st)
+        self.assertEqual(self.counts(st, "claude_tokens"), {("2026-11-16", "alice"): 0,
+                                                              ("before", "alice"): 1100})
+        self.assertEqual({k: v for k, v in self.counts(st, "codex_tokens").items() if v},
+                         {("2026-11-23", "alice"): 102000})
+        self.assertEqual(self.counts(st, "tokens"), {("before", "alice"): 1100,
+                                                       ("2026-11-23", "alice"): 102000})
+
     def test_links_are_not_followed(self):
         real = self.session("aaaaaaaaaa04", [{"type": "user_message", "text": "x", "ts": self.t0}])
         other = self.home / "sandhome" / ".aiza" / "aaaaaaaaaa05"

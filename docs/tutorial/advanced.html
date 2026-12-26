@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI座 チュートリアル</title>
+<title>AI座 チュートリアル 発展編</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1d2330; --muted: #5b6575; --line: #dde2ea; --card: #f5f7fa;
@@ -29,12 +29,13 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
@@ -44,7 +45,7 @@
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -74,304 +75,189 @@
 <nav class="langs" aria-label="Language"><a href="advanced.html" lang="ja" class="here" aria-current="page">日本語</a><a href="en/advanced.html" lang="en">English</a><a href="zh/advanced.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">入口</a><a href="docker.html">Docker で試す</a><a href="basic.html">基本編</a><a href="advanced.html" class="here">発展編</a></div>
 
-<p class="lead"><a href="basic.html">基本編</a>の続きです。セッションが増えてきたときの整理(フォルダ・仕事の木・巡回・番ごと)、他のセッションとの連携、devbox の外(mailbox・ホスト・ルート)、他のマシンの使い方を説明します。</p>
+<p class="lead"><a href="basic.html">基本編</a>の続きです。チャットが増えてきたときの整理、仕事の木の詳しい使い方、チャットどうしの連携、devbox の外での作業を説明します。必要になった章だけ読んでください。</p>
 
 <nav class="toc">
 <strong>目次</strong>
 <ol>
-  <li><a href="#folders">フォルダと仕事の木で整理する</a></li>
-  <li><a href="#patrol">確認待ちと巡回</a></li>
-  <li><a href="#tree">仕事の木と「番ごと」</a></li>
-  <li><a href="#links">セッション同士をつなぐ</a></li>
-  <li><a href="#where">devbox・mailbox・ホスト・ルートの違い</a></li>
-  <li><a href="#settings">設定画面と Claude へのログイン</a></li>
-  <li><a href="#passkey">mailbox とパスキー(鍵)の登録</a></li>
-  <li><a href="#root">ルートになるための手順</a></li>
-  <li><a href="#machines">他のマシンと Windows 機の黒板</a></li>
+  <li><a href="#folders">フォルダで整理する</a></li>
+  <li><a href="#search">探す・振り返る</a></li>
+  <li><a href="#tree">仕事の木を使いこなす</a></li>
+  <li><a href="#connect">チャットどうしをつなぐ</a></li>
+  <li><a href="#limit">使用量の上限で止まったとき</a></li>
+  <li><a href="#where">動かす場所を選ぶ</a></li>
+  <li><a href="#passkey">パスキーで解錠する</a></li>
+  <li><a href="#move-in">PC の Claude Code から引っ越す</a></li>
   <li><a href="#faq">困ったとき</a></li>
 </ol>
 </nav>
 
-<!-- ===================================================================== -->
-<h2 id="folders">1. フォルダと仕事の木で整理する</h2>
-
-<p>仕事の 🌳 木では、セッションを<strong>フォルダ</strong>にまとめ、さらに<strong>仕事の木</strong>(やることを枝分けして書いたもの、<a href="#tree">3章</a>)の項目の下に置けます。フォルダの中にフォルダを作ることもでき、段数に制限はありません。</p>
-
+<h2 id="folders">1. フォルダで整理する</h2>
 <div class="shot">
-  <figure><img src="img/11-folders.png" alt="↕ を押した並べ替えの画面。フォルダ「研究」、その中の仕事の木「学会の準備」と項目、項目の下のセッション、各行の左に ⠿"><figcaption>↕ を押したところ。各行の左の ⠿ で引っぱって動かす</figcaption></figure>
+  <figure><img src="img/12-folder-menu.png" alt="フォルダの ☰ のメニュー。チャットを始める、フォルダを作る、仕事(木)を作る、名前を変更、作業ディレクトリを設定、アーカイブへ移動、共有" width="390" height="844" loading="lazy"><figcaption>フォルダの ☰ のメニュー</figcaption></figure>
   <div class="side">
-    <ul>
-      <li><strong>選ぶ・開く</strong>: フォルダの行を<strong>1回押すと選び</strong>(枠が青く光る)、<strong>選んだ行をもう一度押すと開く・閉じる</strong>。📁 の右下の ▶/▼ を押すと、選ばずにすぐ開閉します。行の数字は中のセッションの数です。開いたフォルダは、中ごと枠で囲まれます。</li>
-      <li><strong>作る</strong>: 上の段の「＋ 📁」を押すと、上の段のすぐ下に名前の欄が開きます。名前を書いて「作る」(または <kbd>Enter</kbd>)。フォルダを選んでいれば、その中に作ります。</li>
-      <li><strong>入れる・動かす</strong>: 上の段の <strong>↕</strong> を押すと、各行の左に ⠿ が出ます。⠿ をつかんで、フォルダの行の上で離すとその中に入ります。行と行の間で離すと、そこへ並べ替えます。フォルダごと、仕事の木ごと別のフォルダに入れることもできます。終わったらもう一度 ↕。</li>
-      <li><strong>セッションを仕事の木の項目へ</strong>: セッションの ⠿ を木の項目の上で離すと、その項目の下に入ります(項目とセッションが結びつく)。項目が済むと、セッションはフォルダの中に戻ります。</li>
-      <li><strong>まとめて止める・再開する</strong>: フォルダの行の ● をタップすると、中で動いているセッションをすべて止めます。止めたあとの灰色の ● をタップすると、そのとき止めたものをまとめて再開します。</li>
-      <li><strong>フォルダの ⋯</strong>: ✏️ 名前を変更・作業ディレクトリを設定・🧑‍🤝‍🧑 フォルダごと共有・🗄 アーカイブへ移動(フォルダごと)・🗑 削除(空のフォルダだけ)。</li>
-      <li>セッションの行の ⋯ には、名前の変更・🔗 つなぐ・🗄 アーカイブ・🗑 削除が入っています。</li>
-    </ul>
-  </div>
-</div>
-
-<h3>作業ディレクトリ</h3>
-<div class="shot">
-  <figure><img src="img/12-folder-menu.png" alt="フォルダ「研究」の ⋯ を押して出たメニュー。名前を変更、作業ディレクトリを設定、フォルダごと共有、アーカイブへ移動"><figcaption>フォルダの ⋯ のメニュー</figcaption></figure>
-  <div class="side">
-    <p>フォルダに<strong>作業ディレクトリ</strong>(サーバー上の場所)を1つ持たせられます。⋯ →「作業ディレクトリを設定」で、<code>robot</code> のように書きます。</p>
-    <ul>
-      <li>場所は相対で書きます。devbox のセッションなら <code>~/sandhome/robot</code>、ホストのセッションなら自分のホームの下、ルートのセッションなら <code>/root</code> の下の、同じ名前の場所です。</li>
-      <li>そのフォルダを選んで上の段の <strong>＋ 🤖 AI</strong> を押すと、始める画面の置く場所にそのフォルダが入って開きます。<strong>開始</strong>を押すと、作業ディレクトリの場所でセッションが始まり、そのフォルダに入ります。場所が無ければ作られます。</li>
-      <li>どこから作っても、作業ディレクトリの中で始めた新しいセッションは、自動でそのフォルダに入ります。</li>
-      <li>作業ディレクトリを書いていないフォルダは、上のフォルダのものを使います。</li>
-    </ul>
-  </div>
-</div>
-
-<h3>フォルダごと共有する</h3>
-<p>⋯ →「🧑‍🤝‍🧑 フォルダごと共有…」で、中のセッションすべてを共有できます(下のフォルダや、あとから入れたものも)。相手と「閲覧のみ/共同作業」の選び方は、1つずつの共有(<a href="basic.html#share">基本編</a>)と同じです。ルートのセッションは閲覧のみになり、mailbox のセッションは、<strong>名前を指定した相手</strong>への共有でだけ届きます(「全員」に共有したフォルダは mailbox には効きません)。共同作業のフォルダなら、mailbox の Claude・Codex は共同作業、mailbox のシェルは閲覧のみになります。共有中のフォルダには 🧑‍🤝‍🧑 が付きます。</p>
-
-<h3>アーカイブの中のフォルダ</h3>
-<div class="shot">
-  <figure><img src="img/16-archive.png" alt="一番下の「アーカイブを開く」を開いたところ。済んだ木「前の学会」とその枝、アーカイブしたセッション"><figcaption>一番下の「🗄 アーカイブを開く」。済んだ仕事の木もここに入る</figcaption></figure>
-  <div class="side">
-    <p>フォルダの中でアーカイブしたセッションは、「🗄 アーカイブを開く」の中でも同じフォルダの下に並びます。📤 で戻すと元のフォルダに戻ります。フォルダごとアーカイブしたもの(⋯ の 🗄)は、そのフォルダの行の 📤 でまとめて戻せます。</p>
-    <p>全部の項目が済んだ仕事の木も、アーカイブの中に移ります。↕ で、アーカイブの中のフォルダへ動かすこともできます。</p>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="patrol">2. 確認待ちと巡回</h2>
-
-<p>Claude が返事を待っている(作業が終わった、計画の承認を求めている、など)セッションには、一覧の名前の横に黄色い「確認待ち」が付きます。</p>
-
-<div class="shot">
-  <figure><img src="img/02-chat.png" alt="チャット画面の見出しの下の巡回の帯。フォルダの場所、前・次のボタン、7/7、絞り込みの選択欄、名前の変更・アーカイブ・ゴミ箱のボタン"><figcaption>チャットの見出しの下にある巡回の帯</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li>巡回の帯は、チャットの見出しのすぐ下に初めから開いています。<strong>名前の部分をタップ</strong>すると閉じ、もう一度タップで開きます(このブラウザが覚えます)。</li>
-      <li><strong>‹ 前・次 ›</strong> で、一覧に戻らずに前後のセッションへ移ります。順番は一覧(フォルダの中も含む)の順です。</li>
-      <li>選択欄で「全部・動いているもの・確認待ち」を選べます。「確認待ち」にすると、返事を待っているものだけを順に回れます。</li>
-      <li>✏️ で今のセッションの名前を変更、🗄 でアーカイブ、🗑 で会話ログを削除して、そのまま次へ移ります。</li>
-      <li>帯の上の小さな字は、そのセッションが一覧のどのフォルダにあるかです。</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="tree">3. 仕事の木と「番ごと」</h2>
-
-<p><strong>仕事の木</strong>は、1つの仕事(例えば「学会の準備」)を枝(「発表練習」「予稿」…)に分けて書いたものです。枝ごとに「いま誰の番か」(🙋 人・🤖 AI・💤 待ち・✓ 済み)を持ち、セッションと結びつけられます。AI座 の Claude はセッションの中から自分で枝を足したり、済みにしたりします。</p>
 <ul>
-  <li><strong>見た目</strong>: 木の根の行には 🌳 が付きます(右下の ▶ 閉じている・▼ 開いている・▽ 済んだ枝も出している。左下の 🔒 は誰とも共有していない木)。下に枝のある枝は、その下ごと枠で囲まれます。</li>
-  <li><strong>選ぶ・開く</strong>: フォルダと同じく、枝の行を<strong>1回押すと選び</strong>、<strong>選んだ行をもう一度押すと開く・閉じる</strong>。選ぶと、その枝の枠全体が光ります。</li>
-  <li><strong>木を作る</strong>: 上の段の「＋ 🌳」で、上の段のすぐ下に開く欄に名前を書きます。フォルダを選んでいればそのフォルダに置かれます。選んでいなければ「フォルダに入れていない木」に並ぶので、↕ でフォルダへ動かします(根の ⋯ の「📁 置くフォルダ…」でも選べます)。</li>
-  <li><strong>枝を足す</strong>: 枝(または根)を選んで「＋ 🌳」。題で足すか、GitHub の Issue につなぐかを選べます。</li>
-  <li><strong>枝でセッションを始める</strong>: 枝を選んで「＋ 🤖 AI」。枝にまだセッションが無ければ、始めたセッションがその枝の担当(下の「担当と協力」)になります。もうセッションがあれば、その下に枝を作って担当になります。ほかの人がセッションで持っている枝を選ぶと、🤛 引き取る(自分の新しいセッションで受け持つ)になります。</li>
-  <li><strong>枝の ⋯</strong>: ✓ 済みにする(↺ 開き直す)・🧑‍🤝‍🧑 共有(見られる人・書ける人)・⛓ 何が止めているか・💬 参照・📁 置くフォルダ(根だけ)・✏️ 名前を変える、などです。作るもの(枝・セッション)は ⋯ ではなく上の段の ＋ で作ります。</li>
-  <li>枝の横の「🙋 あなた」などの印は、いまの番です。<strong>赤い「◯日止まっている」</strong>は、番が動かないまま3日以上たったものです。上の「出すもの」で「🙋 あなたの番」「⏳ 3日止まり」に絞れます。</li>
-  <li>済んだ枝は「✓ 済みの枝 ◯ 件」にたたまれます。</li>
+  <li><strong>作る</strong>: 一覧の一番下の ☰ から <strong>フォルダを作る</strong>。フォルダの ☰ から作ると、その中に入ります。何段でも重ねられます。</li>
+  <li><strong>片付ける</strong>: <strong>アーカイブへ移動</strong>で、中のものごと「アーカイブ」に移ります。戻すときも、まとめて戻せます。</li>
+  <li><strong>消す</strong>: 空のフォルダにだけ、<strong>削除</strong>が出ます。</li>
+</ul>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/11-folders.png" alt="並べ替えの画面。行の左につまみが出ている" width="390" height="844" loading="lazy"><figcaption>並べ替えの画面。左のつまみを引いて動かす</figcaption></figure>
+  <div class="side">
+<p>順番や入れる場所を変えるには、上の <strong>⇅</strong> を押します。行の左に出たつまみを引き、</p>
+<ul>
+  <li>フォルダの上で離すと、その中に入ります。</li>
+  <li>行と行の間で離すと、そこに並びます。</li>
+  <li>仕事の木の枝の上でチャットを離すと、その枝につながります。</li>
+</ul>
+<p>この画面で行を長押しすると、いくつも選んで、まとめて動かしたり片付けたりできます。終わったら <strong>終わる</strong> を押します。</p>
+  </div>
+</div>
+
+<h3 id="workdir">作業ディレクトリ</h3>
+<p>フォルダには、作業するディレクトリを1つ決めておけます。フォルダの ☰ から <strong>作業ディレクトリを設定</strong> を押し、<code>robot</code> のように書きます。</p>
+<ul>
+  <li>そのフォルダから始めたチャットは、そのディレクトリで動きます。無ければ作られます。</li>
+  <li>そのディレクトリで始めたチャットは、自動でそのフォルダに入ります。</li>
+  <li>場所は、devbox なら <code>~/sandhome</code> の中、ホストなら自分のホームの中です。</li>
 </ul>
 
-<h3 id="team">🧭 担当と 🤝 協力</h3>
+<h3 id="folder-share">フォルダごと共有する</h3>
+<p>フォルダの ☰ の <strong>共有</strong> で、中のチャットをまとめて共有できます。<strong>後から入れたチャットも共有される</strong>ので、見せたくないものを入れないように気をつけてください。全員に共有したときは、全員が見るだけになります。名前を指定した相手とは、共同作業もできます。</p>
+
+<h2 id="search">2. 探す・振り返る</h2>
 <div class="shot">
-  <figure><img src="img/19-team.png" alt="木「実験データの整理」の行に「🧭 実験データの整理 · 🤝 表を作る・グラフを描く」と出て、枠の中に担当と協力のセッションの行が見出し付きで並ぶ"><figcaption>枝「実験データの整理」の担当と、それを手伝う協力の2つ</figcaption></figure>
+  <figure><img src="img/30-search.png" alt="探す画面の「状態」。あなたの番、AI 作業中、寝かせに分かれている" width="390" height="844" loading="lazy"><figcaption>「探す」の「状態」</figcaption></figure>
   <div class="side">
-    <p>1つの枝を何人(何セッション)かで受け持つときの形です。</p>
-    <ul>
-      <li><strong>🧭 担当</strong>: 枝に結ばれたセッション。枝の番(🙋・🤖・💤・✓)を書くのは担当だけです。</li>
-      <li><strong>🤝 協力</strong>: 担当を手伝うセッション。協力は木に何も書きません。担当が別の枝へ移れば、協力も一緒に移ります。</li>
-      <li>担当のいる枝の行には「🧭 担当 · 🤝 協力」の名前が出て、枝の枠の中に担当と協力のセッションの行が見出し付きで並びます。</li>
-      <li><strong>協力にする</strong>: ↕ を押し、手伝わせたいセッションの ⠿ を、担当のいる枝(または担当のセッションの行)に落とします。確認が出ます。今は自分のセッションどうしだけです。</li>
-      <li><strong>やめる・外す</strong>: 枝の ⋯ の「🤝 協力をやめる」「🧭 担当を外す」。↕ でセッションを木の枠の外へ落としても外れます。外れたセッションはフォルダに戻ります。</li>
-      <li>枝を閉じていても、担当のセッションの行は出ます(協力は数だけ)。開くと協力の行も出ます。</li>
-      <li>分けて「済み」を言える区切りがあれば枝に分け、一緒に1つの物を作るなら分けずに担当と協力にします。</li>
-    </ul>
+<p><strong>探す</strong> には4つの探し方があります。</p>
+<ul>
+  <li><strong>状態</strong>: あなたの番・AI が作業中・寝かせに分けて並べます。✓ で済みに、月の印で寝かせにできます。</li>
+  <li><strong>名前</strong>: チャット・フォルダ・枝の名前から探します。</li>
+  <li><strong>仕事</strong>: したことから探します。「印刷の設定を直したのは？」のように、話し言葉で聞けます。名前・最初の頼み・状態の行・仕事の木の言葉と比べて、近い順に並べます。空のままなら、最近終わった仕事が出ます。AI は使わないので、言い換えには弱めです。見つからないときは、チャットで使った言葉に変えてみてください。</li>
+  <li><strong>全文</strong>: 会話の中身から探します。</li>
+</ul>
+<p><strong>利用</strong> の <strong>週の流れ</strong> では、1週間に進んだ枝や止まっている枝を見られます。<strong>AI利用量</strong>では、使った量を見られます。金額は見積もりで、請求額ではありません。</p>
   </div>
 </div>
 
-<h3>🙋 番ごと</h3>
-<div class="shot">
-  <figure><img src="img/18-ball.png" alt="番ごとの画面。あなたの番、AI 作業中、待ち(寝かせ)、あなたの番(木の項目)、ほかの人の番"><figcaption>🙋 番ごと。誰の番かで分けた一覧</figcaption></figure>
-  <div class="side">
-    <p>セッションと仕事の木の枝を、<strong>誰の番か</strong>で分けて並べます。上から「あなたの番」「AI 作業中」「待ち(寝かせ)」、そして木の枝の「あなたの番」です。ほかの人の番や、まだ誰の番でもないものは、たたんであります。</p>
-    <ul>
-      <li>✓ で済み、💤 で「いつまで寝かせるか」を選んで寝かせます。⏰ で寝かせを早めに起こします。</li>
-      <li>枝の 🌳 を押すと、🌳 木の中のその枝へ移ります。</li>
-      <li>タブの「仕事」の横の数字は、あなたの番の数です。スマホに通知が来たら、ここを見ます。</li>
-    </ul>
-  </div>
-</div>
+<h2 id="tree">3. 仕事の木を使いこなす</h2>
+<p>基本は<a href="basic.html#tree">基本編</a>にあります。ここでは、枝の ☰ でできることを補います。</p>
+<ul>
+  <li><strong>状態を変える</strong>: 要判断・要確認・要手伝い・寝かせ・AI の番・済みを、自分で選びます。チャットがつながっていない枝にも使えます。</li>
+  <li><strong>説明を書く</strong>: 何を・なぜ・どうなったら済みかを書きます。一覧では2行だけ出て、押すと全文が開きます。</li>
+  <li><strong>止めているものを見る</strong>: その枝が、何を待って止まっているかをたどれます(下に枝がある枝だけ)。</li>
+  <li><strong>この枝から見る</strong>: 大きな木の一部だけを表示します(下に枝がある枝だけ)。</li>
+  <li><strong>置くフォルダ</strong>: 木を置くフォルダを選びます(木のいちばん上の行だけ)。</li>
+</ul>
+<p>3日以上動きのない枝には「◯日止まっている」と出ます。全部の枝が済んだ木は、「アーカイブ」の中に移ります。</p>
 
-<!-- ===================================================================== -->
-<h2 id="links">4. セッション同士をつなぐ</h2>
-<p>セッションの行の ⋯(またはチャットの ⋯)の 🔗 で、2つのセッション(例えば、devbox の Claude とホストの Claude)をつなげます。つながると、片方の Claude が <code>talkto --to 相手の名前 "…"</code> を実行したときだけ、その文が相手の入力欄に届きます。3つ以上つないだとき、全員に送るのは <code>--all</code> を付けたときだけです(どちらも無いと送らずにエラーになります)。何でも自動で転送するわけではありません。使い方は Claude 自身が <code>talkto --help</code> で調べられます。</p>
+<h3 id="tree-share">木を共有する</h3>
+<p>枝の ☰ の <strong>共有</strong> で共有します。全員に共有すると、全員が見られます。名前を指定した人は、編集もできるように選べます。</p>
+<div class="note">木を共有すると、その木につながった devbox のチャットも、同じ人が読めるようになります。ホストやルートのチャットは、木を共有しても読めません。</div>
 
-<!-- ===================================================================== -->
-<h2 id="where">5. devbox・mailbox・ホスト・ルートの違い</h2>
-
-<p>始める画面では「何で」(Claude・Codex・Shell)と「どこで」(devbox・mailbox・ホスト・ルート・他のマシン)を別々に選びます。どの組み合わせでも始められます(例えば、ホストの Claude、mailbox の Codex、mailbox の Shell)。普段使うのは <strong>devbox</strong> だけで、最初は「Claude」×「devbox」が選ばれています。mailbox は設定されたサーバーにだけ、ルートはルート階層のパスキーを持つ人にだけ出ます。</p>
-
-<div class="diagram" role="img" aria-label="devbox と mailbox はサーバーの中の別々のコンテナ、ホストとルートはコンテナの外で、外に出るにはパスキーが要る">
-<svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" font-size="13">
-  <text x="24" y="28" font-size="15" font-weight="600">devbox の外(mailbox・ホスト・ルート)に出るにはパスキーが要る</text>
-  <rect class="box" x="24" y="48" width="712" height="262" rx="10"/>
-  <text x="40" y="72" font-weight="600">サーバー</text>
-  <rect class="acc" x="48" y="92" width="300" height="96" rx="8"/>
-  <text x="64" y="118" font-weight="600">devbox(自分専用のコンテナ)</text>
-  <text x="64" y="140" class="q" font-size="12">Claude / Codex / Shell</text>
-  <text x="64" y="158" class="q" font-size="12">見えるのは ~/sandhome だけ</text>
-  <text x="64" y="176" class="q" font-size="12">パスキー不要。普段はここ</text>
-  <rect class="wrn" x="412" y="92" width="300" height="96" rx="8"/>
-  <text x="428" y="118" font-weight="600">mailbox(もう1つのコンテナ)</text>
-  <text x="428" y="140" class="q" font-size="12">Claude / Codex / Shell。設定されたサーバーだけ</text>
-  <text x="428" y="158" class="q" font-size="12">~/mailbox と ~/sandhome が見える。devbox からは見えない</text>
-  <text x="428" y="176" class="q" font-size="12">🔑 ホスト階層のパスキーで解錠</text>
-  <rect class="wrn" x="48" y="208" width="300" height="84" rx="8"/>
-  <text x="64" y="234" font-weight="600">ホスト(コンテナの外、自分の権限)</text>
-  <text x="64" y="256" class="q" font-size="12">Claude / Codex / Shell。本物のホームが見える</text>
-  <text x="64" y="274" class="q" font-size="12">🔑 ホスト階層のパスキーで解錠</text>
-  <rect class="wrn" x="412" y="208" width="300" height="84" rx="8"/>
-  <text x="428" y="234" font-weight="600">ルート(サーバーの管理者権限)</text>
-  <text x="428" y="256" class="q" font-size="12">Claude / Codex / Shell。許可された人だけに出る</text>
-  <text x="428" y="274" class="q" font-size="12">🔓 ルート階層のパスキーで解錠</text>
-</svg>
-</div>
-
+<h2 id="connect">4. チャットどうしをつなぐ</h2>
+<p>チャットの ☰ の <strong>＋ 接続</strong> でつなぎます。つなぎ方は2つあり、<strong>一覧から選ぶ</strong> で相手を選んだあとに決めます。</p>
 <div class="scroll"><table>
-  <tr><th>始める画面の選択(何で × どこで)</th><th>動く場所</th><th>見えるもの</th><th>パスキー</th><th>使いどころ</th></tr>
-  <tr><td><strong>Claude</strong> / Codex / Shell × <strong>devbox</strong></td><td>devbox: 自分専用のコンテナ</td><td><code>~/sandhome</code> だけ</td><td>不要</td><td>普段の開発すべて</td></tr>
-  <tr><td>Claude / Codex / Shell × <strong>mailbox</strong></td><td>mailbox: devbox とは別のコンテナ(設定されたサーバーだけ)</td><td><code>~/mailbox</code> と <code>~/sandhome</code>(読み書き)</td><td>🔑 ホスト階層</td><td>メールや個人情報など、開発用の devbox に置きたくないもの</td></tr>
-  <tr><td>Claude / Codex / Shell × ホスト</td><td>サーバーそのもの、自分の権限</td><td>本物のホーム(<code>~/</code>)など</td><td>🔑 ホスト階層</td><td>コンテナの外のファイルを触るとき</td></tr>
-  <tr><td>Claude / Codex / Shell × ルート</td><td>サーバーそのもの、root</td><td>すべて</td><td>🔓 ルート階層</td><td>サーバーの管理。許可された人だけに表示</td></tr>
+  <tr><th>つなぎ方</th><th>向いている場面</th><th>いつまで</th></tr>
+  <tr><td>協力</td><td>1つの仕事を、担当と手伝いに分けて進める</td><td>外すまで</td></tr>
+  <tr><td>連携</td><td>別々の仕事のチャットに、相談や連絡をさせる</td><td>選んだ時間まで(後から延ばせる)</td></tr>
+</table></div>
+<p>つながっても、会話がそのまま相手に流れるわけではありません。AI が「相手に送る」と決めた文だけが届き、チャットに「だれから」と出ます。「このことを『実験データの整理』のチャットに伝えて」と頼むこともできます。</p>
+<p>共同作業で共有されたほかの人のチャットとも、連携でつなげます。</p>
+<p>接続は、2つのチャットの<strong>どちらの側から始めてもかまいません</strong>。協力にするときだけは、担当にするチャットの側から始めます。</p>
+
+<h3 id="children">子のチャット</h3>
+<p>AI に「子のチャットを作って、3つの案を並行して調べて」と頼むと、AI が自分でチャットを作って仕事を渡します。子は、頼んだチャットの下に並びます。終わると、結果が頼んだチャットに届きます。同時に作れる数には上限があります。</p>
+
+<h3 id="fork">会話を分ける</h3>
+<p>発言の右上の「…」から <strong>ここからチャットを分岐</strong> を選ぶと、そこまでの会話を写した新しいチャットができます。元の会話は変わりません。別の案を試すときに便利です。分けられないチャットでは、この項目は出ません。</p>
+
+<h2 id="limit">5. 使用量の上限で止まったとき</h2>
+<p>AI の使用量が上限に達すると、チャットに、上限が明ける時刻が出ます。明けると、AI座 が続きを頼みます。自分で止めたチャットや、済み・寝かせ・あなたの番になっているチャットには頼みません。</p>
+
+<h2 id="where">6. 動かす場所を選ぶ</h2>
+<p>始める画面では、何を動かすか(Claude・Codex・Shell)と、どこで動かすかを別々に選びます。<strong>普段は devbox だけで足ります。</strong>ほかの場所は、使えるようになっているサーバーと人にだけ出ます。</p>
+<div class="scroll"><table>
+  <tr><th>場所</th><th>AI が触れるもの</th><th>解錠</th><th>使う場面</th></tr>
+  <tr><td><strong>devbox</strong></td><td>自分の <code>~/sandhome</code></td><td>要らない</td><td>普段の仕事</td></tr>
+  <tr><td>mailbox</td><td><code>~/mailbox</code> と <code>~/sandhome</code></td><td>要る</td><td>メールなど、devbox に置きたくないもの</td></tr>
+  <tr><td>ホスト</td><td>サーバーの、自分の権限で触れるものすべて</td><td>要る</td><td>devbox の外のファイルを扱うとき</td></tr>
+  <tr><td>ルート</td><td>サーバーのすべて</td><td>要る</td><td>サーバーの管理</td></tr>
+  <tr><td>ほかのマシン</td><td>そのマシンの中</td><td>要らない</td><td>そのマシンの GPU やアプリを使うとき</td></tr>
+</table></div>
+<ul>
+  <li>devbox と mailbox は、サーバーの中に作られた、自分専用の区切られた場所です。devbox から mailbox は見えません。</li>
+  <li>mailbox の中身を <code>~/sandhome</code> に写すと、devbox の AI からも読めるようになります。</li>
+  <li>AI へのログインは、場所ごとに必要です。設定のログインのカードに、使える場所の行が並びます。</li>
+  <li>ほかのマシンが何人かで使うアカウントで動いていると、そこでのログインやログアウトは全員に効きます。設定の行に、そのことが出ます。</li>
+</ul>
+
+<h3 id="machines">ほかのマシンを使う</h3>
+<p>サーバーにつながったマシンがあれば、「どこで」の欄に並びます。電源が切れているなど、つながらないマシンは出ません。Windows のマシンでは、作業するドライブとディレクトリも選べます。</p>
+<p>マシンによっては、始める前に次のどちらかを選びます。</p>
+<ul>
+  <li><strong>裏で動く</strong>: そのマシンの画面を使わずに動きます。普段はこちらです。</li>
+  <li><strong>画面あり</strong>: そのマシンのデスクトップで動きます。窓の出るアプリを AI に使わせるときに選びます。</li>
+</ul>
+<p>何人かで使うマシンでは、始める前に、ほかの人が使っていないか確かめてください。</p>
+
+<h3 id="trust">「このフォルダを信頼するか」と聞かれたら</h3>
+<p>フォルダには、AI の動きを変える設定(フック・MCP など)が入っていることがあります。devbox の外で、AI の操作を確認する設定のチャットを画面ありで始めると、初めてのフォルダでは、信頼するかどうかを端末の画面で聞かれます。</p>
+<ul>
+  <li>フォルダの中身を確かめてから、画面で答えてください。信頼すると、中の設定が動きます。人からもらったフォルダでは、特に気をつけてください。</li>
+  <li>答えるまで、チャットに送った文は AI に届きません。</li>
+  <li>画面を出さないチャットでは聞かれません。操作を確認する設定なら、信頼していないフォルダの設定は読まずに始まり、そのことがチャットに出ます。devbox のチャットで後から画面を着けると、聞かれずに、そのフォルダを信頼したことになります。</li>
+</ul>
+
+<h3 id="home-pc">自宅の PC を使う</h3>
+<p>自分の Windows の PC を登録すると、AI座 からその PC で Claude とシェルを使えます。<strong>使えるのは、登録した本人だけ</strong>です。ほかの人とは共有できません。</p>
+<ul>
+  <li>設定の <strong>自宅の PC</strong> から、画面の案内のとおりに登録します。初めに解錠が要ります(<a href="#passkey">7章</a>)。</li>
+  <li>登録が済むと、「どこで」に出ます。PC の電源が入っていて、サーバーのネットワークにつながっている間だけ使えます。</li>
+  <li>Claude は、その PC であなたが触れるファイルや、同期フォルダ・共有ドライブにも届きます。モードは、始める画面で選びます。</li>
+  <li>自宅の PC のチャット(画面なし)は、<strong>＋ 接続</strong> で、自分の devbox・ホスト・ルートのチャット1つとつなげます。自宅の側からでも、相手の側からでもつなげます。つなぐ前に、何が届くようになるかの説明が出るので、読んでから許可してください。</li>
+</ul>
+<div class="note">サーバーの側の準備が要るので、設定に <strong>自宅の PC</strong> が出ないサーバーでは使えません。Docker 版でも使えません。</div>
+
+<h2 id="passkey">7. パスキーで解錠する</h2>
+<p>mailbox・ホスト・ルートを使うには、<strong>パスキー</strong>で解錠します。パスキーは、スマホや PC の指紋・顔・PIN で守られた鍵です。AI座 のログインを盗まれても、手元の端末が無ければ、これらの場所には入れません。</p>
+<h3 id="passkey-register">登録する</h3>
+<ol class="steps">
+  <li>パスキーを置く端末で、設定の「アカウントなど」を開き、<strong>パスキー</strong>の欄を見ます。</li>
+  <li><strong>この端末で最初のパスキーを登録</strong>を押し、指紋などで確かめます。このボタンが使えるのは、アカウントを作ってから24時間以内で、Google でログインしてから15分以内のときです。</li>
+  <li>2台目からは、その端末で <strong>この端末のパスキーを足す(ホスト用)</strong>を押し、登録済みのパスキーで確かめます。</li>
+</ol>
+<p>24時間を過ぎていたら、SSH でサーバーに入って <code>aiza-passkey register</code> を実行します。表示された URL を、5分以内に、登録したい端末で開いてください。パスキーはサーバーごとに登録します。</p>
+<h3 id="unlock">使う</h3>
+<ul>
+  <li>解錠が要る場所でチャットを始めたり開いたりすると、確認が出ます。指紋などで確かめると進みます。</li>
+  <li>解錠していない間、それらのチャットは名前が隠れるか、一覧に出ません。</li>
+  <li>しばらくすると、自動で鍵がかかります。長くても2時間です。上の鍵の印(スマホでは ⋯ の中)を押すと、すぐに鍵をかけられます。</li>
+</ul>
+<div class="warn"><strong>鍵がかかっても、中の作業は止まりません。</strong>見えなくなるだけです。止めたいときは、鍵がかかる前にチャットを止めてください。</div>
+
+<h3 id="root">ルートを使う</h3>
+<p>ルートは、管理者が許した人だけが使えます。管理者に、ルート用のパスキーの登録を頼んでください。管理者は次のコマンドを実行し、表示された URL を渡します。</p>
+<pre><code>sudo aiza-passkey register &lt;ユーザー名&gt; --tier root</code></pre>
+<p>5分以内に、自分の端末でその URL を開いて登録します。AI座 を読み直すと、「どこで」に <strong>ルート</strong> が出ます。</p>
+
+<h2 id="move-in">8. PC の Claude Code から引っ越す</h2>
+<p>PC で Claude Code を使っていた人は、その設定や会話を devbox に移せます。設定の「アカウントなど」にある <strong>Desktop から引っ越す</strong> を開き、画面の案内のとおりに進めてください。届いたものは中を確かめてから、選んだものだけが入ります。</p>
+
+<h2 id="faq">9. 困ったとき</h2>
+<div class="scroll"><table>
+  <tr><th>困ったこと</th><th>すること</th></tr>
+  <tr><td>「解錠」を求められて進まない</td><td>その端末にパスキーを登録したか確かめる(<a href="#passkey">7章</a>)</td></tr>
+  <tr><td>チャットの名前が見えない・一覧に無い</td><td>mailbox・ホスト・ルートのチャットは、解錠すると出る</td></tr>
+  <tr><td>使いたいマシンが「どこで」に出ない</td><td>電源とネットワークを確かめる。分からなければ管理者に聞く</td></tr>
+  <tr><td>設定で選んだ場所の AI が動かない</td><td>その場所の行が「未ログイン」になっていないか見る</td></tr>
+  <tr><td>通知が多すぎる</td><td>済んだものは済みに、後でよいものは寝かせにする。その端末に要らなければ、設定で通知を切る</td></tr>
+  <tr><td>基本の操作が分からない</td><td><a href="basic.html#faq">基本編の「困ったとき」</a></td></tr>
 </table></div>
 
-<ul>
-  <li><strong>なぜ devbox が普段使いなのか</strong>: コンテナの中では、Claude が何を実行しても自分の <code>~/sandhome</code> の外には届きません。だから権限確認をスキップしても安全です。</li>
-  <li><strong>mailbox を分ける理由</strong>: devbox では、<code>npm install</code> で入ってきた他人のパッケージも動きます。メールのような情報をそこに置くと、それらからも読めてしまいます。mailbox は devbox から見えない別のコンテナで、会話の記録も <code>~/mailbox</code> の側に残ります。逆に mailbox からは <code>~/sandhome</code> が読み書きできるので、devbox とファイルを受け渡せます(メールの中身を <code>~/sandhome</code> に置くと devbox から読めるようになるので、置くかどうかは気をつけてください)。</li>
-  <li>「どこで」で ssh でつないだ他のマシンを選ぶと、その機械の Claude やシェルも使えます。devbox とはファイルを共有しません(<a href="#machines">9章</a>)。</li>
-  <li>一覧では、名前の前のアイコンで種類が分かります: 🛠️ devbox、📫 mailbox、🏠 ホスト、🔒 ルート、💻 他のマシン。</li>
-</ul>
-
-<!-- ===================================================================== -->
-<h2 id="settings">6. 設定画面と Claude へのログイン</h2>
-
-<p>Claude を初めて使う前に、<strong>使う場所ごとに1回ずつ</strong> Claude にログインします。devbox での手順は<a href="basic.html#login">基本編の「Claude にログインする」</a>にあります。ここでは、そのほかの場所と、設定のほかのカードを説明します。</p>
-
-<div class="shot">
-  <figure><img src="img/07-settings.png" alt="設定のタブ。表示言語、AI のログイン(Claude・Codex の場所ごとの行)、読み上げと音声、通知、アカウントのカード"><figcaption>設定のタブ。行ごとに、ログイン中のアカウントか「未ログイン」が出る</figcaption></figure>
-  <div class="side">
-    <h3>開き方</h3>
-    <p>画面の上のタブの <strong>設定</strong> を押します。</p>
-    <h3>場所ごとのログイン</h3>
-    <ul>
-      <li><strong>AI のログイン</strong>のカードには、<strong>Claude</strong>・<strong>Codex</strong> の見出しの下に場所ごとの行があります。どの行も <strong>ログイン</strong>・<strong>ログアウト</strong> ができ、手順は devbox と同じです(URL を開いて承認し、コードをチャットに貼る)。</li>
-      <li><strong>devbox</strong>: 普段のセッション(🛠️)が使う Claude。最初にここを済ませます。</li>
-      <li><strong>ホスト</strong>: ホストのセッション(🏠)が使う Claude。devbox とは別のログインです。</li>
-      <li><strong>ルート</strong>: ルートのセッション(🔒)が使う Claude。ルートを許された人にだけ行が出ます(<a href="#root">8章</a>)。</li>
-      <li><strong>Other hosts</strong>: ssh でつないだほかのマシン(💻)ごとの Claude。届くマシンだけ行が出ます。マシンのアカウントを何人かで共用しているときは、ログイン・ログアウトがそのマシンを使う全員に効きます。</li>
-      <li><strong>mailbox</strong> の Claude は設定に行がありません。<a href="#passkey">mailbox の中で</a>ログインします。</li>
-      <li><strong>Codex</strong> の行は、URL を開いたページに、AI座 のチャットに出ている<strong>コードを入力</strong>します(Claude と向きが逆)。ChatGPT のアカウントを使います。</li>
-      <li>行の文字が「未ログイン」「Not logged in」(黄色)のところでは、その場所の AI は動きません。⟳ で全部の行を取り直せます。</li>
-      <li>カードの一番下の <strong>🧑‍🤝‍🧑 全員のログイン一覧</strong> で、このサーバーの全員が、どこでどの Claude・ChatGPT のアカウントにログインしているかを見られます(見るだけ)。ルートのログインは、ルートの解錠中の人にだけ出ます。</li>
-    </ul>
-    <h3>そのほかのカード</h3>
-    <ul>
-      <li><strong>表示</strong>: 表示言語(日本語・English・简体中文)。選んだ言語は保存され、ほかの端末でもログインすれば同じになります。ログイン画面の下でも選べます。</li>
-      <li><strong>読み上げと音声</strong>: 返事の読み上げや音声モードの声・速さ。マイクのメニューの「設定」からもここへ来ます。</li>
-      <li><strong>通知</strong>: この端末に通知するかの切り替え。端末ごとの設定です。</li>
-      <li><strong>サーバー独自のカード</strong>: サーバーによっては、そのサーバーだけの設定のカードが出ます。</li>
-      <li><strong>アカウント</strong>: ログアウト。</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="passkey">7. mailbox とパスキー(鍵)の登録</h2>
-
-<p>mailbox・ホスト・ルートのように devbox の外へ出るときは、<strong>パスキー</strong>(スマホの指紋・顔認証や PC の PIN で守られた鍵)で解錠します。AI座 のログインが盗まれても、手元の端末が無ければ外には出られないようにするためです。</p>
-
-<h3>パスキーを登録する(最初の1回)</h3>
-<ol class="steps">
-  <li>PC から SSH でサーバーに入ります(<a href="basic.html#account">基本編 1章</a>)。SSH が内側のネットワークからだけのサーバーでは、先に内側に入ります。<pre><code>ssh <ユーザー名>@<サーバー>
-aiza-passkey register</code></pre></li>
-  <li>URL が表示されます。<strong>5分以内</strong>に、パスキーを置きたい端末(普段 AI座 を使うスマホなど)のブラウザで開きます。この URL は外からでも開けます(内側のネットワークが要るのは SSH だけ)。</li>
-  <li>「パスキー登録」のページで <strong>パスキーを登録する</strong> を押し、指紋・顔認証・PIN で確認します。</li>
-  <li>完了の表示が出たら終わりです。端末を増やしたいときは、その端末でもう一度同じ手順を行います。</li>
-</ol>
-<div class="note">パスキーはサーバーごとです。別のサーバーでも使うなら、そちらでも登録します。登録済みの一覧は <code>aiza-passkey list</code>、今の状態は <code>aiza-passkey status</code> で見られます。</div>
-
-<h3>mailbox を使う</h3>
-<div>
-  <div>
-    <ol class="steps">
-      <li>始める画面(<a href="basic.html#coding">基本編</a>)で、何でを <strong>Claude</strong>、どこでを <strong>mailbox</strong> にします(mailbox は設定されたサーバーにだけあります)。作業ディレクトリは自分の <code>~/mailbox</code> から始まり、Claude と同じように下のディレクトリを選んだり、<code>＋</code> で作ったりできます。</li>
-      <li><strong>開始</strong>を押すと、端末のパスキーの確認が出ます。指紋などで確認すると、右上に 🔑 が付いて解錠され、セッションが始まります。</li>
-      <li><strong>初めての mailbox の Claude のセッションだけ</strong>、mailbox の中の Claude がログインを求めます。🖥️ で画面パネルを開き、キーの列の <kbd>↑</kbd> <kbd>↓</kbd> <kbd>⏎</kbd> でログイン方法(Claude のアカウント)を選び、出てきた URL を開いて承認し、表示されたコードを入力欄に貼って <strong>実行</strong> します。続けて権限確認をスキップしてよいかの確認が出たら、同意する方を選びます。2回目からは出ません。</li>
-      <li>あとは devbox の Claude と同じ使い方です。<code>~/mailbox</code> は最初は空なので、使いたい道具(メールを読むスクリプトなど)は自分で、または Claude に頼んで用意します。</li>
-    </ol>
-    <ul>
-      <li>解錠は、施錠するか<strong>2時間</strong>たつまで続きます。</li>
-      <li>右上の 🔑 をタップすると、すぐに施錠できます。施錠中に mailbox のセッションを開くと「🔒 … 解錠する」の帯が出るので、タップして解錠します。</li>
-      <li>mailbox は、devbox の Claude からは見えません。逆に、mailbox の中身を devbox に持ち出す指示も出さないようにしてください。</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="root">8. ルートになるための手順</h2>
-
-<p>ルート(サーバーの管理者権限)は、<strong>管理者が許可した人だけ</strong>が使えます。経路は2つあり、どちらも本人の操作が要ります。</p>
-
-<h3>AI座 で「ルート」の場所を使う</h3>
-<ol class="steps">
-  <li>管理者に頼みます。管理者がサーバーで次を実行し、表示された URL を渡してくれます。<pre><code>sudo aiza-passkey register <ユーザー名> --tier root</code></pre></li>
-  <li>受け取った URL を<strong>5分以内</strong>に、自分の端末のブラウザで開いて <strong>パスキーを登録する</strong> を押します。これがルート階層のパスキーです(ホストと mailbox の解錠にも使えます)。</li>
-  <li>AI座 を再読み込みすると、始める画面の「どこで」に <strong>ルート</strong> が出ます。「Shell」と「ルート」を選んで <strong>開始</strong> を押し、パスキーで確認すると右上が 🔓 になり、root のシェルが開きます。</li>
-  <li>ルートで Claude を使う(「Claude」と「ルート」を選ぶ)には、設定の「AI のログイン」の「Claude」の <strong>ルート</strong> の行で Claude にログインしておきます(<a href="#settings">6章</a>)。</li>
-</ol>
-<div class="warn"><strong>施錠しても、root のシェルの中の作業は止まりません。</strong> 窓が閉じると AI座 から見えなくなるだけで、次に解錠すれば同じ画面に戻れます。</div>
-
-<h3>SSH で <code>sudo</code> を使う</h3>
-<p>サーバーで <code>sudo</code> を許可されている人は、SSH で入って <code>sudo</code> を使えます。誰に許可するかは管理者が決めます。</p>
-
-<!-- ===================================================================== -->
-<h2 id="machines">9. 他のマシンと Windows 機の黒板</h2>
-
-<p>サーバーに ssh でつないだ他のマシン(GPU の載った Windows 機など)があれば、始める画面の「どこで」に並びます。選ぶと、そのマシンの上で Claude やシェルを動かせます。届かないマシン(電源が切れているなど)は出ません。</p>
-<ul>
-  <li>Windows 機では、始める画面で作業ドライブとディレクトリ(<code>C:</code>・<code>D:</code> …)を選べます。前の会話の続きも選べます。</li>
-  <li>🐚/🪟 の切り替えで、画面の無いところ(🐚)か、ログオン中のデスクトップ(🪟、画面付きのアプリを動かすとき)かを選びます。</li>
-  <li>他のマシンのセッションは、行に 💻 が付き、2行目に 🖥 マシン名が出ます。</li>
-</ul>
-
-<h3>Windows 機の黒板</h3>
-<div class="shot">
-  <figure><img src="img/15-board.png" alt="Windows 機の黒板。機械ごとに、使っている人とセッション、状態(使用中・届かない)と「＋ 使う」"><figcaption>一番下の 🖥 マシンで開く黒板(名前は模擬のもの)</figcaption></figure>
-  <div class="side">
-    <p>Windows 機は何人かで使うので、「どれを、誰のどのセッションが使っているか」が分かる黒板があります。仕事の 🌳 木の一番下の <strong>🖥 マシン</strong> で開きます。<strong>人も Claude も、使う前に黒板を見るだけで、書き込む必要はありません。</strong></p>
-    <ul>
-      <li><strong>自動</strong>: その Windows 機で動いている AI座 のセッションは、自動で載ります。</li>
-      <li><strong>SSH・自動</strong>: devbox やホストのセッションの中から <code>ssh</code>・<code>scp</code>・<code>sftp</code>・<code>rsync</code> で Windows 機につないでいると、それも自動で載ります。つなぎ終わると「終了(SSH終了)」になります。</li>
-      <li>3分ごとに確かめて、止まった・落ちたセッションは「終了」、チャットに30分以上動きが無いものは「30分以上動きなし」と出ます。</li>
-      <li>することをメモしておきたいときだけ、✏️ で書き添えたり、「＋ 使う」で手書きしたりできます(手書きは自分で「解除」するまで残ります)。セッションの中からは <code>aiza-board</code> で黒板を見られます。</li>
-      <li>使う前に黒板を見て、使っている人がいれば相談してください。</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="faq">10. 困ったとき</h2>
-<div class="scroll"><table>
-  <tr><th>症状</th><th>対処</th></tr>
-  <tr><td>セッションが見つからない</td><td>フォルダの中や、仕事の木の枝の下かもしれません。フォルダの行をタップして開く。止まったセッションは「止まったセッションも」を入れると出ます。「出すもの」が「全部」になっているかも確認。アーカイブの中も見る(<a href="#folders">1章</a>)</td></tr>
-  <tr><td>mailbox やホストのセッションが「解錠」を求めて進まない</td><td>パスキーを登録したか、その端末で登録したかを確認(<a href="#passkey">7章</a>)。施錠中の帯が出ていればタップ</td></tr>
-  <tr><td>名前が 🔒 になっている</td><td>mailbox・ホスト・ルートのセッションは、解錠するまで名前を隠します。一覧の上の帯から解錠する</td></tr>
-  <tr><td>Claude が何も返さない・ログインを求められる</td><td>設定画面で、その場所の行が「未ログイン」(黄色)になっていないか確認してログイン(<a href="#settings">6章</a>)</td></tr>
-  <tr><td>他のマシンが「どこで」に出ない</td><td>そのマシンに届いていません(電源・ネットワーク)。管理者に相談</td></tr>
-  <tr><td>Windows 機を誰かが使っているか知りたい</td><td>一番下の 🖥 マシンの黒板を見る(<a href="#machines">9章</a>)</td></tr>
-  <tr><td>通知が多すぎる</td><td>🙋 番ごとで、済んだものを ✓、後でよいものを 💤 寝かせる(<a href="#tree">3章</a>)。この端末に要らなければ設定の「通知」を切る</td></tr>
-  <tr><td>基本的な操作が分からない</td><td><a href="basic.html#faq">基本編の「困ったとき」</a></td></tr>
-</table></div>
-<footer>AI座 チュートリアル 発展編 · 2026-11-27 · 画面写真はスマホ幅で撮影。ユーザー名・マシン名などは置き換えたもの、または模擬のデータを載せた同じ画面で撮ったもの</footer>
+<footer>AI座 チュートリアル 発展編 · 2026-12-26 · 画面写真はスマホの幅で、仮のデータを使って撮ったもの</footer>
 </div>
 </body>
 </html>

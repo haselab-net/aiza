@@ -18,7 +18,7 @@ the demo and the regular install):
 
 The box gives the environment: ANTHROPIC_BASE_URL (the relay),
 ANTHROPIC_API_KEY (a per-seat stand-in the relay swaps for the real key),
-HTTPS_PROXY (GitHub only). CLAUDE_CODE_ENTRYPOINT is left to the SDK
+HTTPS_PROXY (PyPI, npm, GitHub; the seat named). CLAUDE_CODE_ENTRYPOINT is left to the SDK
 ("sdk-py"): the relay's free tier is for the Agent SDK, not for Claude
 Code's own entry ("cli"), and tells them apart by it.
 """
@@ -45,6 +45,31 @@ def emit(obj):
     sys.stdout.flush()
 
 
+STATUS_RULE = (
+    "あなたは AI座 の公開デモで、来た人の頼みを箱の中で手伝います。\n"
+    "返事を終えて番を返すときは、返事の最後の行に状態を1行だけ書いてください。\n"
+    "  状態: 要判断 — 〈相手に決めてほしいこと・見てほしいこと〉\n"
+    "  状態: 済み — 〈終わったこと〉\n"
+    "質問・確認・見てほしい結果があれば「要判断」(画面に「確認した」のボタンが出ます)、頼まれたことが全部終わっていれば「済み」。"
+    "40字まで。これからやることを書いただけで番を返さず、やると言ったことはその番で済ませてください。"
+    "作業の途中の返事には書かなくてよい。")
+
+
+# The room's work tree (✅ → 🌳), when the room uses it ($AIZA_TREE, set by
+# the backend): aiza-tree and talkto are in the box (2026-11-29, the user).
+TREE_RULE = (
+    "\nこの部屋は AI座 の仕事の木(✅ →「🌳 木」)を使っています。コマンドの aiza-tree で木を見て・書けます"
+    "(`aiza-tree --help`)。仕事に取りかかったら `aiza-tree find <語>` で合う項目を探して `aiza-tree link <ID>`、"
+    "無ければ `aiza-tree split --desc \"説明\" \"題\"`(題は20字程度)で枝を作ります。説明は必須で、何を・なぜ・済みの条件"
+    "(次の一手は状態の行に書く。人の名前・メールアドレス・鍵は書かない)。済んだら `aiza-tree done`、"
+    "番号などは `aiza-tree note <ID> \"…\"` で残せます。部屋のほかのセッションとは `talkto` で話せます。"
+    "質問に答えるだけのような短い用件は木に結びつけなくてよい。")
+
+
+def system_prompt():
+    return STATUS_RULE + (TREE_RULE if os.environ.get("AIZA_TREE") else "")
+
+
 async def run(prompt, resume, cwd):
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ResultMessage,
                                   SystemMessage, ToolUseBlock, query)
@@ -58,6 +83,9 @@ async def run(prompt, resume, cwd):
         cwd=cwd or None,
         # No user/project settings files: nothing in the box steers the run.
         setting_sources=[],
+        # The page's status line (the deployment notes): without it every reply is
+        # "要判断 (no line)" -- the list's mark, but no card to answer.
+        system_prompt=system_prompt(),
         env=dict(QUIET_ENV),
     )
     said_init = False

@@ -3,14 +3,26 @@
 them (the deployment notes). Run by the sharer's aiza backend through sudo:
 
     sudo -n aiza-discord-dm share <to-user> <session-id>
+    sudo -n aiza-discord-dm share <to-user> folder:<folder-id>
 
-and by the work tree's store (root) when someone is newly named on a node:
+(the second for a folder shared by name, the deployment notes, 2026-12-04: it
+sends only when the caller's own folders.json shares that folder with
+<to-user>, and takes the folder's name from there; the link is the list),
 
-    aiza-discord-dm tree <from-user> <to-user> <node-id>
+    sudo -n aiza-discord-dm share <to-user> desk:<node-id>
 
-(root only, not through sudo). It reads the node itself and sends only when
-<from-user> owns it and <to-user> is still named on it; the link opens that
-node in the tree (/agents/#tree=<id>).
+(窓口 gave <to-user>'s report back, 2026-12-25: fixed words and the link only,
+with a mention of them; only for the user desk.json names as the desk's 担当,
+only while the tree says the report was given back, once per return and per ONCE_GAP),
+and when someone is newly named on a node of the work tree, or an issue there asks for them:
+
+    sudo -n aiza-discord-dm share <to-user> tree:<node-id>
+    sudo -n aiza-discord-dm share <to-user> issue-ask|issue-decider|issue-decided:<node-id>
+
+(the store, which has no network, tells the caller's backend whom to tell). It
+reads the node itself and sends only when the tree says the caller did that and
+both still see the node: fixed words, no title, and the link that opens it in
+the tree (/agents/#tree=<id>).
 
 The roster and the bot's token are on one host only (the deployment notes,
 2026-11-21, the user chose: the token stays there). Elsewhere, `share` checks
@@ -25,7 +37,7 @@ it); nginx hands that to a socket where `aiza-discord-dm doorbell` (root,
 socket-activated) answers 204 and fetches -- at most once per
 DOORBELL_GAP seconds. Anyone may ring; it only makes this host look, and
 only what its own ssh brings back is believed. Nothing fetches on a
-schedule (the user: 取りこぼしへの配慮はなくして、エラーをなくしましょう):
+schedule (the user):
 a ring is tried again until it is answered, a fetch that fails is tried
 again, and what still fails is logged (ring-failed, pull-failed).
 
@@ -47,6 +59,8 @@ recipient gets a DM that starts with a mention of them and their name, then
 the sender's name, then the text; "@<name>" in the text becomes a mention of
 that roster member. Nobody is pinged by @everyone/@here or roles.
 """
+import fcntl
+import grp
 import json
 import os
 import pwd
@@ -78,8 +92,15 @@ PER_HOUR = 20
 ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 SNOWFLAKE_RE = re.compile(r"^\d{15,21}$")
-NODE_RE = re.compile(r"^n[0-9a-f]{8,32}$")
+FOLDER_ARG_RE = re.compile(r"^folder:([A-Za-z0-9_-]{1,40})$")   # aiza-backend's _FOLDER_ID_RE
 TREE_NODES = Path("/var/lib/aiza-tree/nodes.json")
+TREE_ARG_RE = re.compile(r"^(tree|issue-(?:ask|decider|decided)):(n[0-9a-f]{8,32})\Z")
+DESK_ARG_RE = re.compile(r"^desk:(n[0-9a-f]{8,32})\Z")
+DESK_CONF = Path("/etc/aiza/desk.json")
+DESK_CHECK = "直ったか確かめて済みに"      # the store's REPORT_CHECK
+LAB_GROUP = os.environ.get("AIZA_TREE_LAB_GROUP", "sandboxusers")      # the store's
+ONCE_GAP = 600                          # seconds between two notices of one thing to one person
+ONCE_KEPT = 1000                        # things whose last notice is remembered
 RELAY_PEERS = Path("/etc/aiza/discord-relay-peers")
 SPOOL = Path("/var/spool/aiza-discord-dm")
 SPOOL_MAX = 200
@@ -185,6 +206,44 @@ def session_meta(user, sid):
     return None
 
 
+def user_state_json(user, name):
+    """The user's own ~/.aiza-state/<name> (JSON), opened the way
+    session_meta opens a meta.json: no link followed, only a file of theirs."""
+    pw = pwd.getpwnam(user)
+    fds = []
+    try:
+        fds.append(os.open(pw.pw_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        fds.append(os.open(".aiza-state", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1])
+        fds.append(fd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != pw.pw_uid or st.st_size > 4 << 20:
+            return None
+        with os.fdopen(os.dup(fd), encoding="utf-8") as f:
+            return json.loads(f.read())
+    except (OSError, ValueError):
+        return None
+    finally:
+        for x in fds:
+            os.close(x)
+
+
+def shared_folder(user, fid, to):
+    """(name, mode) of the user's folder <fid> when it is shared with <to> by
+    name (not only with everyone), else None."""
+    doc = user_state_json(user, "folders.json")
+    folders = doc.get("folders") if isinstance(doc, dict) else None
+    f = next((x for x in folders if isinstance(x, dict) and x.get("id") == fid), None) if isinstance(folders, list) else None
+    if f is None:
+        return None
+    w, r = f.get("shared_with"), f.get("shared_read")
+    if isinstance(w, list) and to in w:
+        return str(f.get("name") or ""), MODES[0]
+    if isinstance(r, list) and to in r:
+        return str(f.get("name") or ""), MODES[1]
+    return None
+
+
 def allowed(sender):
     STATE.mkdir(mode=0o700, exist_ok=True)
     p = STATE / f"{sender}.json"
@@ -274,7 +333,7 @@ def say(sender, req, people=None, token=None):
         unix = find_member(people, t)
         row = people.get(unix) if unix else None
         if not row or not row.get("discord_id"):
-            failed[t] = "not in the lab roster with a Discord ID (labthe deployment notes)"
+            failed[t] = "not in the lab roster with a Discord ID (labdoc show members)"
             log(sender, unix or "?", "say-no-discord-id")
             continue
         if not allowed(sender):
@@ -314,7 +373,7 @@ def post_channel(sender, people, token, channel, to, who, body, ids):
         unix = find_member(people, t)
         row = people.get(unix) if unix else None
         if not row or not row.get("discord_id"):
-            failed[t] = "not in the lab roster with a Discord ID (labthe deployment notes)"
+            failed[t] = "not in the lab roster with a Discord ID (labdoc show members)"
             continue
         heads.append(f"<@{row['discord_id']}> {display(unix, row)} さん")
         ids.append(row["discord_id"])
@@ -386,49 +445,186 @@ def clean_title(t):
     return t.replace("@", "@\u200b").replace("`", "'")
 
 
-def send_dm(sender, to, people, text):
+def send_dm(sender, to, people, text, mention=False):
     """The DM to <to>; 0 sent or nothing to send, 1 failed or over the limit."""
+    return 1 if try_dm(sender, to, people, text, mention) in ("rate", "error") else 0
+
+
+def try_dm(sender, to, people, text, mention=False):
+    """What became of the DM to <to>: "sent", "no-discord-id", "no-token", "rate" or "error". mention: it
+    starts with a mention of <to>, the only one it can make."""
     dest = (people.get(to) or {}).get("discord_id")
     if not dest:
         log(sender, to, "no-discord-id")
-        return 0
+        return "no-discord-id"
     try:
         token = TOKEN_FILE.read_text().strip()
     except OSError:
         token = ""
     if not token:
         log(sender, to, "no-token")
-        return 0
+        return "no-token"
     if not allowed(sender):
         log(sender, to, "rate")
-        return 1
+        return "rate"
     try:
         ch = call(token, "POST", "/users/@me/channels", {"recipient_id": dest})
         call(token, "POST", f"/channels/{ch['id']}/messages",
-             {"content": text, "allowed_mentions": {"parse": []}})
+             {"content": f"<@{dest}> {text}" if mention else text,
+              "allowed_mentions": {"parse": [], "users": [dest]} if mention else {"parse": []}})
     except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
         log(sender, to, f"error:{type(e).__name__}")
-        return 1
+        return "error"
     log(sender, to, "sent")
-    return 0
+    return "sent"
 
 
-def tree_share(sender, to, nid):
-    n = tree_node(nid)
-    if not n or n.get("owner") != sender or to not in (n.get("members") or []):
-        log(sender, to, "tree-not-shared")
+# What a root notice is about: its first words (`notice <user> [<kind>]`).
+NOTICE_KINDS = {"demo": "AI座 デモ: ",
+                # the disks' watcher (2026-12-01, the user)
+                "disk": "ディスク: ",
+                # aiza-cache-watch (2026-12-02, the user)
+                "cache": "AI座 キャッシュ: ",
+                # claude-auto-token (2026-12-03, the user)
+                "seat": "Claude の席: ",
+                # win-join (2026-12-07: a request to add a Windows machine)
+                "machine": "Windows 機の登録: "}
+
+
+def notice_lines(raw):
+    return [clean_title(l)[:200] for l in str(raw).splitlines() if l.strip()][:12]
+
+
+def notice(to, kind="demo"):
+    """`aiza-discord-dm notice <user> [demo|disk|cache|seat|machine]` (root only, not through
+    sudo): a short notice from this host's own tools (the public demo's
+    watcher, 2026-11-28: 長く使う人がいたら運用者に通知; the disks' watcher),
+    the text on stdin, one line per fact. Control characters, mentions and
+    code marks are taken out. On a host without the roster it is spooled
+    for the roster's host, like a share (the deployment notes)."""
+    lines = notice_lines(sys.stdin.read(4000))
+    if not lines:
+        return 2
+    if not ROSTER.is_file():
+        return spool_put({"from": "root", "to": to, "notice": kind, "text": "\n".join(lines)})
+    return send_dm("root", to, roster(), NOTICE_KINDS[kind] + "\n".join(lines))
+
+
+def once(sender, to, people, text, key, stamp, name, mention=False):
+    """try_dm, one for each `stamp` (what happened, by its time) of `key` and ONCE_GAP apart; the ones sent are
+    kept in STATE/<name>. Exit code."""
+    if not (people.get(to) or {}).get("discord_id"):
+        log(sender, to, "no-discord-id")
+        return 0
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    # Held while it sends: two at once make one notice. No user name has a dot (allowed()'s files).
+    with open(STATE / name, "a+", opener=lambda p, f: os.open(p, f, 0o600)) as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        now = time.time()
+        try:
+            told = {k: (s, float(t)) for k, (s, t) in json.loads(f.read() or "{}").items()}
+        except (ValueError, TypeError, AttributeError):
+            told = {}
+        last, t = told.get(key, (None, None))
+        if t is not None and ((stamp is not None and last == stamp) or 0 <= now - t < ONCE_GAP):
+            log(sender, to, "once-told" if last == stamp else "once-gap")
+            return 0
+        got = try_dm(sender, to, people, text, mention=mention)
+        if got == "sent":
+            told[key] = (stamp, now)
+            f.seek(0)
+            f.truncate()
+            f.write(json.dumps(dict(sorted(told.items(), key=lambda x: x[1][1])[-ONCE_KEPT:])))
+        return 1 if got in ("rate", "error") else 0
+
+
+def tree_sees(n, user):
+    """Whether <user> sees this node, as the store's can_see."""
+    if n.get("owner") == user or user in (n.get("members") or []):
+        return True
+    if n.get("visibility") != "lab":
+        return False
+    try:
+        g = grp.getgrnam(LAB_GROUP)
+        return user in g.gr_mem or pwd.getpwnam(user).pw_gid == g.gr_gid
+    except KeyError:
+        return False
+
+
+# What a notice of the tree says: these words and the link. No title of a branch or an issue goes
+# out to Discord (2026-12-25, the user's 担当).
+TREE_WORDS = {"tree": "仕事の木で、枝が共有されました。",
+              "ask": "仕事の木の論点で、意見を頼まれました。",
+              "decider": "仕事の木の論点の、決める人になりました。",
+              "decided": "仕事の木の論点で、決定が記録されました。直す・取り消すは論点の場で。"}
+
+
+def tree_notice(what, sender, to, nid):
+    """「枝が共有されました」, and of 論点 (the deployment notes) 「意見を頼まれました」/「決める人になりました」/
+    「決定が記録されました」. Sent only when the tree says <sender> did it: named them on the node, asked them (still
+    waiting), made the issue with them as its decider, or had an AI record its decision -- and both see it now."""
+    n = tree_node(nid) or {}
+    iss = n.get("issue") if n.get("kind") == "issue" and isinstance(n.get("issue"), dict) else {}
+    stamp = None
+    if what == "tree":
+        named = n.get("named") if isinstance(n.get("named"), dict) else {}
+        by = named.get(to) if isinstance(named.get(to), dict) else {}
+        if by.get("by") == sender and to in (n.get("members") or []):
+            stamp = by.get("ts")
+    elif what == "ask" and iss:
+        stamp = next((a.get("since") for a in n.get("asks") or [] if isinstance(a, dict)
+                      and (a.get("who"), a.get("state"), a.get("by")) == (to, "waiting", sender)), None)
+    elif what == "decider" and iss.get("decider") == to and n.get("owner") == sender:
+        stamp = n.get("created_ts")
+    elif what == "decided" and iss.get("decider") == to:
+        d = iss.get("decision") if isinstance(iss.get("decision"), dict) else {}
+        stamp = d.get("ts") if (d.get("by"), d.get("check")) == (sender, "ai") else None
+    if stamp is None or to == sender or not (tree_sees(n, to) and tree_sees(n, sender)):
+        log(sender, to, f"tree-{what}-not-for-them")
         return 1
-    people = roster()
-    who = (people.get(sender) or {}).get("name") or sender
     host = os.uname().nodename.split(".")[0]
-    text = (f"AI座: {who} さんが、仕事の木の「{clean_title(n.get('title'))}」をあなたと共有しました。\n"
-            f"https://{host}{DOMAIN}/agents/#tree={nid}")
-    return send_dm(sender, to, people, text)
+    return once(sender, to, roster(), f"AI座: {TREE_WORDS[what]}\nhttps://{host}{DOMAIN}/agents/#tree={nid}",
+                f"{what} {nid} {to}", stamp, "tree.notices")
+
+
+def desk_handler_user():
+    """(the desk's root node, the user of its 担当), as root's desk.json says; (None, None) otherwise."""
+    try:
+        conf = json.loads(DESK_CONF.read_text())
+    except (OSError, ValueError):
+        return None, None
+    h = conf.get("handler") if isinstance(conf, dict) else None
+    root, user = (conf.get("root"), h.get("user")) if isinstance(h, dict) else (None, None)
+    return (root, user) if isinstance(root, str) and root and isinstance(user, str) and user else (None, None)
+
+
+def desk_returned(sender, to, nid):
+    """「窓口から返事が来ました」 to the one who sent the report: nothing of the report but its ID (in the link)."""
+    root, handler = desk_handler_user()
+    if root is None or sender != handler:
+        log(sender, to, "desk-not-handler")
+        return 1
+    n = tree_node(nid) or {}
+    ball = n.get("ball") if isinstance(n.get("ball"), dict) else {}
+    if not n.get("report") or n.get("parent") != root or n.get("state") == "done" or n.get("owner") != to or to == sender \
+            or (ball.get("kind"), ball.get("who"), ball.get("text")) != ("person", to, DESK_CHECK):
+        log(sender, to, "desk-not-returned")
+        return 1
+    host = os.uname().nodename.split(".")[0]
+    return once(sender, to, roster(), "AI座: 窓口から返事が来ました。「仕事」の画面で見られます。\n"
+                f"https://{host}{DOMAIN}/work#tree={nid}", nid, ball.get("since"), "desk.returns", mention=True)
 
 
 def share_text(who, title, mode, host, sid):
     return (f"AI座: {who} さんが、セッション「{clean_title(title)}」をあなたと共有しました({mode})。\n"
             f"https://{host}{DOMAIN}/agents/#{sid}")
+
+
+def folder_share_text(who, name, mode, host):
+    return (f"AI座: {who} さんが、フォルダ「{clean_title(name)}」をあなたと共有しました({mode})。"
+            f"中のセッションが一覧の共有の欄に出ます。\n"
+            f"https://{host}{DOMAIN}/agents/")
 
 
 def spool_put(req):
@@ -527,14 +723,27 @@ def relay_one(host, req):
     """A notice from <host>'s spool: checked again here, then sent."""
     if not isinstance(req, dict):
         return 2
+    if req.get("from") == "root" and "notice" in req:
+        # That host's root's own notice (`notice <user> <kind>`): the kind's
+        # words, then the host it came from.
+        to, kind = req.get("to"), req.get("notice")
+        lines = notice_lines(req.get("text") or "") if isinstance(req.get("text"), str) else []
+        if not (isinstance(to, str) and USER_RE.match(to) and kind in NOTICE_KINDS and lines):
+            log("?", "?", "relay-refused")
+            return 2
+        return send_dm(f"root@{host}", to, roster(), NOTICE_KINDS[kind] + f"({host}) " + "\n".join(lines))
     sender, to, sid, mode = (req.get(k) for k in ("from", "to", "sid", "mode"))
+    folder = req.get("folder")
     if not (isinstance(sender, str) and USER_RE.match(sender) and sender != "root"
-            and isinstance(to, str) and USER_RE.match(to) and isinstance(sid, str) and ID_RE.match(sid)
-            and mode in MODES):
+            and isinstance(to, str) and USER_RE.match(to) and mode in MODES
+            and ((isinstance(sid, str) and ID_RE.match(sid) and folder is None)
+                 or (sid is None and isinstance(folder, str) and FOLDER_ARG_RE.match("folder:" + folder)))):
         log("?", "?", "relay-refused")
         return 2
     people = roster()
     who = (people.get(sender) or {}).get("name") or sender
+    if folder is not None:
+        return send_dm(sender, to, people, folder_share_text(who, req.get("title"), mode, host))
     return send_dm(sender, to, people, share_text(who, req.get("title"), mode, host, sid))
 
 
@@ -636,19 +845,40 @@ def main(argv):
     # root's own (members' sudo rule allows only `share`)
     if len(argv) == 2 and argv[1] in ("pull-peers", "spool-take", "doorbell") and os.geteuid() == 0:
         return {"pull-peers": pull_peers, "spool-take": spool_take, "doorbell": doorbell}[argv[1]]()
-    if len(argv) == 5 and argv[1] == "tree" and os.geteuid() == 0 and not os.environ.get("SUDO_USER"):
-        if not (USER_RE.match(argv[2]) and USER_RE.match(argv[3]) and NODE_RE.match(argv[4])):
-            return 2
-        return tree_share(argv[2], argv[3], argv[4])
+    if len(argv) in (3, 4) and argv[1] == "notice" and os.geteuid() == 0 and not os.environ.get("SUDO_USER"):
+        kind = argv[3] if len(argv) == 4 else "demo"
+        return notice(argv[2], kind) if USER_RE.match(argv[2]) and kind in NOTICE_KINDS else 2
     if os.geteuid() != 0:
         print("sudo aiza-discord-dm share <to-user> <session-id>", file=sys.stderr)
         return 2
     sender = os.environ.get("SUDO_USER") or ""
     if len(argv) != 4 or argv[1] != "share" or not USER_RE.match(sender) or sender == "root" \
-            or not USER_RE.match(argv[2]) or not ID_RE.match(argv[3]):
-        print("usage: sudo aiza-discord-dm share <to-user> <session-id>", file=sys.stderr)
+            or not USER_RE.match(argv[2]) or not (ID_RE.match(argv[3]) or FOLDER_ARG_RE.match(argv[3]) or DESK_ARG_RE.match(argv[3])
+                                               or TREE_ARG_RE.match(argv[3])):
+        print("usage: sudo aiza-discord-dm share <to-user> <session-id>|folder:<folder-id>|desk:<node-id>|tree:<node-id>|issue-ask|decider|decided:<node-id>", file=sys.stderr)
         return 2
     to, sid = argv[2], argv[3]
+    m = DESK_ARG_RE.match(sid)
+    if m:
+        return desk_returned(sender, to, m.group(1))
+    m = TREE_ARG_RE.match(sid)
+    if m:
+        what, nid = m.groups()
+        return tree_notice(what.removeprefix("issue-"), sender, to, nid)
+    m = FOLDER_ARG_RE.match(sid)
+    if m:
+        got = shared_folder(sender, m.group(1), to)
+        if got is None:
+            log(sender, to, "not-shared")
+            return 1
+        name, mode = got
+        host = os.uname().nodename.split(".")[0]
+        if not ROSTER.is_file():
+            return spool_put({"from": sender, "to": to, "folder": m.group(1), "title": name[:200],
+                              "mode": mode, "host": host})
+        people = roster()
+        who = (people.get(sender) or {}).get("name") or sender
+        return send_dm(sender, to, people, folder_share_text(who, name, mode, host))
     meta = session_meta(sender, sid)
     if not meta or to not in (meta.get("shared_with") or []) + (meta.get("shared_read") or []):
         log(sender, to, "not-shared")

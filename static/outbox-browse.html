@@ -21,11 +21,9 @@
     background: #131a22; border-bottom: 1px solid rgba(255,255,255,0.1);
     overflow-x: auto; white-space: nowrap; font-size: 0.85rem;
   }
-  #crumbs button {
-    background: none; border: none; color: #6ea8fe; font: inherit;
-    padding: 0.15rem 0.2rem; cursor: pointer;
-  }
-  #crumbs button:disabled { color: #d7dde5; cursor: default; }
+  #crumbs a { color: #6ea8fe; text-decoration: none; padding: 0.15rem 0.2rem; }
+  #crumbs a:hover, #crumbs a:focus-visible { text-decoration: underline; }
+  #crumbs .here { color: #d7dde5; padding: 0.15rem 0.2rem; }
   #crumbs .sep { color: #566072; padding: 0 0.15rem; }
   #list { padding: 0.4rem 0 2rem; }
   .row {
@@ -34,10 +32,15 @@
     border: none; border-bottom: 1px solid rgba(255,255,255,0.06);
     color: #d7dde5; font: inherit; text-align: left; text-decoration: none;
   }
-  button.row { cursor: pointer; }
+  a.row { cursor: pointer; }
   .row .icon { font-size: 1.2rem; flex: none; }
-  /* A unix directory (a place on disk), not one of aiza's folders (📁): a gray folder with >_ (the user's pick, 2026-11-27). */
-  .dir-icon { display: inline-block; flex: none; font-style: normal; width: 1.2em; height: 1.2em; vertical-align: -0.22em; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 6a2 2 0 0 1 2-2h5.5l2 2.5H20a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z' fill='%2364748b'/%3E%3Cpath d='M6.5 11.5l3 2.5-3 2.5' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M11.5 17h5' stroke='%23fff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+/* icons:begin -- made by tools/icon-table/gen_js.py; do not edit */
+:root {
+  --ic-database: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cellipse cx='12' cy='5' rx='9' ry='3'/%3E%3Cpath d='M3 5v14a9 3 0 0 0 18 0V5'/%3E%3Cpath d='M3 12a9 3 0 0 0 18 0'/%3E%3C/svg%3E");
+}
+/* icons:end */
+  /* A unix directory (a place on disk), not one of aiza's folders (📁): Lucide's database in the colour of the words around it (the user's pick, 2026-12-24; before: folder-tree, a gray folder with >_, both too like 📁). */
+  .dir-icon { display: inline-block; flex: none; font-style: normal; width: 1.2em; height: 1.2em; vertical-align: -0.22em; background-color: currentColor; -webkit-mask: var(--ic-database) center / contain no-repeat; mask: var(--ic-database) center / contain no-repeat; }
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #empty, #error { padding: 2rem 1rem; text-align: center; color: #8a96a3; }
   #error { color: #ea4335; display: none; }
@@ -49,9 +52,11 @@
 <div id="empty" style="display:none;" data-i18n="outbox.empty_folder">(空のフォルダです)</div>
 <div id="error"></div>
 <!-- Display language (the deployment notes). -->
+<script src="/agents/icons.js"></script>
 <script src="/agents/i18n.js"></script>
 <script>window.aizaI18n.apply(document.documentElement);</script>
 <script>
+  const OIco = window.aizaIcons;
   const qs = new URLSearchParams(location.search);
   const sessionId = qs.get("session") || "";
   const owner = qs.get("owner") || "";
@@ -91,12 +96,10 @@
     // attachments (images, other folders) that have nothing to do with
     // this one, so there is no reason to let this page wander up past it.
     const parts = dir ? dir.split("/") : [];
+    // a folder above: a link to it, stacked on Back (the deployment notes); where one is: its name only
     const mkCrumb = (label, targetDir, isLast) => {
-      const b = document.createElement("button");
-      b.textContent = label;
-      b.disabled = isLast;
-      if (!isLast) b.addEventListener("click", () => navigate(targetDir));
-      crumbsEl.appendChild(b);
+      if (isLast) { const s = document.createElement("span"); s.className = "here"; s.textContent = label; crumbsEl.appendChild(s); return; }
+      crumbsEl.appendChild(dirLink(targetDir, label));
     };
     mkCrumb(rootName || t("common.directory"), "", parts.length === 0);
     let acc = "";
@@ -110,15 +113,31 @@
     });
   }
 
-  function rowButton(icon, name, onClick) {
-    const b = document.createElement("button");
-    b.className = "row";
-    b.innerHTML = `<span class="icon"></span><span class="name"></span>`;
-    if (icon === "dir") b.querySelector(".icon").innerHTML = `<span class="dir-icon"></span>`; else b.querySelector(".icon").textContent = icon;
-    b.querySelector(".name").textContent = name;
-    b.addEventListener("click", onClick);
-    listEl.appendChild(b);
+  // This page at another folder: a real link (a new tab works); a plain click moves here, stacked on Back.
+  function dirHref(dir) {
+    const url = new URL(location.href);
+    url.searchParams.set("dir", dir);
+    return url.pathname + url.search;
   }
+  function dirLink(dir, label) {
+    const a = document.createElement("a");
+    a.href = dirHref(dir);
+    a.textContent = label;
+    a.addEventListener("click", (e) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      navigate(dir, true);
+    });
+    return a;
+  }
+  function rowDir(name, dir) {
+    const a = dirLink(dir, "");
+    a.className = "row";
+    a.innerHTML = `<span class="icon"><span class="dir-icon"></span></span><span class="name"></span>`;
+    a.querySelector(".name").textContent = name;
+    listEl.appendChild(a);
+  }
+  window.addEventListener("popstate", () => navigate(new URL(location.href).searchParams.get("dir") || ""));
 
   function rowLink(icon, name, href) {
     const a = document.createElement("a");
@@ -127,12 +146,12 @@
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     a.innerHTML = `<span class="icon"></span><span class="name"></span>`;
-    a.querySelector(".icon").textContent = icon;
+    a.querySelector(".icon").append(icon);
     a.querySelector(".name").textContent = name;
     listEl.appendChild(a);
   }
 
-  async function navigate(dir) {
+  async function navigate(dir, push) {
     listEl.innerHTML = "";
     emptyEl.style.display = "none";
     errorEl.style.display = "none";
@@ -154,10 +173,11 @@
     renderCrumbs(currentDir);
     const url = new URL(location.href);
     url.searchParams.set("dir", currentDir);
-    history.replaceState(null, "", url);
+    if (push && url.href !== location.href) history.pushState(null, "", url);
+    else history.replaceState(null, "", url);
 
     for (const name of r.subdirs) {
-      rowButton("dir", name, () => navigate(currentDir ? `${currentDir}/${name}` : name));
+      rowDir(name, currentDir ? `${currentDir}/${name}` : name);
     }
     for (const f of r.files) {
       const fileUrl = outboxFilesUrl(currentDir, f.name);
@@ -169,11 +189,16 @@
         // keep the plain <model-viewer> call unchanged.
         const isObj = f.name.toLowerCase().endsWith(".obj");
         const opts = isObj ? { type: "obj", mtl: f.mtl ? outboxFilesUrl(currentDir, f.mtl) : null } : null;
-        rowButton("🧊", f.name, () => window.open(viewerUrl(fileUrl, f.name, opts), "_blank"));
+        rowLink(OIco.ic(OIco.ICON.model3d, "🧊"), f.name, viewerUrl(fileUrl, f.name, opts));
       } else if (f.kind === "image") {
-        rowLink("🖼️", f.name, fileUrl);
+        rowLink(OIco.ic(OIco.ICON.image, "🖼️"), f.name, fileUrl);
+      } else if (/\.(md|markdown)$/i.test(f.name)) {
+        // readable (the deployment notes)
+        const p = new URLSearchParams({ session: sessionId, path: currentDir ? `${currentDir}/${f.name}` : f.name });
+        if (owner) p.set("owner", owner);
+        rowLink(OIco.ic(OIco.ICON.note, "📝"), f.name, `${window.aizaBase}/agents/md-view.html?${p}`);
       } else {
-        rowLink("📄", f.name, fileUrl);
+        rowLink(OIco.ic(OIco.ICON.file, "📄"), f.name, fileUrl);
       }
     }
     if (!r.subdirs.length && !r.files.length) emptyEl.style.display = "block";

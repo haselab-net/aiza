@@ -1,0 +1,9 @@
+[Unit]
+Description=aiza public demo: tell the operator about rooms used for long (aiza-demo-notify)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# DEMO_HOST and DEMO_NOTIFY_TO (whom to tell): the host's drop-in
+ExecStart=/usr/local/sbin/aiza-demo-notify
+TimeoutStartSec=10min

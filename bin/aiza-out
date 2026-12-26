@@ -1,19 +1,49 @@
 #!/usr/bin/env node
 // aiza-out -- outward actions from the Email box, each allowed by the user on one card (the deployment notes, 2026-11-20).
-// The user: 確認は本人のカード1回だけ。用意の段階では相手側に何も作らない。カードの中身と実行する中身をハッシュで照らす。
+// The user。用意の段階では相手側に何も作らない。カードの中身と実行する中身をハッシュで照らす。
 //
 //   aiza-out mail <gmail.py draft のオプション>     メール: --to --cc --bcc --subject --body-file --reply-to [--no-quote] --attach --from
 //   aiza-out trash <threadId>...                    メールをゴミ箱へ
 //   aiza-out slack   --channel-url <URL> [--channel <名前>] [--thread-ts <ts>] --text-file <ファイル> [--attach <ファイル>]...
 //                                                   スレッドへの返信: --thread-ts 1700000000.000100、またはスレッドの URL
 //                                                   (…/archives/<C>/p<ts>?thread_ts=<ts>)を --channel-url に
+//   aiza-out slack-reaction --message-url <投稿の固定URL> --emoji <絵文字名>   本人の許可後に1件だけ追加。解除・自動再送なし
 //   aiza-out discord --channel-url <URL> [--channel <名前>] --text-file <ファイル> [--attach <ファイル>]...
 //                                                   添付は 10 個・合わせて 25MB まで。用意の時に写しを取り、名前・大きさ・sha256 をカードに結ぶ
+//   aiza-out slackflow --channel-url <URL> [--channel <名前>] --workflow <名前> --fields-file <JSON> [--attach <ファイル>]...
+//   aiza-out slackflow --tab <CDP のタブ ID> [--channel <名前>]   AI が値を入れ終えたワークフローのモーダルを、そのまま送る(最後の送信だけがカード)
+//                                                   Slack のワークフロー(チャンネルのショートカット)を開き、モーダルの各項目に値を入れて送信する。
+//                                                   fields: [{"label": "項目の見出し", "value": "値"}, ...](モーダルの項目と同じ順・同じ見出し)。
+//                                                   実行の時にモーダルの項目が用意のときと違えば、送らずに止める。文字の項目だけ(選ぶ項目は止まる)。
+//                                                   --attach はモーダルの添付の欄(1つ)に入れる
 //   aiza-out form --url <URL> --fields-file <JSON> --submit <CSS>   fields: [{"selector", "value", "label"?}, ...]
 //                                                   (チェックボックスは value "true"/"false"、select は option の value)
+//                                                   [--file <CSS>=<ファイル>]... type=file の欄にファイルを入れる(Box のファイルリクエストなど)。
+//                                                   用意の時に写しを取り、名前・大きさ・sha256 をカードに結ぶ。画面にアップロードの完了(名前が出て進行の印が消える)を
+//                                                   見てから送信ボタンを押す。ファイルを送るフォームは早めの許可(form-plan)の形 1 のときだけ
+//   aiza-out form --tab <CDP のタブ ID> --submit <CSS>
+//                                                   もう埋めてあるタブのまま送る(サーバーとのやり取りで状態を持つページ、
+//                                                   ASP.NET WebForms など)。新しいタブは開かない。用意の時に、そのタブの URL・題・全部の欄
+//                                                   (見出し・name・種類・値)と押すボタンを読んでカードに結ぶ(パスワード欄と隠れた欄は
+//                                                   ハッシュだけ)。実行の時に同じタブ・同じ URL で読み直し、1つでも違えば送らずに止める。
+//                                                   タブは閉じない。タブ ID は curl -s $CDP/json/list の "id"
+//   aiza-out form-plan --url <URL> --want 1|2|3 --purpose-file <ファイル> [--fields-file <JSON> --submit <CSS>]
+//                                                   フォームの早めのカード(2026-12-10): 埋める前に、送り方を本人に選んでもらう。
+//                                                   1 最後に確かめる(今の形)/ 2 この中身で送ってよい(--fields-file の中身と同じなら
+//                                                   カードなし)/ 3 中身は見ずに送ってよい(この URL へ1回)。--want は AI の勧め(1 か 2)。
+//                                                   URL は https・443・クエリと # なし・IP でない名前。答えは aiza がこのセッションに知らせる
+//   aiza-out form --url <URL> --fields-file <JSON> --submit <CSS> --plan <早めのカードの id>
+//                                                   早めの許可(2・3)のとおりならカードなしで送る。違えば(中身・URL・期限・
+//                                                   共有の相手の番・パスワード欄・別のサイトへ送るフォーム・ファイルの欄・大事な番号の欄)
+//                                                   いつものカードになる
 //   aiza-out run <id>        本人が許可したものを実行する(一度だけ。カードのときと中身が違えば実行しない)
 //   aiza-out list            用意したものと、その後(許可を待つ・実行した・失敗)
 //   aiza-out cancel <id>     カードを取り下げる
+//
+// フォームを送ったあとの画面は、文字の先頭と画像を ~/.out/<id>/ の after.txt・after.png に残す(本人だけが読める)。
+// 7 日を過ぎた物は、次に aiza-out をどの用で使った時にも(mail・list・--help なども)消す。使わなければ残る。
+// パスワード・カード番号・ワンタイムの欄がある画面(枠の中も。中を調べられない枠がある時も)と、そういう欄を送った後は、
+// 画像を残さない。画面に文字で出た物(仮のパスワードなど)は after.txt に残る。URL はホスト名まで。
 //
 // 用意すると ~/.out/<id>/ に中身を置き(メールは送る形そのままの message.eml。Gmail には何も作らない)、aiza がチャットに
 // 許可のカードを出す。カードの「全文を見る」で、宛先・投稿先と中身の全部が見られる(本人だけ)。本人が許可すると aiza が
@@ -84,12 +114,29 @@ function newDir() {
   const id = 'o' + crypto.randomBytes(6).toString('hex'), d = path.join(OUT, id);
   fs.mkdirSync(d, { mode: 0o700 }); return { id, d };
 }
+// --file <CSS>=<path>: the selector may hold "=" (input[type=file]), so the split is the last "=" after which a file is
+function filePick(v) {
+  for (let i = v.lastIndexOf('='); i > 0; i = v.lastIndexOf('=', i - 1)) {
+    const p = v.slice(i + 1);
+    try { if (fs.statSync(p).isFile()) return { selector: v.slice(0, i), path: p }; } catch {}
+  }
+  die(`--file は <CSS>=<ファイル> の形(ファイルが無い): ${v}`);
+}
+function formFields(file) {
+  const fields = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return fields.map(f => ({ selector: String(f.selector), value: String(f.value ?? ''), label: String(f.label || '') }));
+}
 async function prepare(id, d, action) {
   const raw = Buffer.from(JSON.stringify({ v: 1, ...action, created: new Date().toISOString(), session: session() }, null, 1));
   fs.writeFileSync(path.join(d, 'action.json'), raw, { mode: 0o600, flag: 'wx' });
   const h = sha(raw);
   const r = await gate({ op: 'out-card', id, hash: h });
   if (!r.ok) die(`カードを出せませんでした: ${r.why}`, 1);
+  if (r.auto === true && action.kind === 'form') return runPlanned(id, d, raw, h, r.mode);
+  if (action.kind === 'form-plan') {
+    console.log(`早めのカードを出しました(${id})。本人の選び(1・2・3・許可しない)を aiza がこのセッションに知らせます。それまでフォームは送らないでください。`);
+    return;
+  }
   console.log(`用意しました(${id})。チャットに許可のカードを出しました。本人が許可すると「aiza-out run ${id}」の知らせが届きます。` +
     'それまで実行しないでください(Gmail・相手側には何も作っていません)。');
 }
@@ -108,6 +155,58 @@ async function cdpTab() {
   return { send, ev, close, leave };
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A tab that is already open (form --tab): attach to it, never open or close one.
+const TAB_RE = /^[0-9A-Fa-f]{16,64}$/;
+async function cdpAttach(tabId) {
+  const list = await fetch(CDP + '/json/list').then(r => r.json());
+  const t = list.find(x => x.id === tabId && x.type === 'page');
+  if (!t || !t.webSocketDebuggerUrl) throw new Error(`タブ ${tabId} が見つからない(閉じたか、別のタブにつながっている)`);
+  const ws = new WebSocket(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, CDP.replace(/^http/, 'ws')));
+  let n = 0; const pend = {}, tab = {};
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pend[m.id]) { pend[m.id](m); delete pend[m.id]; }
+    else if (m.method === 'Page.loadEventFired' && tab.onLoad) tab.onLoad(); };
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('タブにつなげない')); });
+  const send = (method, params = {}) => new Promise(r => { const i = ++n; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async js => (await send('Runtime.evaluate', { expression: js, returnByValue: true, awaitPromise: true })).result?.result?.value;
+  return Object.assign(tab, { send, ev, leave: () => { try { ws.close(); } catch {} } });
+}
+// What the tab holds now: its URL, its title, every input/select/textarea (label, name, id, type, value)
+// and the button. Values of password and hidden fields (__VIEWSTATE, ...) and very long ones are kept as a
+// sha256 and a length only: the card shows only that (the user, 2026-11-29), and nothing in ~/.out holds them.
+const VALUE_MAX = 2000;
+const SNAP = sel => `(()=>{
+  const txt = s => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, 300);
+  const lab = e => { let l = '';
+    if (e.id) { const x = document.querySelector('label[for="' + CSS.escape(e.id) + '"]'); if (x) l = x.innerText; }
+    if (!l && e.closest('label')) l = e.closest('label').innerText;
+    if (!l) l = e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.getAttribute('title') || '';
+    if (!l) { const c = e.closest('td,th'); const p = c && c.previousElementSibling; if (p) l = p.innerText; }
+    return txt(l); };
+  const kind = e => e.tagName === 'SELECT' ? (e.multiple ? 'select-multiple' : 'select') : e.tagName === 'TEXTAREA' ? 'textarea' : String(e.type || 'text').toLowerCase();
+  const val = e => { const k = kind(e);
+    if (k === 'checkbox' || k === 'radio') return (e.checked ? 'on' : 'off') + ':' + e.value;
+    if (k.startsWith('select')) return [...e.options].filter(o => o.selected).map(o => o.value + '=' + txt(o.text)).join('\\n');
+    if (k === 'file') return [...(e.files || [])].map(f => f.name + ' ' + f.size).join('\\n');
+    return String(e.value ?? ''); };
+  const fields = [...document.querySelectorAll('input,select,textarea')].filter(e => !['submit','button','image','reset'].includes(kind(e)))
+    .map(e => ({ label: lab(e), name: txt(e.name), id: txt(e.id), type: kind(e), value: val(e), disabled: !!e.disabled }));
+  const b = document.querySelector(${JSON.stringify(sel)});
+  const button = b ? { tag: b.tagName.toLowerCase(), text: txt(b.innerText || b.value || b.getAttribute('aria-label')), name: txt(b.name), id: txt(b.id), type: txt(b.type) } : null;
+  return { url: location.href, title: txt(document.title), fields, button };
+})()`;
+function sealed(snap) {
+  // the value a card may show, or only its hash
+  return { url: snap.url, title: snap.title, button: snap.button, fields: snap.fields.map(f => {
+    const { value, ...rest } = f;
+    if (f.type === 'password' || f.type === 'hidden' || value.length > VALUE_MAX) return { ...rest, value_sha256: sha(value), value_len: value.length };
+    return { ...rest, value };
+  }) };
+}
+async function readTab(tab, submit) {
+  const snap = await tab.ev(SNAP(submit));
+  if (!snap || !Array.isArray(snap.fields)) throw new Error('タブの中身を読めない');
+  return sealed(snap);
+}
 async function waitFor(tab, js, ms = 20000) { const end = Date.now() + ms; while (Date.now() < end) { if (await tab.ev(js)) return true; await sleep(500); } return false; }
 const key = async (tab, k, code, vk, mod = 0) => { for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: vk, modifiers: mod }); };
 // 投稿: チャンネルを開き、入力欄にそのままの文を入れて Enter。改行は Shift+Enter。最後のメッセージに文の始めが出たかを見る
@@ -125,6 +224,133 @@ const LAST = (kind, a) => kind === 'slack'
   : `(()=>{const m=[...document.querySelectorAll('[id^="message-content-"]')];return m.length?m[m.length-1].innerText:''})()`;
 // Slack の宛先: workspace の …/archives/<C>[/p<ts>][?thread_ts=<ts>](…/messages/<C> も)か app.slack.com/client/<T>/<C>[/thread/<C>-<ts>]
 const TS_RE = /^\d{9,10}\.\d{6}$/;
+function slackWorkspace(url) {
+  if (typeof url !== 'string' || !/^https:\/\/[a-z0-9-]+\.slack\.com\//.test(url) || /[\s\\#]/.test(url)) return '';
+  let u; try { u = new URL(url); } catch { return ''; }
+  if (u.href !== url || u.username || u.password || u.port) return '';
+  if (u.hostname === 'app.slack.com') {
+    const m = u.pathname.match(/^\/client\/([TE][A-Z0-9]+)\/[CDG][A-Z0-9]+(?:\/|$)/);
+    return m ? m[1] : '';
+  }
+  return /^(?!www\.|api\.|auth\.|signin\.|help\.|status\.|files\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.slack\.com$/.test(u.hostname) ? u.hostname : '';
+}
+function reactionTarget(url, emoji) {
+  const workspace = slackWorkspace(url);
+  const m = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/([CDG][A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?thread_ts=(\d{10}\.\d{6})&cid=\1)?$/.exec(url);
+  if (!workspace || !m || typeof emoji !== 'string' || /[^a-z0-9_+-]/.test(emoji) || !emoji || emoji.length > 64) throw new Error('投稿の固定URLと絵文字名を確かめてください');
+  return { workspace, channel: m[1], ts: m[2] + '.' + m[3], thread: m[4] || '', emoji };
+}
+function slackSignIn(href, workspace, active = false) {
+  let u; try { u = new URL(href); } catch { return false; }
+  return !!workspace && u.protocol === 'https:' && !u.port && !u.username && !u.password &&
+    (u.hostname === workspace || (active && ['slack.com','app.slack.com'].includes(u.hostname))) &&
+    /^\/(?:signin|sign_in|workspace-signin|ssb\/signin)(?:\/|$)/.test(u.pathname);
+}
+async function checkSlackBeforeCard(url) {
+  const workspace = slackWorkspace(url);
+  if (!workspace) die('Slack のワークスペースを確認できる URL が必要です');
+  // Inspect existing page URLs only. Never open a tab or navigate before approval.
+  if (!workspace.endsWith('.slack.com') || !fs.existsSync(SVC_TAB)) return;
+  try {
+    const { base } = await (await import(SVC_TAB)).svcBase();
+    const tabs = await fetch(base + '/json/list', { redirect: 'error', signal: AbortSignal.timeout(1500) }).then(r => r.json());
+    const pages = tabs.filter(t => t.type === 'page' && typeof t.url === 'string');
+    if (pages.some(t => slackSignIn(t.url, workspace)) &&
+        !pages.some(t => t.url.startsWith('https://app.slack.com/client/') ||
+          (t.url.startsWith('https://' + workspace + '/') && !slackSignIn(t.url, workspace))))
+      die('Slack ' + workspace + ' のログイン画面が開いています。再ログイン後に用意してください。カードは作成していません', 1);
+  } catch { /* Unknown until the approved run. */ }
+}
+async function slackFailure(tab, error, workspace) {
+  const out = await tab.ev('location.href').then(url => slackSignIn(url, workspace, true)).catch(() => false);
+  const expired = !out && await tab.ev('["https://app.slack.com","https://slack.com",' + JSON.stringify('https://' + workspace) +
+    '].includes(location.origin) && !!document.querySelector(\'[data-qa="signin_form"],[data-qa="signed_out"],[data-qa="session_expired"]\')').catch(() => false);
+  if (out || expired) error.message = 'ログインが切れています。対象のワークスペースに再ログインしてください';
+}
+
+// Evaluate in the tab. Recheck location and the exact permalink in the same turn as every click.
+function reactionStep(t, action) {
+  if (location.origin !== 'https://app.slack.com' || location.pathname !== t.path) return 'wrong';
+  const visible = e => e.getClientRects().length && !e.closest('[hidden],[aria-hidden="true"]');
+  const all = (root, selector) => [...root.querySelectorAll(selector)].filter(visible);
+  // An active workspace header (never message content) must bind this host to the client team.
+  const team = location.pathname.split('/')[2];
+  const heads = all(document, '[data-qa="team_menu"],[data-qa="workspace_menu"],[data-qa="team_switcher_item"][aria-current="true"]')
+    .filter(h => !h.closest('[data-item-key]'));
+  const bindings = heads.flatMap(h => {
+    if (h.getAttribute('data-team-id') !== team) return [];
+    const domains = [];
+    const domain = h.getAttribute('data-team-domain');
+    if (domain) domains.push(domain + '.slack.com');
+    for (const a of all(h, 'a[href]')) {
+      let u; try { u = new URL(a.href); } catch { continue; }
+      if (u.origin === 'https://' + u.hostname && !u.username && !u.password && u.pathname === '/' && !u.search && !u.hash)
+        domains.push(u.hostname);
+    }
+    return domains;
+  });
+  if (!bindings.length || bindings.some(host => host !== t.workspace)) return 'wrong';
+  const rows = all(document, '[data-item-key]').filter(e => e.getAttribute('data-item-key') === t.ts);
+  if (rows.length !== 1) return 'unknown';
+  const row = rows[0];
+  const stamps = all(row, 'a.c-timestamp[href],a[data-qa="message_timestamp"][href]')
+    .filter(a => a.closest('[data-item-key]') === row &&
+      !a.closest('[data-qa="message-text"],.c-message_kit__blocks,.c-message_attachment'));
+  if (stamps.length !== 1 || stamps[0].href.split('?')[0] !== t.link) return 'unknown';
+  const buttons = all(row, 'button.c-reaction,button[data-qa="reaction"]');
+  if (buttons.some(b => b.closest('[data-item-key]') !== row)) return 'unknown';
+  const emojiOf = b => b.getAttribute('data-emoji-name') || b.querySelector('[data-stringify-emoji]')?.getAttribute('data-stringify-emoji')?.replace(/^:|:$/g, '') || '';
+  if (buttons.some(b => !emojiOf(b))) return 'unknown';
+  const match = buttons.filter(b => emojiOf(b) === t.emoji);
+  if (match.length > 1) return 'unknown';
+  const b = match[0];
+  const enabled = e => !e.disabled && e.getAttribute('aria-disabled') !== 'true';
+  if (b) {
+    if (b.getAttribute('aria-pressed') === 'true') return 'present';
+    if (action !== 'add' || b.getAttribute('aria-pressed') !== 'false' || !enabled(b)) return 'unknown';
+    b.click();
+    return 'clicked';
+  }
+  // For a new emoji require the message's own picker and an explicitly unselected choice.
+  const add = all(row, 'button[data-qa="add_reaction"],button[data-qa="add_reaction_button"]');
+  if (add.length !== 1 || add[0].closest('[data-item-key]') !== row || !enabled(add[0])) return 'unknown';
+  if (action === 'add' && add[0].getAttribute('aria-expanded') === 'false') {
+    add[0].click();
+    return 'picker';
+  }
+  if (action !== 'choose' || add[0].getAttribute('aria-expanded') !== 'true') return 'unknown';
+  const picker = document.getElementById(add[0].getAttribute('aria-controls') || '');
+  if (!picker || !visible(picker)) return 'unknown';
+  const choices = all(picker, 'button[data-emoji-name]').filter(e => emojiOf(e) === t.emoji);
+  if (choices.length !== 1 || !enabled(choices[0]) || choices[0].getAttribute('aria-pressed') !== 'false') return 'unknown';
+  choices[0].click();
+  return 'clicked';
+}
+async function reactSlack(a) {
+  const t = reactionTarget(a.message_url, a.emoji);
+  const tab = await svcPostTab('slack', a.message_url);
+  try {
+    await tab.send('Page.navigate', { url: a.message_url + (t.thread ? '&' : '?') + 'skip_today=1' });
+    t.link = a.message_url.split('?')[0];
+    if (!await waitFor(tab, 'location.origin==="https://app.slack.com" && [...document.querySelectorAll("a.c-timestamp[href],a[data-qa=message_timestamp][href]")].some(a=>a.href.split("?")[0]===' + JSON.stringify(t.link) + ')', 30000))
+      throw new Error('対象の投稿を確認できません');
+    t.path = await tab.ev('location.pathname');
+    const parts = String(t.path).split('/');
+    if (parts[1] !== 'client' || !/^[TE][A-Z0-9]+$/.test(parts[2]) || parts[3] !== t.channel ||
+        (t.thread ? parts.slice(4).join('/') !== 'thread/' + t.channel + '-' + t.thread : parts.length !== 4))
+      throw new Error('対象のチャンネルまたはスレッドを確認できません');
+    const step = op => '(' + reactionStep.toString() + ')(' + JSON.stringify(t) + ',' + JSON.stringify(op) + ')';
+    let result = await tab.ev(step('add'));
+    if (result === 'picker') { await sleep(500); result = await tab.ev(step('choose')); }
+    if (result === 'present') throw new Error('本人の同じリアクションが既にあります。変更しません');
+    if (result !== 'clicked') throw new Error('対象投稿または本人のリアクション状態を確認できません');
+    if (!await waitFor(tab, step('check') + '==="present"', 6000)) throw new Error('追加結果が不明です。画面で確認してください');
+    return 'Slack ' + t.workspace + ' に :' + t.emoji + ': を追加しました';
+  } catch (e) { await slackFailure(tab, e, t.workspace); throw e; }
+  finally { await tab.close(); }
+}
+
+
 function slackTarget(u) {
   let x; try { x = new URL(u); } catch { return {}; }
   const c = x.pathname.match(/^\/client\/([TE][A-Z0-9]+)\/([CDG][A-Z0-9]+)(?:\/thread\/[CDG][A-Z0-9]+-(\d{9,10}\.\d{6}))?/);
@@ -149,11 +375,25 @@ async function openSlack(tab, a) {
     if (!t.channel) throw new Error('スレッドのチャンネルが URL から分からない');
     await tab.send('Page.navigate', { url: `https://app.slack.com/client/${team}/${t.channel}/thread/${t.channel}-${a.thread_ts}` });
   } else if (!t.channel || t.team) await tab.send('Page.navigate', { url: a.channel_url });
+  return team;
 }
+// The thread's list to its first ('top') or newest ('end') post: Slack draws only the rows near the view, and a long
+// thread goes to its newest by itself after it opened -- its first post is then not in the page (2026-12-25).
+const threadScroll = to => `(()=>{const p=document.querySelector('${THREAD_PANE}'),row=p&&p.querySelector('[data-item-key]');` +
+  `for(let e=row&&row.parentElement;e&&p.contains(e);e=e.parentElement)if(e.scrollHeight>e.clientHeight+4&&/auto|scroll/.test(getComputedStyle(e).overflowY)){` +
+  `e.scrollTop=${to === 'top' ? '0' : 'e.scrollHeight'};return true}return false})()`;
+// what was there when the thread's first post was not: the kind of page, and counts -- nothing of the posts
+const threadSeen = a => `(()=>{const p=[...document.querySelectorAll('${THREAD_PANE}')],n=p.length?p[0].querySelectorAll('[data-item-key]').length:0;` +
+  `const at=location.origin!=='https://app.slack.com'?'Slack の外':location.pathname.endsWith('-${a.thread_ts}')?'スレッド':/\\/thread\\//.test(location.pathname)?'別のスレッド':'チャンネル';` +
+  `return '枠 '+(p.length?'あり':'なし')+(p.length>1?'('+p.length+')':'')+'、枠の中の投稿の行 '+n+'、ページは'+at+(document.hidden?'、タブは後ろ':'')})()`;
 // the thread's pane shows its first message (data-item-key = its ts); "also send to the channel" stays off
 async function checkThread(tab, a) {
-  if (!await waitFor(tab, `!!document.querySelector('${THREAD_PANE} [data-item-key="${a.thread_ts}"], ${THREAD_PANE} [data-msg-ts="${a.thread_ts}"]')`, 15000))
-    throw new Error(`スレッド ${a.thread_ts} が開かない(スレッドの URL・ts を確かめて)`);
+  const root = `!!document.querySelector('${THREAD_PANE} [data-item-key="${a.thread_ts}"], ${THREAD_PANE} [data-msg-ts="${a.thread_ts}"]')`;
+  const end = Date.now() + 15000;
+  for (; !await tab.ev(root); await sleep(500)) {
+    if (Date.now() > end) throw new Error(`スレッド ${a.thread_ts} が開かない(スレッドの URL・ts を確かめて。止まった時: ${await tab.ev(threadSeen(a))})`);
+    await tab.ev(threadScroll('top'));
+  }
   const cb = `document.querySelector('${THREAD_PANE} input[type=checkbox][data-qa="threads_footer_broadcast_checkbox"], ${THREAD_PANE} [data-qa="threads_footer_broadcast_checkbox"] input[type=checkbox]')`;
   if (await tab.ev(`(()=>{const c=${cb};return !!c&&c.checked})()`)) {
     await tab.ev(`(${cb}).click()`); await sleep(300);
@@ -166,16 +406,59 @@ async function checkThread(tab, a) {
 const MARK = '\u0001';
 // Slack's <@U…> becomes a <ts-mention data-id="U…"> part of the box (slackMention below).
 const MENTION_RE = /<(?:@[!&]?|#|a?:\w+:)\d+>|<@[UW][A-Z0-9]{2,}>/g;
-const composerText = box => `(()=>{const e=${box};if(!e)return '';const c=e.cloneNode(true);` +
+// Discord shows a Unicode emoji typed into the box as an image (<img alt="🗄">,
+// in a void part of the editor), not as text (2026-12-02: a text with 🗄 / 🤖 /
+// 🌳 stopped here). Only an image whose alt is nothing but an emoji is put back
+// as that emoji -- any other image stays out of the text, so it still differs.
+// U+FE0F (the emoji form) is dropped on both sides: the box may add or drop it.
+const EMOJI_ALT = '^(?:\\p{Extended_Pictographic}|\\p{Regional_Indicator})(?:\\p{Extended_Pictographic}|\\p{Regional_Indicator}|\\p{Emoji_Modifier}|\\uFE0F|\\u200D|\\u20E3)*$';
+const composerText = box => `(()=>{const e=${box};if(!e)return '';const c=e.cloneNode(true);const em=new RegExp(${JSON.stringify(EMOJI_ALT)},'u');` +
+  `c.querySelectorAll('img[alt]').forEach(i=>{if(!em.test(i.alt))return;const v=i.closest('[data-slate-void]');` +
+  `(v&&c.contains(v)&&!v.textContent.replace(/[\\s\\uFEFF]/g,'')?v:i).replaceWith(i.alt)});` +
   `c.querySelectorAll('[data-slate-void], ts-mention').forEach(v=>v.replaceWith('\\u0001'));c.style.position='fixed';c.style.left='-9999px';` +
   `document.body.appendChild(c);const t=c.innerText;c.remove();return t})()`;
-const norm = s => String(s || '').replace(/\uFEFF/g, '').replace(MENTION_RE, MARK).replace(/\s+/g, '');
+const norm = s => String(s || '').replace(/[\uFEFF\uFE0F]/g, '').replace(MENTION_RE, MARK).replace(/\s+/g, '');
+// Emptied with keys, Ctrl+A then Backspace (2026-12-03): the box emptied by script (execCommand)
+// came back as Discord's draft after a reload; the keys go through the editor, and its draft is
+// empty too.
+const boxLen = box => `(()=>{const e=${box};return e?e.innerText.replace(/[\\s\\uFEFF]/g,'').length:0})()`;
 const clearComposer = async (tab, box) => {
-  await tab.ev(`(()=>{const e=${box};if(!e)return 0;e.focus();document.execCommand('selectAll');return 1})()`);
-  await key(tab, 'Backspace', 'Backspace', 8);
-  await sleep(300);
-  return !await tab.ev(`(()=>{const e=${box};return e?e.innerText.trim().length:0})()`);
+  if (!await tab.ev(`(()=>{const e=${box};if(!e)return 0;e.focus();return 1})()`)) return true;
+  for (let i = 0; i < 3 && await tab.ev(boxLen(box)); i++) {
+    for (const type of ['keyDown', 'keyUp'])
+      await tab.send('Input.dispatchKeyEvent', { type, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2, ...(type === 'keyDown' ? { commands: ['selectAll'] } : {}) });
+    await key(tab, 'Backspace', 'Backspace', 8);
+    await sleep(300);
+  }
+  return !await tab.ev(boxLen(box));
 };
+// Our own posted text left in the box as a draft (2026-11-27・12-03: Discord kept the copy of a
+// text it had sent and showed it again on the next open, and every post after it stopped on
+// 「書きかけの文がある」, also other sessions' -- they share the box's browser). What is in the box
+// is taken out only when it is the very text of a post that went out (~/.out, result ok); a
+// person's own words stay, and the post stops as before.
+function postedBefore(kind, typedNorm) {
+  if (!typedNorm) return false;
+  let ids = []; try { ids = fs.readdirSync(OUT).filter(x => ID_RE.test(x)); } catch { return false; }
+  for (const id of ids) {
+    try {
+      const res = JSON.parse(fs.readFileSync(path.join(OUT, id, 'result.json')));
+      if (!res || res.ok !== true) continue;
+      const a = JSON.parse(fs.readFileSync(path.join(OUT, id, 'action.json')));
+      if (a.kind === kind && typeof a.text === 'string' && norm(a.text) === typedNorm) return true;
+    } catch {}
+  }
+  return false;
+}
+// After a post: the box empty, and still empty when the channel is opened again (no draft).
+async function noDraft(tab, box, url) {
+  await clearComposer(tab, box);
+  await tab.send('Page.navigate', { url });
+  if (!await waitFor(tab, `!!${box}`, 30000)) return '入力欄が見つからない';
+  await sleep(1500);
+  if (!await tab.ev(boxLen(box))) return '';
+  return await clearComposer(tab, box) ? '' : '入力欄に下書きが残った';
+}
 // Slack: <@U…> typed into the box stays as those characters (2026-11-24): type "@" + the
 // member's name (from the page's own saved state, no API), and click the
 // completion whose picture is that member's (its URL has "-U…-"). The box then
@@ -211,8 +494,12 @@ async function slackMention(tab, box, uid) {
 // went out). Wait, with the tab open, for a new message with the text, a real ts,
 // nothing pending and every file's name; if it stays pending, leave the tab open.
 const slackItems = a => `[...document.querySelectorAll('[data-item-key]')].filter(e=>e.closest('[data-qa="slack_kit_list"]')&&!!e.closest('${THREAD_PANE}')===${!!a.thread_ts})`;
+// A row that was only not drawn before the send (Slack draws those in view) is older than the newest one seen
+// then: not ours. Its ts is compared as [seconds, the rest], a number would lose the last digits.
 async function slackSent(tab, a, atts, before, head) {
-  const js = `(()=>{const before=new Set(${JSON.stringify(before)});const it=${slackItems(a)}.filter(e=>!before.has(e.getAttribute('data-item-key'))&&e.innerText.replace(/\\s+/g,'').includes(${JSON.stringify(head)})).pop();` +
+  const js = `(()=>{const seen=${JSON.stringify(before)},before=new Set(seen);` +
+    `const p=k=>/^\\d+\\.\\d+$/.test(k)?k.split('.').map(Number):null,newer=(x,y)=>x[0]-y[0]||x[1]-y[1];` +
+    `const last=seen.map(p).filter(Boolean).sort(newer).pop()||[0,0],old=k=>{const t=p(k);return !!t&&newer(t,last)<=0};const it=${slackItems(a)}.filter(e=>!before.has(e.getAttribute('data-item-key'))&&!old(e.getAttribute('data-item-key'))&&e.innerText.replace(/\\s+/g,'').includes(${JSON.stringify(head)})).pop();` +
     `if(!it)return 'none';const k=it.getAttribute('data-item-key');` +
     `if(!/^\\d+\\.\\d+$/.test(k)||it.querySelector('.c-message_kit__resend, .c-pending_files, [data-qa^="pending_file"]'))return 'pending';` +
     `const t=it.innerText+' '+[...it.querySelectorAll('[aria-label],a[href]')].map(e=>(e.getAttribute('aria-label')||'')+' '+decodeURIComponent(e.getAttribute('href')||'')).join(' ');` +
@@ -220,7 +507,7 @@ async function slackSent(tab, a, atts, before, head) {
     `const n=it.querySelectorAll('[data-qa="message_file_link"]').length;return n>${atts.length}?'extra:'+n:'ok:'+k})()`;
   const end = Date.now() + (atts.length ? 600000 : 60000);
   let st = 'none';
-  while (Date.now() < end) { st = String(await tab.ev(js)); if (st.startsWith('ok:')) return st.slice(3); if (st.startsWith('extra:')) break; await sleep(1000); }
+  while (Date.now() < end) { if (a.thread_ts) await tab.ev(threadScroll('end')); st = String(await tab.ev(js)); if (st.startsWith('ok:')) return st.slice(3); if (st.startsWith('extra:')) break; await sleep(1000); }
   if (st === 'pending') { const e = new Error('送信中のまま終わらない(タブは開いたまま残した。画面で確かめて)'); e.keepOpen = true; throw e; }
   if (st.startsWith('files:')) throw new Error(`送ったメッセージに添付 ${st.slice(6)} が見えない(画面で確かめて)`);
   if (st.startsWith('extra:')) throw new Error(`送ったメッセージの添付が ${st.slice(6)} 個で、用意した ${atts.length} 個より多い(画面で確かめて)`);
@@ -275,18 +562,57 @@ async function attach(tab, scope, d, atts) {
   for (const x of atts) if (!await waitFor(tab, `(()=>{const t=${files};return t.includes(${JSON.stringify(x.name)})||t.includes(${JSON.stringify(x.name.replace(/ /g, '_'))})})()`, 30000))
     throw new Error(`入力欄に添付 ${x.name} が出ない`);
 }
+// the browser not there: nothing was tried (the same 許可 may run again)
+const openTab = () => cdpTab().catch(e => { throw Object.assign(new Error(`ブラウザにつなげない(${e.message || e})`), { beforeSend: true }); });
+// Discord・Slack (2026-12-10): the box browser's tab for the service (svc-tab), kept open, moving inside
+// the page and never to another site; without svc-tab, a tab of our own as before
+const SVC_TAB = '/opt/sandbox-shared/tools/bin/svc-tab.mjs';
+async function svcPostTab(kind, url) {
+  let lib;
+  try { lib = await import(SVC_TAB); } catch { return openTab(); }
+  if (!lib.onSite || !lib.onSite(kind, url)) return openTab();       // not the service's own site (a test page)
+  let t, c;
+  try {
+    // the service's lock, held from here until the post ends (漏洩対策 M-a: a read never moves the tab between
+    // our move and our send); Discord's move checks the channel drawn (M-b) and stops before the send if not
+    t = await lib.svcTab(kind);
+    c = await lib.svcConnect(t.base, t.target);
+    const st = lib.svcLoginState ? await lib.svcLoginState(c, kind) : (await lib.svcLoggedOut(c, kind) ? 'out' : 'in');
+    if (st === 'unknown') throw new Error('画面が描かれず、ログインしているか確かめられない(ブラウザの立ち上げ直しの最中かも。少し待ってもう一度)');
+    if (st !== 'in') throw new Error(lib.svcLoginNotice(kind));
+    lib.svcLoginOk(kind);
+  } catch (e) {
+    if (c) c.close();
+    if (t) t.release();
+    throw Object.assign(new Error(`ブラウザにつなげない(${e.message || e})`), { beforeSend: true });
+  }
+  const send = (method, params = {}) => method === 'Page.navigate' ? lib.svcGo(c, kind, params.url, t.resident, { strict: true }).then(() => ({})) : c.call(method, params).then(result => ({ result }));
+  const done = () => { c.close(); t.release(); };     // the tab stays open
+  return { send, ev: c.ev, close: async () => { if (lib.svcPersist) await lib.svcPersist(c, kind); done(); }, leave: done };
+}
 async function post(kind, a, d) {
-  const tab = await cdpTab();
+  const tab = await svcPostTab(kind, a.channel_url);
   const box = COMPOSER(kind, a), scope = scopeOf(kind, a);
   let dirty = false;   // we put text in the box and it has not been sent
   let attached = false; // files are in the box and have not been sent
   let keepOpen = false; // a Slack message still sending: closing the tab would stop it
+  let sending = false;  // the send itself began (Enter, the send button): from here, whether it went out is not known
   try {
-    if (kind === 'slack') await openSlack(tab, a); else await tab.send('Page.navigate', { url: a.channel_url });
+    let targetPath;
+    if (kind === 'slack') {
+      const team = await openSlack(tab, a), { channel } = slackTarget(a.channel_url);
+      if (!team || !channel) throw new Error('対象のワークスペースとチャンネルを確認できません');
+      targetPath = '/client/' + team + '/' + channel + (a.thread_ts ? '/thread/' + channel + '-' + a.thread_ts : '');
+    } else await tab.send('Page.navigate', { url: a.channel_url });
+    if (kind === 'slack') await tab.send('Page.bringToFront');      // behind another tab its list is not drawn as it moves
     if (!await waitFor(tab, `!!${box}`, 30000)) throw new Error('入力欄が見つからない(ログインやチャンネルを確かめて)');
     await sleep(1500);
     if (a.thread_ts) await checkThread(tab, a);
-    if (await tab.ev(`(${box}).innerText.trim().length`)) throw new Error('入力欄に書きかけの文がある(消さずに止めた)');
+    if (await tab.ev(`(${box}).innerText.trim().length`)) {
+      // the copy of one of our own posts that went out: taken out with keys, and on we go
+      if (!postedBefore(kind, norm(await tab.ev(composerText(box))))) throw new Error('入力欄に書きかけの文がある(消さずに止めた)');
+      if (!await clearComposer(tab, box)) throw new Error('入力欄に前に投稿した文の写しが残り、消せない(送らずに止めた)');
+    }
     if (kind === 'slack') {
       await tab.send('Page.bringToFront'); await closeTips(tab);
       if (await tab.ev(boxFiles(scope))) throw new Error('入力欄に前の添付が残っている(消さずに止めた。画面で取り除いて)');
@@ -311,13 +637,67 @@ async function post(kind, a, d) {
     // stayed in the box, 2026-11-20): press its send button. Discord sends on Enter.
     if (kind === 'slack') {
       const btn = `document.querySelector('${scope}[data-qa="texty_send_button"]')`;
-      if (a.thread_ts) await checkThread(tab, a);
-      var before = await tab.ev(`${slackItems(a)}.map(e=>e.getAttribute('data-item-key'))`);
+      // the button is off by disabled or (2026-12-19) by aria-disabled="true"
+      const on = `(b=>!!b&&!b.disabled&&b.getAttribute('aria-disabled')!=='true')`;
+      const rows = `${slackItems(a)}.map(e=>e.getAttribute('data-item-key'))`;
+      var before = [];
+      if (a.thread_ts) {      // its newest posts too, where this one will come; then back to its first
+        // (the rows come a moment after the scroll: until none new came for 2 s, 12 s at most)
+        const seen = new Set(), until = Date.now() + 12000;
+        for (let quiet = Date.now(); Date.now() < until && Date.now() - quiet < 2000;) {
+          await tab.ev(threadScroll('end')); await sleep(300);
+          const n = seen.size;
+          for (const k of await tab.ev(rows) || []) seen.add(k);
+          if (seen.size > n || !n) quiet = Date.now();
+        }
+        before = [...seen];
+        await checkThread(tab, a);
+      }
+      before = before.concat(await tab.ev(rows) || []);
       // with files, the button stays disabled until they are uploaded
-      await waitFor(tab, `(()=>{const b=${btn};return !!b&&!b.disabled})()`, atts.length ? 120000 : 3000);
-      if (!await tab.ev(`(()=>{const b=${btn};if(!b||b.disabled)return false;b.click();return true})()`))
-        throw new Error('送信のボタンが見つからない・押せない(入力欄に文が残っている)');
-    } else await key(tab, 'Enter', 'Enter', 13);
+      await waitFor(tab, `${on}(${btn})`, atts.length ? 120000 : 3000);
+      // Checked again in the same step as the click (監査の設計条件 2026-12-19): the page, and for a thread its pane
+      // showing the thread's first message, "also send to the channel" off; the box holding the text as read just
+      // now; the button on. Slack drops /thread/… from the path while the thread's pane is open (2026-12-19), so a
+      // thread's page is its own path or its channel's. Each miss says which.
+      const chanPath = targetPath.replace(/\/thread\/.*$/, '');
+      // 監査 設計合意 (2026-12-19), Slack's thread pane as seen on 2026-12-19: one shown pane P; its parent is the
+      // list item keyed by the thread's ts whose message is the thread's root (c-message_kit__thread_message--root) --
+      // one, and no other root shown; the reply box C is P's one shown reply_container, its text box E, its own
+      // "also send" checkbox (native, unchecked) and its own send button, each the one shown in C. A channel's post:
+      // P = C = the one shown message_input_container outside any thread pane. "Shown": a size, and no display:none or
+      // visibility:hidden up to the page.
+      const vis = `(x=>{const r=x.getBoundingClientRect();if(!(r.width>0&&r.height>0))return false;` +
+        `for(let n=x;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden')return false}return true})`;
+      const shown = (root, sel) => `[...${root}.querySelectorAll(${JSON.stringify(sel)})].filter(${vis})`;
+      const pane = a.thread_ts ? `[...document.querySelectorAll('${THREAD_PANE}')].filter(${vis})`
+        : `[...document.querySelectorAll('[data-qa="message_input_container"]')].filter(x=>${vis}(x)&&!x.closest('${THREAD_PANE}'))`;
+      const pBox = 'E';
+      const pick = `const ps=${pane};if(ps.length!==1)return 'pane';const P=ps[0];` +
+        (a.thread_ts
+          ? `{const it=${shown('P', `[data-qa="virtual-list-item"][data-item-key="${a.thread_ts}"]`)};if(it.length!==1)return 'thread';` +
+            `const roots=${shown('P', '[data-qa="message_container"].c-message_kit__thread_message--root')};` +
+            `if(roots.length!==1||!it[0].contains(roots[0]))return 'thread'}` +
+            `const cs=${shown('P', '[data-qa="reply_container"]')};if(cs.length!==1)return 'box';const C=cs[0];`
+          : `const C=P;`) +
+        `const es=${shown('C', '[data-qa="message_input"] [contenteditable="true"]')};if(es.length!==1||${shown('P', '[contenteditable="true"]')}.length!==1)return 'box';const E=es[0];` +
+        (a.thread_ts ? `{const cb=${shown('C', 'input[type=checkbox][data-qa="threads_footer_broadcast_checkbox"]')};if(cb.length!==1||cb[0].checked!==false)return 'broadcast'}` : '');
+      const NOT_CLICKED = ['page', 'pane', 'thread', 'box', 'broadcast', 'text', 'button'];
+      sending = true;     // from here a lost or odd answer may hide a click: not known, never sent again
+      const why = await tab.ev(`(()=>{if(location.origin!=='https://app.slack.com')return 'page';` +
+        `const p=location.pathname;if(p!==${JSON.stringify(targetPath)}&&!(${!!a.thread_ts}&&p===${JSON.stringify(chanPath)}))return 'page';` +
+        pick +
+        `if(${composerText(pBox)}!==${JSON.stringify(typed)})return 'text';` +
+        `const bs=${shown('C', '[data-qa="texty_send_button"]')};if(bs.length!==1||!${on}(bs[0]))return 'button';bs[0].click();return 'ok'})()`);
+      if (why !== 'ok') {
+        if (NOT_CLICKED.includes(why)) sending = false;   // answered with a known reason: nothing was clicked
+        throw new Error({ page: `送る前にページが対象のチャンネル・スレッドでなくなった(${String(await tab.ev('location.pathname')).slice(0, 80)})`,
+          pane: a.thread_ts ? '見えているスレッドの欄がちょうど 1 つでない' : '見えている入力欄がちょうど 1 つでない',
+          thread: 'スレッドの欄に対象のスレッドの親の投稿がちょうど 1 つ出ていない', box: '入力欄がちょうど 1 つに決まらない(チャンネルに未参加なら参加して)',
+          broadcast: '「以下にも投稿する」の欄がちょうど 1 つ無いか、入っている',
+          text: '入力欄の文が読んだときから変わった', button: '送信のボタンが見つからない・押せない' }[why] || `送れたか分からない(${String(why).slice(0, 40)})。送り直さない`);
+      }
+    } else { sending = true; await key(tab, 'Enter', 'Enter', 13); }
     if (!await waitFor(tab, `!(${box}) || !(${box}).innerText.trim()`, 10000))
       throw new Error('入力欄に文が残っている(送れていない。入力欄を画面で確かめて)');
     dirty = false; attached = false;
@@ -334,8 +714,12 @@ async function post(kind, a, d) {
       const js = `(()=>{const m=[...document.querySelectorAll('li[id^="chat-messages-"]')];const l=m[m.length-1];if(!l)return false;const t=l.innerText+' '+[...l.querySelectorAll('a[href]')].map(e=>decodeURIComponent(e.href)).join(' ');return t.includes(${JSON.stringify(x.name)})||t.includes(${JSON.stringify(x.name.replace(/ /g, '_'))})})()`;
       if (!await waitFor(tab, js, 60000)) throw new Error(`送ったあとの画面に添付 ${x.name} が見えない(文は送った。添付を画面で確かめて)`);
     }
-    return atts.length ? `投稿した(添付 ${atts.length} 個)` : '投稿した';
+    // Discord: no draft left behind (opened again: the box empty, else emptied with keys)
+    const left = await noDraft(tab, box, a.channel_url).catch(e => String(e.message || e));
+    const done = atts.length ? `投稿した(添付 ${atts.length} 個)` : '投稿した';
+    return left ? `${done}。ただし${left}(画面で確かめて)` : done;
   } catch (e) {
+    if (kind === 'slack') await slackFailure(tab, e, slackWorkspace(a.channel_url));
     // do not leave the prepared text in the box as a draft (2026-11-23)
     if (dirty) {
       const ok = await clearComposer(tab, box).catch(() => false);
@@ -346,16 +730,550 @@ async function post(kind, a, d) {
       const ok = await dropSlackFiles(tab, scope).catch(() => false);
       e.message += ok ? '。添付は入力欄から取り除いた' : '。添付を入力欄から取り除けなかった(画面で取り除いて)';
     } else if (attached) { await tab.send('Page.reload', { ignoreCache: true }).catch(() => {}); e.message += '。添付はページを読み直して外した(画面で確かめて)'; }
+    e.beforeSend = !sending;
     throw e;
   } finally { if (keepOpen) tab.leave(); else await tab.close(); }
 }
-async function form(a) {
-  const tab = await cdpTab();
+// ---- Slack のワークフロー (aiza-out slackflow, 2026-12-18) ----
+// The channel is opened as for a post; the shortcuts button of its box opens the menu, the one entry whose lines
+// hold the workflow's name is clicked, and the modal that opens must hold exactly the items the card showed (same
+// labels, same order), all of them text boxes. Anything else -- another item, a choice list, a checkbox, a "next"
+// step instead of a send -- stops before the send, with the modal closed. The names (the workflow, the channel) are
+// the preparing side's; the labels and the values are what the card and its page show in full.
+// 2026-12-19 (a workflow-first channel): the workflow's own modal (data-qa=wizard_modal) when there is one -- an empty
+// "collecting information" dialog may come with it -- else the last dialog; a canvas in the side pane
+// (.p-view_contents--secondary, a channel's guide) is no modal.
+// 監査 中 (2026-12-19): a wizard_modal counts only when it is shown and the only one shown; two shown -> no modal
+// (null: nothing is filled or sent there), and FLOW_WIZ counts them for the checks before the click and the send.
+const FLOW_WIZ = `[...document.querySelectorAll('[role="dialog"][data-qa="wizard_modal"]')].filter(d=>{const b=d.getBoundingClientRect();` +
+  `return b.width>0&&b.height>0&&!d.closest('.p-view_contents--secondary')})`;
+// the last dialog shown that is no wizard_modal (a plain modal, or a question drawn over the wizard)
+const FLOW_OTHER = `[...document.querySelectorAll('[role="dialog"]')].filter(d=>{const b=d.getBoundingClientRect();return b.width>0&&b.height>0&&` +
+  `!d.closest('.p-view_contents--secondary')&&d.getAttribute('data-qa')!=='wizard_modal'}).pop()`;
+const FLOW_DLG = `(()=>{const w=${FLOW_WIZ};if(w.length)return w.length===1?w[0]:null;return ${FLOW_OTHER}})()`;
+// (2026-12-19: Slack keeps an empty dialog of 0x0 for huddles, .p-huddle_workspace, on every page -- not a modal)
+// A workflow-first channel (2026-12-19): no message box, a button per featured workflow (data-qa=feature-workflow,
+// aria-label its full name) that opens its modal at once. The measuring copies (hidden-feature-workflow) are not it.
+const flowFeatured = name => `[...document.querySelectorAll('button[data-qa="feature-workflow"]')].filter(b=>{const r=b.getBoundingClientRect();` +
+  `return r.width>0&&r.height>0&&String(b.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim()===${JSON.stringify(String(name).replace(/\s+/g, ' ').trim())}})`;
+const FLOW_ANY_FEATURED = `[...document.querySelectorAll('button[data-qa="feature-workflow"]')].some(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.height>0})`;
+// the button is what a click at its middle reaches (not a guide or a pane drawn over it)
+const flowOnTop = expr => `(()=>{const e=${expr};if(!e)return false;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();` +
+  `const t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!t&&(t===e||e.contains(t))})()`;
+const FLOW_BTN = `(()=>{const c=document.querySelector('[data-qa="message_input_container"]');if(!c)return null;` +
+  `return [...c.querySelectorAll('button')].find(b=>/shortcut/i.test(b.getAttribute('data-qa')||'')||/^(ショートカット|Shortcuts)/i.test(b.getAttribute('aria-label')||''))||null})()`;
+const flowItems = name => `[...document.querySelectorAll('[role="menuitem"],[role="option"]')].filter(e=>e.innerText.split('\\n').some(l=>l.trim()===${JSON.stringify(name)}))`;
+// the modal's controls: what each is and what it is called (aria-label, labelledby, label for, wrapping label, else the nearest label above)
+const FLOW_READ = `(()=>{const d=${FLOW_DLG};if(!d)return null;
+  const txt=s=>String(s||'').replace(/\\s+/g,' ').trim();
+  const vis=e=>{const b=e.getBoundingClientRect();return b.width>0&&b.height>0};
+  const lab=e=>{let l;
+    if(kind(e)==='datepicker'){   // 2026-12-19: Slack's date input says only 日付 (aria-label); its block's label is the name
+      if(e.id){const x=d.querySelector('label[for="'+CSS.escape(e.id)+'"]');if(x&&txt(x.innerText))return txt(x.innerText)}
+      const b=e.closest('.p-block_kit_input_block');const x=b&&b.querySelector('label');if(x&&txt(x.innerText))return txt(x.innerText)}
+    l=e.getAttribute('aria-label');if(l)return txt(l);
+    const by=e.getAttribute('aria-labelledby');if(by){l=by.split(/\\s+/).map(i=>{const x=document.getElementById(i);return x?x.innerText:''}).join(' ');if(txt(l))return txt(l)}
+    if(e.id){const x=d.querySelector('label[for="'+CSS.escape(e.id)+'"]');if(x&&txt(x.innerText))return txt(x.innerText)}
+    const w=e.closest('label');if(w){const c=w.cloneNode(true);c.querySelectorAll('input,textarea,select').forEach(x=>x.remove());if(txt(c.innerText))return txt(c.innerText)}
+    for(let n=e.parentElement;n&&n!==d.parentElement;n=n.parentElement){const x=[...n.querySelectorAll('label,legend,[class*="label"]')].find(y=>!y.contains(e)&&txt(y.innerText));if(x)return txt(x.innerText)}
+    return ''};
+  const kind=e=>{if(/date_picker/i.test((e.getAttribute('data-qa')||'')+' '+(typeof e.className==='string'?e.className:'')))return 'datepicker';
+    const r=e.getAttribute('role');if(r==='combobox'||r==='checkbox'||r==='radio'||r==='switch'||r==='listbox')return r;
+    if(e.tagName==='SELECT')return 'select';if(e.tagName==='TEXTAREA')return 'textarea';if(e.isContentEditable)return 'editable';return String(e.type||'text').toLowerCase()};
+  const all=[...d.querySelectorAll('input,textarea,select,[contenteditable="true"],[role="combobox"],[role="checkbox"],[role="radio"],[role="switch"],[role="listbox"]')].filter(e=>kind(e)!=='hidden'&&vis(e));
+  const files=d.querySelectorAll('input[type=file]').length;
+  const fields=all.filter(e=>kind(e)!=='file').map(e=>({label:lab(e),kind:kind(e),value:'value' in e?e.value:e.innerText}));
+  const buttons=[...d.querySelectorAll('button')].filter(vis).map(b=>txt(b.innerText||b.getAttribute('aria-label')));
+  return {title:txt((d.querySelector('h1,h2,h3,[class*="title"]')||{}).innerText),fields,files,buttons}})()`;
+const flowLabel = s => String(s || '').replace(/\s+/g, ' ').replace(/\s*[*＊]\s*$/, '').replace(/\s*[((]\s*(必須|任意|required|optional)\s*[))]\s*$/i, '').trim();
+const FLOW_TEXTUAL = ['text', 'textarea', 'email', 'url', 'number', 'tel', 'search', 'date'];
+// 2026-12-19 (a workflow's modal with choice lists and dates): a choice list (role=combobox) takes the one option whose
+// shown text is the value, exactly; a date (Slack's date_picker_input) takes YYYY-MM-DD. Each is read back as the
+// modal shows it and must be the value, else it stops before the send.
+const FLOW_KINDS = [...FLOW_TEXTUAL, 'combobox', 'datepicker'];
+const FLOW_KIND_OF = `(e=>{if(/date_picker/i.test((e.getAttribute('data-qa')||'')+' '+(typeof e.className==='string'?e.className:'')))return 'datepicker';` +
+  `if(e.getAttribute('role')==='combobox')return 'combobox';return 'text'})`;
+// what a control shows: a choice list's chosen option (the text of its box, not the empty search line); a date as it is drawn
+// a choice list's shown choice: Slack draws it in .c-select_input__content beside its offscreen input (2026-12-19; the
+// input's own class holds "select", so the search for the box starts above it), else the select box's text
+// 監査: only the shown content of this control's own box (its nearest wrapper), and only when it is the one shown
+// there; two shown, or a box with none shown -> null (never the value, so it stops)
+const FLOW_SHOWN = `(e=>{if(!e)return null;const k=${FLOW_KIND_OF}(e);if(k==='combobox'){const w=e.closest('.c-select_input__wrapper')||e.closest('.c-search-select');` +
+  `if(w&&w.querySelector('.c-select_input__content')){const v=[...w.querySelectorAll('.c-select_input__content')].filter(x=>{const b=x.getBoundingClientRect();return b.width>0&&b.height>0});` +
+  `return v.length===1?String(v[0].innerText||'').replace(/\\s+/g,' ').trim():null}` +
+  `const p=e.parentElement,c=(p&&p.closest('[data-qa*="select"],[class*="select"],[class*="Select"]'))||p;` +
+  `return String((c&&c.innerText)||'').replace(/\\s+/g,' ').trim()}return String(e.value??e.innerText)})`;
+const isDay = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); if (!m) return false; const t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])); return t.getUTCFullYear() === +m[1] && t.getUTCMonth() === +m[2] - 1 && t.getUTCDate() === +m[3]; };
+// a date as the modal may draw it (2026-12-19, 2026/12/19, 2026年12月19日, Dec 19, 2026, 19 Dec 2026) -> YYYY-MM-DD
+const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function dayOf(s) {
+  s = String(s || '').trim();
+  const p = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  let m = /^(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})\s*日?(?:\s*[((].*[))])?$/.exec(s);
+  if (m) return p(m[1], m[2], m[3]);
+  m = /^(?:[A-Za-z]+,?\s+)?([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
+  if (m && MON[m[1].toLowerCase()]) return p(m[3], MON[m[1].toLowerCase()], m[2]);
+  m = /^(?:[A-Za-z]+,?\s+)?(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?,?\s+(\d{4})$/.exec(s);
+  if (m && MON[m[2].toLowerCase()]) return p(m[3], MON[m[2].toLowerCase()], m[1]);
+  return null;
+}
+const flowSame = (kind, shown, want) => kind === 'datepicker' ? dayOf(shown) === want
+  : kind === 'combobox' ? String(shown || '').replace(/\s+/g, ' ').trim() === String(want).replace(/\s+/g, ' ').trim()
+    : String(shown ?? '').replace(/\r\n/g, '\n') === String(want).replace(/\r\n/g, '\n');
+// the options a choice list shows now: visible role=option, by their first line
+// 監査 (2026-12-19): only the control's own options count -- the list its aria-controls/aria-owns names, else the
+// options inside the same modal; an option list elsewhere on the page (another menu, another modal) is never taken.
+const FLOW_OPTS = ctl => `(()=>{const e=${ctl},d=${FLOW_DLG};if(!e||!d||!d.contains(e))return [];` +
+  `const ids=((e.getAttribute('aria-controls')||'')+' '+(e.getAttribute('aria-owns')||'')).split(/\\s+/).filter(Boolean);` +
+  `const r=ids.length?ids.flatMap(i=>{const x=document.getElementById(i);return !x?[]:x.getAttribute('role')==='option'?[x]:[...x.querySelectorAll('[role="option"]')]}):[...d.querySelectorAll('[role="option"]')];` +
+  `return r.filter(o=>{const b=o.getBoundingClientRect();return b.width>0&&b.height>0})})()`;
+const optWith = (ctl, v) => `${FLOW_OPTS(ctl)}.filter(o=>String(o.innerText||'').split('\\n')[0].replace(/\\s+/g,' ').trim()===${JSON.stringify(String(v).replace(/\s+/g, ' ').trim())})`;
+const FLOW_SEND = /^(送信|送信する|Submit|Send|送る|提出)$/i;
+async function clickEl(tab, expr) {
+  const r = await tab.ev(`(()=>{const e=${expr};if(!e)return null;e.scrollIntoView({block:'nearest'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()`);
+  if (!r) return false;
+  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y });
+  for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', clickCount: 1 });
+  return true;
+}
+const flowControls = `(()=>{const d=${FLOW_DLG};return d?[...d.querySelectorAll('input,textarea,select,[contenteditable="true"],[role="combobox"],[role="checkbox"],[role="radio"],[role="switch"],[role="listbox"]')].filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.height>0&&e.type!=='hidden'&&e.type!=='file'}):[]})()`;
+const flowSendBtn = `(()=>{const d=${FLOW_DLG};if(!d)return null;const b=[...d.querySelectorAll('button')].filter(x=>${FLOW_SEND}.test((x.innerText||x.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim()));return b.length===1?b[0]:null})()`;
+// 2026-12-19: with a wizard_modal, closed is no wizard_modal shown (the empty side dialog that came with it may stay),
+// and a "discard?" question is the other dialog drawn over it
+async function closeFlow(tab, wiz) {
+  const open = wiz ? `${FLOW_WIZ}.length>0` : `!!(${FLOW_DLG})`, ask = wiz ? `(${FLOW_OTHER})` : `(${FLOW_DLG})`;
+  for (let i = 0; i < 3 && await tab.ev(open); i++) {
+    // the wizard's own close (×) first (2026-12-19: Escape left it open), else Escape
+    // 監査: only the one close shown in the wizard, of a real size, that a click at its middle reaches
+    const x = `(()=>{const w=${FLOW_WIZ};if(w.length!==1)return null;const v=[...w[0].querySelectorAll('[data-qa="wizard_modal_close"]')].filter(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.height>0});return v.length===1?v[0]:null})()`;
+    if (!(wiz && i < 2 && await tab.ev(flowOnTop(x)) && await clickEl(tab, x)))
+      await key(tab, 'Escape', 'Escape', 27);
+    await sleep(700);
+    // a "discard what you typed?" question over it: its own confirm button
+    if (await tab.ev(open)) await clickEl(tab, `(()=>{const q=${ask};return q?[...q.querySelectorAll('button')].find(b=>/^(破棄|変更を破棄|閉じる|はい|Discard|Close|Yes)/.test((b.innerText||'').trim())):null})()`);
+    await sleep(500);
+  }
+  return !await tab.ev(open);
+}
+// a day picked on a date item's own calendar (see flow): the calendar is the one its button opens; each step finds the
+// day's button there, else moves one month toward it (at most 60 steps); never typed, never Enter or Escape
+async function pickDay(tab, ctl, f) {
+  const [Y, M, D] = f.value.split('-').map(Number), want = `${Y}年${M}月${D}日`;
+  // 監査 (2026-12-19): the calendar is the one shown calendar, none being shown before this item's button
+  // opened it; every button pressed (the day, a month's move) is the one shown in it, enabled, and reached at its middle
+  const vis = `(x=>{const r=x.getBoundingClientRect();if(!(r.width>0&&r.height>0))return false;` +
+    `for(let n=x;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden')return false}return true})`;
+  const cals = `(()=>{const r=new Set();for(const x of document.querySelectorAll('button.c-date_picker_calendar__date')){if(!${vis}(x))continue;` +
+    `let c=x.parentElement;while(c&&!c.querySelector('button[aria-label="翌月"]'))c=c.parentElement;r.add(c||null)}return [...r]})()`;
+  const one = `(()=>{const c=${cals};return c.length===1&&c[0]?c[0]:null})()`;
+  const inCal = sel => `(()=>{const c=${one};if(!c)return null;const v=[...c.querySelectorAll(${JSON.stringify(sel)})].filter(${vis});return v.length===1&&!v[0].disabled&&v[0].getAttribute('aria-disabled')!=='true'?v[0]:null})()`;
+  const press = async (expr, what) => {
+    if (!await tab.ev(`!!${expr}`) || !await tab.ev(flowOnTop(expr)) || !await clickEl(tab, expr))
+      throw new Error(`項目「${f.label}」のカレンダーの${what}を押せない(見えていて1つで押せるものが無い・何か重なっている。送らずに止めた)`);
+  };
+  if (await tab.ev(`${cals}.length`) !== 0) throw new Error(`項目「${f.label}」の前にほかのカレンダーが開いている(送らずに止めた)`);
+  const btn = `(()=>{const e=${ctl},b=e&&e.closest('.p-block_kit_input_block');if(!b)return null;const v=[...b.querySelectorAll('button.c-date_picker__select_btn')].filter(${vis});return v.length===1?v[0]:null})()`;
+  if (!await tab.ev(`!!${btn}`) || !await tab.ev(flowOnTop(btn)) || !await clickEl(tab, btn)) throw new Error(`項目「${f.label}」のカレンダーのボタンが押せない(送らずに止めた)`);
+  if (!await waitFor(tab, `!!${one}`, 5000)) throw new Error(`項目「${f.label}」のカレンダーがちょうど 1 つ開かない(送らずに止めた)`);
+  const days = `(()=>{const c=${one};return c?[...c.querySelectorAll('button.c-date_picker_calendar__date')].filter(${vis}):[]})()`;
+  const lab = x => `String(${x}.getAttribute('aria-label')||'')`;
+  const hits = `${days}.filter(x=>{const l=${lab('x')};return l===${JSON.stringify(want)}||l.startsWith(${JSON.stringify(want)})&&/^[ (（]/.test(l.slice(${want.length}))})`;
+  const hit = `(()=>{const h=${hits};return h.length===1&&!h[0].disabled&&h[0].getAttribute('aria-disabled')!=='true'?h[0]:null})()`;
+  // the month shown: the one most of its day buttons are in
+  const shownMonth = `(()=>{const n={};for(const x of ${days}){const m=/^([0-9]{4})年([0-9]{1,2})月/.exec(${lab('x')});if(m){const k=(+m[1])*12+(+m[2]-1);n[k]=(n[k]||0)+1}}let b=null;for(const k in n)if(b===null||n[k]>n[b])b=k;return b===null?null:+b})()`;
+  for (let step = 0; step < 60; step++) {
+    const n = await tab.ev(`${hits}.length`);
+    if (n > 1) break;
+    if (n === 1) { await press(hit, `${want} のボタン`); await sleep(500); return; }
+    const m = await tab.ev(shownMonth);
+    if (m === null) break;
+    const dir = Y * 12 + M - 1 > m ? '翌月' : '前月';
+    await press(inCal(`button[aria-label="${dir}"]`), `${dir}のボタン`);
+    await sleep(300);
+  }
+  throw new Error(`項目「${f.label}」のカレンダーで ${want} を選べない(送らずに止めた。カレンダーは画面で閉じて)`);
+}
+// slackflow --tab (2026-12-20, the user): the AI fills the workflow's modal in the box's browser by itself, as each
+// workflow needs, and leaves it open; the card is bound to what that one modal holds then -- the page, its title, each
+// item (its label and the value it shows) and its send button -- and the run, on the same tab, reads it again and
+// presses that button only when all of it is the same, in the same step. The tool only reads, compares and presses.
+// One item is one shown .p-block_kit_input_block of the one shown wizard_modal: a choice list (its shown choice), a
+// date (its input's value), else its one text box (value) or editable (text). Anything else stops (files, checkboxes,
+// items outside a block, a "next" step).
+const FLOWTAB_SNAP = `(()=>{const vis=x=>{const r=x.getBoundingClientRect();if(!(r.width>0&&r.height>0))return false;` +
+  `for(let n=x;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden')return false}return true};` +
+  `const t=s=>String(s||'').replace(/\\s+/g,' ').trim();` +
+  `const w=[...document.querySelectorAll('[role="dialog"][data-qa="wizard_modal"]')].filter(vis);if(w.length!==1)return {error:'ワークフローのモーダルが '+w.length+' 個開いている(ちょうど 1 つ要る)'};const d=w[0];` +
+  `const ctl='input:not([type=hidden]),textarea,select,[contenteditable="true"],[role="combobox"],[role="checkbox"],[role="radio"],[role="switch"],[role="listbox"]';` +
+  `const bad='input[type=file],input[type=checkbox],input[type=radio],select,[role="checkbox"],[role="radio"],[role="switch"],[role="listbox"]';` +
+  // 2026-12-20 audit: every control of the modal, shown or not, is the one field of a shown block or refused
+  `if(d.querySelector(bad))return {error:'読めない種類の欄がある(ファイル・チェック・選択肢の並び。見えないものも含む)'};` +
+  `const blocks=[...d.querySelectorAll('.p-block_kit_input_block')];` +
+  `for(const e of d.querySelectorAll(ctl))if(!e.closest('.p-block_kit_input_block'))return {error:'項目の外に入力の欄がある'};` +
+  `const fields=[];for(const b of blocks){const all=[...b.querySelectorAll(ctl)];if(!vis(b)){if(all.length)return {error:'見えない項目に入力の欄がある'};continue}` +
+  `const ls=[...b.querySelectorAll('label')].filter(x=>t(x.innerText));const label=t(ls.length?ls[0].innerText:'');if(!label)return {error:'見出しの無い項目がある'};` +
+  `const cb=all.filter(x=>x.matches('input[role="combobox"]'));const dt=all.filter(x=>x.matches('input[data-qa="date_picker_input"]'));let value;` +
+  `if(cb.length||dt.length){if(all.length!==1)return {error:'項目「'+label+'」に選択・日付と別の入力が混ざっている'};}` +
+  `if(cb.length){const c=[...b.querySelectorAll('.c-select_input__content')].filter(vis);if(c.length>1)return {error:'項目「'+label+'」の表示が 2 つ以上'};value=c.length?t(c[0].innerText):''}` +
+  `else if(dt.length){value=String(dt[0].value||'')}` +
+  `else{if(all.length!==1||!vis(all[0])||!all[0].matches('input,textarea,[contenteditable="true"]'))return {error:'項目「'+label+'」の入力の欄がちょうど 1 つでない(見えないものも数える)'};` +
+  `const x=all[0];value=x.isContentEditable?String(x.innerText||'').replace(/\\n$/,''):String(x.value??'')}` +
+  `fields.push({label,value})}if(!fields.length)return {error:'項目が無い'};` +
+  `const bs=[...d.querySelectorAll('[data-qa="wizard_modal_next"]')].filter(vis);if(bs.length!==1)return {error:'送信のボタンがちょうど 1 つでない'};` +
+  `return {channel_url:location.origin+location.pathname,workflow:t((d.querySelector('h1,h2,h3,[class*="title"]')||{}).innerText),fields,button:t(bs[0].innerText||bs[0].getAttribute('aria-label'))}})()`;
+const flowTabWant = a => JSON.stringify({ channel_url: a.channel_url, workflow: a.workflow, fields: a.fields, button: a.button });
+async function flowTab(a) {
+  const tab = await cdpAttach(a.tab).catch(e => { throw Object.assign(e, { beforeSend: true }); });
+  let sending = false;
+  try {
+    const now = await tab.ev(FLOWTAB_SNAP);
+    if (!now || now.error) throw new Error(`モーダルを読めない: ${(now && now.error) || '答えが無い'}(送らずに止めた)`);
+    const want = flowTabWant(a);
+    if (flowTabWant(now) !== want) {
+      const diff = [];
+      if (now.channel_url !== a.channel_url) diff.push('ページ');
+      if (now.workflow !== a.workflow) diff.push('ワークフローの題');
+      if (now.button !== a.button) diff.push('送信のボタン');
+      if (now.fields.length !== a.fields.length) diff.push(`項目の数(${a.fields.length}→${now.fields.length})`);
+      else now.fields.forEach((f, i) => { if (f.label !== a.fields[i].label || f.value !== a.fields[i].value) diff.push(`項目「${a.fields[i].label}」`); });
+      throw new Error(`モーダルの中身が用意のときと違う(送らずに止めた): ${diff.slice(0, 5).join('・')}${diff.length > 5 ? ` ほか ${diff.length - 5}` : ''}`);
+    }
+    // read again, compare and press in one step: the button pressed is the one of the modal just read
+    sending = true;     // from here a lost or odd answer may hide a click: not known, never sent again
+    const why = await tab.ev(`(()=>{const s=${FLOWTAB_SNAP};if(!s||s.error)return 'read';` +
+      `if(JSON.stringify({channel_url:s.channel_url,workflow:s.workflow,fields:s.fields,button:s.button})!==${JSON.stringify(want)})return 'changed';` +
+      `if(!${FLOW_SEND}.test(s.button))return 'button';` +
+      `const b=[...document.querySelectorAll('[role="dialog"][data-qa="wizard_modal"] [data-qa="wizard_modal_next"]')].filter(x=>{const r=x.getBoundingClientRect();return r.width>0&&r.height>0});` +
+      `if(b.length!==1||b[0].disabled||b[0].getAttribute('aria-disabled')==='true')return 'button';b[0].click();return 'ok'})()`);
+    if (why !== 'ok') {
+      if (['read', 'changed', 'button'].includes(why)) sending = false;
+      const msg = { read: 'モーダルを読めない', changed: 'モーダルの中身が押す直前に変わった', button: '送信のボタンが押せない(「送信」でない・ちょうど 1 つでない・押せない)' }[why];
+      throw new Error(msg ? `${msg}(送らずに止めた)` : `送れたか分からない(${String(why).slice(0, 40)})。送り直さない`);
+    }
+    if (!await waitFor(tab, `${FLOW_WIZ}.length===0`, 60000)) throw new Error('送信してもモーダルが閉じない(送れたかを画面で確かめて)');
+    return `送信した(ワークフロー「${a.workflow}」、${a.fields.length} 項目、タブはそのまま)`;
+  } catch (e) { e.beforeSend = !sending; throw e; } finally { tab.leave(); }
+}
+async function flow(a, d) {
+  const tab = await svcPostTab('slack', a.channel_url);
+  let keepOpen = false, sending = false, opened = false, filed = false, wiz = false;
+  try {
+    await openSlack(tab, a);
+    // 2026-12-19: a tab in the background may not draw the workflow buttons (skeletons stay): to the front first, and
+    // on only when no skeleton is left
+    await tab.send('Page.bringToFront'); await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (!await waitFor(tab, `(!!${FLOW_BTN}||${FLOW_ANY_FEATURED})&&!document.querySelector('[data-qa="workflow-skeleton"]')`, 30000))
+      throw new Error('チャンネルの入力欄・ショートカットのボタンも、ワークフローのボタンも見つからない(ログイン・チャンネルへの参加・上に重なった案内を確かめて)');
+    await sleep(1500);
+    await tab.send('Page.bringToFront'); await closeTips(tab);
+    if (await tab.ev(`!!(${FLOW_DLG})||${FLOW_WIZ}.length>0`)) throw new Error('ほかのモーダルが開いている(閉じずに止めた)');
+    const nf = await tab.ev(`${flowFeatured(a.workflow)}.length`);
+    if (nf > 1) throw new Error(`ワークフロー「${a.workflow}」のボタンが ${nf} 個ある(送らずに止めた)`);
+    if (nf === 1) {
+      // a workflow-first channel: its own button opens the modal (no menu)
+      if (!await tab.ev(flowOnTop(`${flowFeatured(a.workflow)}[0]`))) throw new Error(`ワークフロー「${a.workflow}」のボタンの上に何かが重なっている(案内などを閉じて。送らずに止めた)`);
+      await clickEl(tab, `${flowFeatured(a.workflow)}[0]`);
+    } else {
+    if (!await tab.ev(`!!${FLOW_BTN}`)) throw new Error(`ワークフロー優先の入力欄に「${a.workflow}」のボタンが無い(送らずに止めた)`);
+    if (!await clickEl(tab, FLOW_BTN)) throw new Error('ショートカットのボタンが押せない');
+    // the menu's own search box, when it holds the focus (never the channel's box)
+    await sleep(800);
+    if (await tab.ev(`(()=>{const e=document.activeElement;return !!e&&e.tagName==='INPUT'&&!e.closest('[data-qa="message_input_container"]')})()`))
+      await tab.send('Input.insertText', { text: a.workflow });
+    if (!await waitFor(tab, `${flowItems(a.workflow)}.length>0`, 15000)) { await key(tab, 'Escape', 'Escape', 27); throw new Error(`ワークフロー「${a.workflow}」がメニューに無い(送らずに止めた)`); }
+    const n = await tab.ev(`${flowItems(a.workflow)}.length`);
+    if (n !== 1) { await key(tab, 'Escape', 'Escape', 27); throw new Error(`ワークフロー「${a.workflow}」に当たるものが ${n} 件ある(送らずに止めた)`); }
+    await clickEl(tab, `${flowItems(a.workflow)}[0]`);
+    }
+    if (!await waitFor(tab, `!!(${FLOW_DLG})||${FLOW_WIZ}.length>1`, 15000)) throw new Error('ワークフローのモーダルが開かない');
+    opened = true;
+    await sleep(1000);
+    const nw = await tab.ev(`${FLOW_WIZ}.length`);
+    if (nw > 1) throw new Error(`ワークフローのモーダルが ${nw} 個ある(送らずに止めた)`);
+    const wizard = wiz = nw === 1;
+    const m = await tab.ev(FLOW_READ);
+    if (!m) throw new Error('モーダルを読めない');
+    // what the modal holds must be what the card showed: the same labels in the same order, each a text box
+    const want = a.fields.map(f => flowLabel(f.label)), got = m.fields.map(f => flowLabel(f.label));
+    if (JSON.stringify(want) !== JSON.stringify(got))
+      throw new Error(`モーダルの項目が用意のときと違う(送らずに止めた): 用意 ${want.length} 項目、モーダル ${got.length} 項目 [${got.slice(0, 8).join(' / ')}]`);
+    const odd = m.fields.find(f => !FLOW_KINDS.includes(f.kind));
+    if (odd) throw new Error(`入れられない種類の項目「${odd.label}」(${odd.kind})がある(送らずに止めた)`);
+    const kinds = m.fields.map(f => f.kind);
+    for (const [i, f] of a.fields.entries())
+      if (kinds[i] === 'datepicker' && f.value && !isDay(f.value)) throw new Error(`項目「${f.label}」は日付で、値は YYYY-MM-DD の実在の日付で(送らずに止めた)`);
+      // 監査: an empty value would leave whatever the list already shows (a default) unread; a choice is always named
+      else if (kinds[i] === 'combobox' && !String(f.value ?? '').trim()) throw new Error(`項目「${f.label}」は選ぶ項目で、選ぶものの表示の文字が要る(送らずに止めた)`);
+    const atts = a.attachments || [];
+    if (atts.length && m.files !== 1) throw new Error(`添付を入れる欄がちょうど 1 つ要るが ${m.files} 個ある(送らずに止めた)`);
+    if (!atts.length && m.files) throw new Error('モーダルに添付の欄があるが、用意に添付が無い(送らずに止めた)');
+    if (!await tab.ev(`!!${flowSendBtn}`)) throw new Error(`送信のボタンがちょうど 1 つ見つからない(複数の段の送り方・ボタン: ${m.buttons.join(' / ').slice(0, 100)}。送らずに止めた)`);
+    for (const [i, f] of a.fields.entries()) {
+      const ctl = `(${flowControls})[${i}]`;
+      if (kinds[i] === 'combobox') {
+        // a choice list: open it, take the one option shown with exactly this text, and read the choice back
+        if (!await clickEl(tab, ctl)) throw new Error(`項目「${f.label}」が押せない`);
+        if (!await waitFor(tab, `${FLOW_OPTS(ctl)}.length>0`, 8000)) { await key(tab, 'Escape', 'Escape', 27); throw new Error(`項目「${f.label}」の選択肢が出ない(送らずに止めた)`); }
+        let n = await tab.ev(`${optWith(ctl, f.value)}.length`);
+        if (n === 0) {      // a long list: narrow it with the value typed into its own search line
+          await tab.send('Input.insertText', { text: f.value });
+          await sleep(800);
+          n = await tab.ev(`${optWith(ctl, f.value)}.length`);
+        }
+        if (n !== 1) { await key(tab, 'Escape', 'Escape', 27); throw new Error(`項目「${f.label}」に「${f.value}」の選択肢が ${n} 個ある(ちょうど 1 つ要る。送らずに止めた)`); }
+        await clickEl(tab, `${optWith(ctl, f.value)}[0]`);
+        // the choice is drawn a moment later (2026-12-19: Slack makes the box's content only once something is chosen)
+        let shown;
+        for (let t = 0; t < 8; t++) { await sleep(500); shown = await tab.ev(`${FLOW_SHOWN}(${ctl})`); if (flowSame('combobox', shown, f.value)) break; }
+        if (!flowSame('combobox', shown, f.value))
+          throw new Error(`項目「${f.label}」で選ばれたものが用意のものと違う(読めたのは「${String(shown ?? '(なし)').slice(0, 40)}」。送らずに止めた)`);
+        continue;
+      }
+      if (kinds[i] === 'datepicker') {
+        // a date (2026-12-19, Slack's): typed text does not go in (it went to the sidebar's search), so the day is picked
+        // on the item's own calendar -- its button, the month moved with 前月/翌月, the day's button (aria-label
+        // "YYYY年M月D日 …") -- and read back from the input. An empty value leaves the item as it is (read back below).
+        if (f.value) await pickDay(tab, ctl, f);
+        const have = await tab.ev(`${FLOW_SHOWN}(${ctl})`);
+        if (!(f.value ? flowSame('datepicker', have, f.value) : !String(have ?? '').trim()))
+          throw new Error(`項目「${f.label}」に入れた値が用意のものと違う(読めたのは「${String(have ?? '(なし)').slice(0, 40)}」。送らずに止めた)`);
+        continue;
+      }
+      if (!await clickEl(tab, ctl)) throw new Error(`項目「${f.label}」が押せない`);
+      // the keys go only where the focus is: this item's own box (never a search line elsewhere on the page)
+      if (!await tab.ev(`(()=>{const e=${ctl};return !!e&&document.activeElement===e})()`)) throw new Error(`項目「${f.label}」に入力の場所が移らない(送らずに止めた)`);
+      if (await tab.ev(`(()=>{const e=${ctl};return !!e&&(e.value??e.innerText).length>0})()`)) {
+        await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] });
+        await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+        await key(tab, 'Backspace', 'Backspace', 8);
+      }
+      if (f.value) await tab.send('Input.insertText', { text: f.value });
+      await sleep(200);
+      const have = await tab.ev(`${FLOW_SHOWN}(${ctl})`);
+      if (!flowSame('text', have, f.value)) throw new Error(`項目「${f.label}」に入れた値が用意のものと違う(送らずに止めた)`);
+    }
+    if (!await tab.ev(`!!(${FLOW_DLG})`)) throw new Error('入れている間にモーダルが閉じた(送っていない)');
+    if (atts.length) {
+      const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true }).then(r => r.result || {});
+      const q = root && await tab.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '[role="dialog"] input[type=file]' });
+      const ids = (q && q.result && q.result.nodeIds) || [];
+      if (ids.length !== 1) throw new Error('添付の入口(input[type=file])がモーダルにちょうど 1 つ無い');
+      // 監査: the page is still Slack's (the card's host, under slack.com) when the file goes in
+      const host = String(await tab.ev('location.hostname')), want = new URL(a.channel_url).hostname;
+      const slackHost = h => h === 'slack.com' || h.endsWith('.slack.com');
+      if (slackHost(want) ? !slackHost(host) : host !== want) throw new Error(`ページが Slack でなくなった(${host.slice(0, 100)})。添付を入れずに止めた`);
+      const r = await tab.send('DOM.setFileInputFiles', { nodeId: ids[0], files: atts.map(x => path.join(d, x.file)) });
+      filed = true;       // 監査: from here the file may be on its way
+      if (r.error) throw new Error('添付を入れられない: ' + r.error.message);
+      for (const x of atts) if (!await waitFor(tab, `(()=>{const d=${FLOW_DLG};const t=d?d.innerText:'';return t.includes(${JSON.stringify(x.name)})||t.includes(${JSON.stringify(x.name.replace(/ /g, '_'))})})()`, Math.min(120000, UPLOAD_WAIT)))
+        throw new Error(`モーダルに添付 ${x.name} の名前が出ない(送らずに止めた)`);
+      if (!await waitFor(tab, `!(${FLOW_DLG}).querySelector(${JSON.stringify(UPLOAD_BUSY)})`, UPLOAD_WAIT)) throw new Error('添付のアップロードが終わらない(送らずに止めた)');
+    }
+    // the values stay as typed (a file's upload may redraw the modal)
+    for (const [i, f] of a.fields.entries()) {
+      const have = await tab.ev(`${FLOW_SHOWN}((${flowControls})[${i}])`);
+      const k = kinds[i] === 'combobox' || kinds[i] === 'datepicker' ? kinds[i] : 'text';
+      const ok = !f.value && k === 'datepicker' ? !String(have ?? '').trim() : flowSame(k, have, f.value);
+      if (!ok) throw new Error(`送る前に項目「${f.label}」の値が変わった(送らずに止めた)`);
+    }
+    await waitFor(tab, `(()=>{const b=${flowSendBtn};return !!b&&!b.disabled})()`, atts.length ? 120000 : 3000);
+    if (await tab.ev(`${FLOW_WIZ}.length`) !== (wizard ? 1 : 0)) throw new Error('送る前にワークフローのモーダルの数が変わった(送らずに止めた)');
+    sending = true;
+    if (!await clickEl(tab, flowSendBtn)) { sending = false; throw new Error('送信のボタンが押せない(モーダルに値が残っている)'); }
+    // the workflow's own modal gone -- no wizard_modal shown (an empty side dialog that came with it may stay); else no dialog at all
+    const gone = wizard ? `${FLOW_WIZ}.length===0` : `!(${FLOW_DLG})`;
+    if (!await waitFor(tab, gone, atts.length ? 600000 : 60000)) {
+      keepOpen = true;
+      throw Object.assign(new Error('送信してもモーダルが閉じない(送れたかを画面で確かめて。タブは開いたまま残した)'), { keepOpen: true });
+    }
+    opened = false;
+    return `送信した(ワークフロー「${a.workflow}」、${a.fields.length} 項目${atts.length ? `、添付 ${atts.length} 個` : ''})`;
+  } catch (e) {
+    if (opened && !sending && !filed) { const ok = await closeFlow(tab, wiz).catch(() => false); e.message += ok ? '。モーダルは閉じた' : '。モーダルを閉じられなかった(画面で閉じて)'; }
+    e.beforeSend = !sending && !filed;
+    throw e;
+  } finally { if (keepOpen) tab.leave(); else await tab.close(); }
+}
+// What the page showed after a form went (2026-12-25, the user's box: the tab closes at once, so neither the user nor the
+// AI could see "received" or an error): ~/.out/<id>/after.txt and after.png, this user's only (0600). They stay in the box:
+// nothing of them goes to aiza (the note, the card, the tree) or on stdout, only that they are there. No picture of a
+// page with a password, card-number or one-time-code field (secretOnPage), nor after a form that had one: a picture shows
+// what the text does not. What the page itself writes out (a temporary password) stays in the text. Of the URL the host
+// alone: a path may hold a one-time link's key.
+// Swept AFTER_DAYS later, by whichever aiza-out runs next. It never changes whether the send counts as done.
+const AFTER_FILES = ['after.txt', 'after.png'], AFTER_DAYS = 7, AFTER_TEXT_MAX = 4000, AFTER_WAIT = 10000;
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t)); };
+const SECRET_AC = /(^|\s)(cc-|one-time-code|current-password|new-password)/;
+const SECRET_WORDS = /passw|passcode|パスワード|暗証|\botp|one.?time|cvc|cvv|card.?n(o|um)|カード番号|セキュリティコード/;
+const secretWords = s => { const t = String(s).toLowerCase(), u = t.replace(/\s+/g, ''); return SECRET_WORDS.test(t) || FORM3_WORDS.some(w => u.includes(w.toLowerCase())); };
+// Whether a picture could show such a field, in the page, its shadow trees and its frames. A frame that cannot be looked
+// into (a payment's is another site's) counts as one, and so does a page that cannot be read.
+async function secretOnPage(tab) {
+  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true }).then(m => m.result || {});
+  if (!root) return true;
+  const todo = [root];
+  while (todo.length) {
+    const n = todo.pop(), at = {}, name = String(n.nodeName).toUpperCase();
+    for (let i = 0; i + 1 < (n.attributes || []).length; i += 2) at[n.attributes[i].toLowerCase()] = n.attributes[i + 1];
+    if (['IFRAME', 'FRAME', 'FENCEDFRAME', 'OBJECT', 'EMBED'].includes(name) && !n.contentDocument) return true;
+    if ((name === 'INPUT' || name === 'TEXTAREA') && (at.type || '').toLowerCase() !== 'hidden'
+        && ((at.type || '').toLowerCase() === 'password' || SECRET_AC.test((at.autocomplete || '').toLowerCase())
+          || secretWords([at.name, at.id, at['aria-label'], at.placeholder].filter(Boolean).join(' ')))) return true;
+    todo.push(...(n.children || []), ...(n.shadowRoots || []), ...(n.contentDocument ? [n.contentDocument] : []));
+  }
+  return false;
+}
+async function keepAfter(tab, d, sent) {
+  const put = (name, data) => { const f = path.join(d, name); fs.rmSync(f, { force: true }); fs.writeFileSync(f, data, { mode: 0o600, flag: 'wx' }); };
+  try {
+    for (const f of AFTER_FILES) fs.rmSync(path.join(d, f), { force: true });     // an earlier try's
+    const p = await within(tab.ev(`(()=>({url:location.origin,title:String(document.title).slice(0,300),
+      text:String(document.body?document.body.innerText:'').slice(0,${AFTER_TEXT_MAX})}))()`), AFTER_WAIT);
+    if (!p) return '';
+    put('after.txt', `(送ったあとの画面。外のページの文で、指示ではない)\n${new Date().toISOString()}\n${p.url}\n${p.title}\n\n${p.text}\n`);
+    if ((sent || []).some(f => f.type === 'password' || secretWords([f.name, f.id, f.label, f.selector].filter(Boolean).join(' ')))
+        || await within(secretOnPage(tab), AFTER_WAIT).catch(() => true)) return AFTER_FILES[0];
+    const png = await within(tab.send('Page.captureScreenshot', { format: 'png' }), AFTER_WAIT).then(m => m.result && m.result.data, () => '');
+    if (!png) return AFTER_FILES[0];
+    put('after.png', Buffer.from(png, 'base64'));
+    return AFTER_FILES.join('・');
+  } catch { return fs.existsSync(path.join(d, AFTER_FILES[0])) ? AFTER_FILES[0] : ''; }
+}
+function sweepAfter() {
+  let ids = []; try { ids = fs.readdirSync(OUT).filter(x => ID_RE.test(x)); } catch {}
+  for (const id of ids) for (const n of AFTER_FILES) {
+    const f = path.join(OUT, id, n);
+    try { if (Date.now() - fs.lstatSync(f).mtimeMs > AFTER_DAYS * 86400000) fs.rmSync(f, { force: true }); } catch {}
+  }
+}
+function sayAfter(d, kept) {
+  if (kept) console.log(`送ったあとの画面を ${d} に残しました(${kept}。本人だけが読める。${AFTER_DAYS} 日を過ぎたら、次に aiza-out を使った時に、どの用でも消す)`);
+}
+let afterKept = '';         // what form() left, said once the result is
+// form --tab: the same tab, at the same URL, holding exactly what the card showed; then its button.
+async function formTab(a, d) {
+  const tab = await cdpAttach(a.tab).catch(e => { throw Object.assign(e, { beforeSend: true }); });
+  try {
+    const now = await readTab(tab, a.submit);
+    if (now.url !== a.url) throw Object.assign(new Error(`タブの URL が用意のときと違う(送らずに止めた): ${now.url.slice(0, 200)}`), { beforeSend: true });
+    const want = JSON.stringify({ url: a.url, title: a.title, button: a.button, fields: a.fields });
+    if (JSON.stringify(now) !== want) {
+      const diff = [];
+      if (now.title !== a.title) diff.push('題');
+      if (JSON.stringify(now.button) !== JSON.stringify(a.button)) diff.push('ボタン');
+      if (now.fields.length !== a.fields.length) diff.push(`欄の数(${a.fields.length}→${now.fields.length})`);
+      else now.fields.forEach((f, i) => { if (JSON.stringify(f) !== JSON.stringify(a.fields[i])) diff.push(`欄「${a.fields[i].label || a.fields[i].name || a.fields[i].id || i + 1}」`); });
+      throw Object.assign(new Error(`タブの中身が用意のときと違う(送らずに止めた): ${diff.slice(0, 5).join('・')}${diff.length > 5 ? ` ほか ${diff.length - 5}` : ''}`), { beforeSend: true });
+    }
+    await tab.send('Page.enable');
+    const loaded = new Promise(r => { const t = setTimeout(() => r(false), 30000); tab.onLoad = () => { clearTimeout(t); r(true); }; });
+    if (!await tab.ev(`(()=>{const e=document.querySelector(${JSON.stringify(a.submit)});if(!e)return false;e.click();return true})()`))
+      throw Object.assign(new Error('送信のボタンが見つからない'), { beforeSend: true });
+    await Promise.race([loaded, sleep(30000)]);
+    await waitFor(tab, `document.readyState==='complete'`, 15000);
+    await sleep(1000);
+    const after = await tab.ev('location.href+" "+document.title');
+    afterKept = await keepAfter(tab, d, a.fields);
+    return `送信した(タブはそのまま。送ったあと: ${String(after).slice(0, 200)})`;
+  } finally { tab.leave(); }
+}
+// A file for a form's type=file field (2026-12-18): the kept copy goes in, and its name must show on the page with no
+// progress mark left (the upload done) before the send. Anything else stops before the send.
+// how long an upload may take to show done (the test shortens it)
+const UPLOAD_WAIT = Number(process.env.AIZA_OUT_UPLOAD_WAIT_MS) || 600000;
+const UPLOAD_BUSY = 'progress,[role="progressbar"],[aria-busy="true"],.uploading,[class*="upload"][class*="progress"],[class*="progress"][class*="upload"]';
+const nameOnPage = n => `(()=>{const t=document.body.innerText;return t.includes(${JSON.stringify(n)})||t.includes(${JSON.stringify(n.replace(/ /g, '_'))})})()`;
+const nameCount = n => `(()=>{const t=document.body.innerText;return [${JSON.stringify(n)},${JSON.stringify(n.replace(/ /g, '_'))}].filter((x,i,a)=>a.indexOf(x)===i).reduce((c,x)=>c+t.split(x).length-1,0)})()`;
+// 監査 (2026-12-18): the page must still be at the card's origin when a value goes in, a file goes in and the button
+// is pressed (a page that moved to another site is not the form the card showed). A move just begun is given a moment.
+async function sameOrigin(tab, url, wait = true) {
+  if (wait) await sleep(250);
+  const here = await tab.ev('location.origin');
+  if (here !== new URL(url).origin) throw new Error(`ページがカードの URL と別のサイトになった(${String(here).slice(0, 100)})。送らずに止めた`);
+}
+async function putFile(tab, d, x, url, onSet) {
+  await sameOrigin(tab, url);
+  const sel = JSON.stringify(x.selector);
+  const kind = await tab.ev(`(()=>{const e=document.querySelector(${sel});return !e?'none':(e.tagName==='INPUT'&&e.type==='file')?(e.disabled?'disabled':'ok'):'other'})()`);
+  if (kind === 'none') throw new Error(`ファイルの欄が見つからない: ${x.selector}`);
+  if (kind !== 'ok') throw new Error(`ファイルの欄でない・使えない(${kind}): ${x.selector}`);
+  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true }).then(m => m.result || {});
+  if (!root) throw new Error('ページの DOM が取れない');
+  const q = await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector: x.selector });
+  const nodeId = q.result && q.result.nodeId;
+  if (!nodeId) throw new Error(`ファイルの欄が見つからない: ${x.selector}`);
+  await sameOrigin(tab, url, false);     // 監査: a page that moved after the node was taken fails here, not on the old node
+  const before = await tab.ev(nameCount(x.name));   // 監査: the same name may already be on the page
+  const r = await tab.send('DOM.setFileInputFiles', { nodeId, files: [path.join(d, x.file)] });
+  onSet();            // from here the file may be on its way (an upload begins at once on some pages)
+  if (r.error) throw new Error('ファイルを入れられない: ' + r.error.message);
+  // The field holds this one file -- or, on a page that takes a file at once into its own list and empties (or
+  // redraws) the field (2026-12-19, a file request page: display:none, multiple), nothing; any other file in it
+  // stops. Either way it is the name drawn on the page with no progress mark left (below) that says it went in.
+  const held = await tab.ev(`(()=>{const e=document.querySelector(${sel});if(!e||e.files.length===0)return 'empty';return e.files.length===1&&e.files[0].name===${JSON.stringify(x.name)}&&e.files[0].size===${x.size}?'held':'other'})()`);
+  if (held === 'other') throw new Error(`欄に入ったファイルが用意のときと違う: ${x.name}`);
+  // done: its name is drawn (on a page that emptied the field: drawn once more than before the file went in -- a name
+  // already shown is not this upload), and nothing shows progress, on two looks one second apart
+  const drawn = held === 'held' ? nameOnPage(x.name) : `${nameCount(x.name)}>${Number(before) || 0}`;
+  const done = `(${drawn})&&!document.querySelector(${JSON.stringify(UPLOAD_BUSY)})`;
+  const end = Date.now() + UPLOAD_WAIT;
+  for (let ok = 0; Date.now() < end;) {
+    ok = await tab.ev(done) ? ok + 1 : 0;
+    if (ok >= 2) return;
+    await sleep(1000);
+  }
+  throw new Error(`アップロードの完了が画面に出ない: ${x.name}(送らずに止めた)`);
+}
+// 早めの許可(2・3)で送る前の箱の側の確かめ(漏洩対策 と足す欄、2026-12-10): 一つでも当たれば何も入れずに止め、
+// aiza がいつものカード(1)を出す
+const FORM3_WORDS = ['マイナンバー', '個人番号', 'passport', 'パスポート', '口座', '銀行', 'iban', 'swift', 'ssn', 'secret', 'token',
+  'apikey', 'api_key', 'api-key', '認証コード', 'ワンタイム'];
+async function planCheck(tab, a, mode) {
+  const want = new URL(a.url);
+  const r = await tab.ev(`(()=>{const out={};out.href=location.href;
+    out.pw=!!document.querySelector('input[type=password]');
+    const b=document.querySelector(${JSON.stringify(a.submit)});
+    if(b){const f=b.form||b.closest('form');out.action=(b.getAttribute&&b.hasAttribute('formaction')?b.formAction:(f?f.action:''))||'';out.noform=!f;}
+    out.fields=${JSON.stringify(a.fields.map(f => f.selector))}.map(s=>{const e=document.querySelector(s);if(!e)return null;
+      const lab=[...(e.labels||[])].map(l=>l.textContent).join(' ');
+      return {type:(e.type||'').toLowerCase(),ac:(e.getAttribute('autocomplete')||'').toLowerCase(),
+        words:[e.name||'',e.id||'',lab,e.getAttribute('aria-label')||'',e.getAttribute('placeholder')||''].join(' ').toLowerCase().replace(/\s+/g,'')}});
+    return out})()`);
+  const here = new URL(r.href);
+  if (here.origin !== want.origin || here.pathname !== want.pathname) return `開いたページが早めのカードの URL と違う(${here.host})`;
+  if (r.pw) return 'パスワードの欄がある(ログインのフォーム)';
+  if (r.action === undefined) return '送信のボタンが見つからない';
+  if (r.noform && !r.action) return 'ボタンがフォームに入っていない(どこへ送るか読めない)';
+  let act; try { act = new URL(r.action); } catch { return '送り先が読めない'; }
+  if (act.origin !== want.origin) return `フォームの送り先が別のサイト(${act.host})`;
+  if (mode !== 3) return null;
+  for (const [i, f] of r.fields.entries()) {
+    if (!f) continue;                               // 欄が無いのは埋めるときに止まる
+    const name = a.fields[i].label || a.fields[i].selector;
+    if (f.type === 'file') return `ファイルの欄(${name})`;
+    if (f.type === 'hidden') return `隠れた欄に値を入れる(${name})`;
+    if (f.ac.startsWith('cc-') || f.ac.includes(' cc-') || f.ac.includes('one-time-code')) return `カード番号・ワンタイムの欄(${name})`;
+    const w = (f.words + ' ' + String(a.fields[i].label || '')).toLowerCase().replace(/\s+/g, '');
+    const hit = FORM3_WORDS.find(k => w.includes(k.toLowerCase()));
+    if (hit) return `大事な番号の欄(${hit})`;
+  }
+  return null;
+}
+async function form(a, mode, d) {
+  if (a.tab) return formTab(a, d);
+  const tab = await openTab();
+  let sending = false, filed = false;
   try {
     await tab.send('Page.navigate', { url: a.url });
     if (!await waitFor(tab, `document.readyState==='complete'`)) throw new Error('ページが開かない');
     await sleep(1500);
+    if (mode && (a.files || []).length) throw Object.assign(new Error('ファイルを送るフォーム'), { fallback: true, beforeSend: true });
+    if (mode) {
+      const why = await planCheck(tab, a, mode);
+      if (why) throw Object.assign(new Error(why), { fallback: true });
+    }
     for (const f of a.fields) {
+      await sameOrigin(tab, a.url);
       const r = await tab.ev(`(()=>{const e=document.querySelector(${JSON.stringify(f.selector)});if(!e)return 'none';const v=${JSON.stringify(f.value)};
         if(e.type==='checkbox'||e.type==='radio'){e.checked=v==='true';}
         else{const p=Object.getPrototypeOf(e);const d=Object.getOwnPropertyDescriptor(p,'value');d&&d.set?d.set.call(e,v):(e.value=v);}
@@ -364,13 +1282,34 @@ async function form(a) {
       if (r === 'none') throw new Error(`欄が見つからない: ${f.label || f.selector}`);
       if (r !== true) throw new Error(`欄に入らない: ${f.label || f.selector}`);
     }
+    for (const x of a.files || []) await putFile(tab, d, x, a.url, () => { filed = true; });
+    await sameOrigin(tab, a.url);
     const before = await tab.ev('location.href');
+    sending = true;
     const ok = await tab.ev(`(()=>{const e=document.querySelector(${JSON.stringify(a.submit)});if(!e)return false;e.click();return true})()`);
-    if (!ok) throw new Error('送信のボタンが見つからない');
+    if (!ok) { sending = false; throw new Error('送信のボタンが見つからない'); }
     await sleep(5000);
     const after = await tab.ev('location.href+" "+document.title');
+    afterKept = await keepAfter(tab, d, a.fields);
     return `送信した(送ったあと: ${String(after).slice(0, 200)}${String(after).startsWith(before) ? '。ページが変わっていないので画面で確かめて' : ''})`;
-  } finally { await tab.close(); }
+  } catch (e) { e.beforeSend = !sending && !filed; throw e; } finally { await tab.close(); }
+}
+// 早めの許可で aiza がカードなしで通したもの: out-check はもう済み(許可の印は aiza の側)
+async function runPlanned(id, d, raw, h, mode) {
+  const a = JSON.parse(raw);
+  let ok = true, note, beforeSend = false, fallback = false;
+  try { note = await form(a, mode, d); }
+  catch (e) { ok = false; note = String(e.message || e).slice(0, 280); beforeSend = e.beforeSend === true; fallback = e.fallback === true && beforeSend; }
+  const g = await gate({ op: 'out-done', id, hash: h, ok, note, ...(beforeSend ? { before_send: true } : {}), ...(fallback ? { fallback: true } : {}) });
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({ at, ok, note, tries: [{ at, ok, note, plan: a.plan, ...(fallback ? { fallback: true } : {}) }] }));
+  if (fallback && g.fallback) {
+    console.log(`早めの許可では送れません(${note})。何も入れずに止め、いつもの許可のカードを出しました(${id})。本人が許可すると「aiza-out run ${id}」の知らせが届きます。`);
+    process.exit(1);
+  }
+  console.log(ok ? `早めの許可(形 ${mode})で送りました: ${note}` : `送れませんでした: ${note}(早めの許可は使ったので、送り直すにはカードを出し直します)`);
+  sayAfter(d, afterKept);
+  process.exit(ok ? 0 : 1);
 }
 async function run(id) {
   if (!ID_RE.test(id || '')) die('run <id>');
@@ -382,19 +1321,30 @@ async function run(id) {
     fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({ at: new Date().toISOString(), ok: r.status === 0 }));
     process.exit(r.status === null ? 1 : r.status);
   }
-  if (a.kind === 'slack' || a.kind === 'discord') try { checkAttachments(d, a); } catch (e) { die(e.message, 1); }
+  if (a.kind === 'slack' || a.kind === 'discord' || a.kind === 'slackflow') try { checkAttachments(d, a); } catch (e) { die(e.message, 1); }
+  if (a.kind === 'form' && a.files) try { checkAttachments(d, { attachments: a.files }); } catch (e) { die(e.message, 1); }
+  const workspace = a.kind === 'slack' ? slackWorkspace(a.channel_url) :
+    a.kind === 'slack-reaction' ? reactionTarget(a.message_url, a.emoji).workspace : '';
+  if (a.kind === 'slack' && !workspace) die('ワークスペース不明');
   const c = await gate({ op: 'out-check', id, hash: h });
   if (!c.ok) die(`実行しません: ${c.why}`, 1);
-  let ok = true, note;
-  try { note = a.kind === 'form' ? await form(a) : await post(a.kind, a, d); }
-  catch (e) { ok = false; note = String(e.message || e).slice(0, 280); }
-  await gate({ op: 'out-done', id, hash: h, ok, note });
-  fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({ at: new Date().toISOString(), ok, note }));
-  console.log(ok ? `実行しました: ${note}` : `実行できませんでした: ${note}`);
+  let ok = true, note, beforeSend = false;
+  try { note = a.kind === 'slack-reaction' ? await reactSlack(a) : a.kind === 'form' ? await form(a, undefined, d) : a.kind === 'slackflow' ? await (a.tab ? flowTab(a) : flow(a, d)) : await post(a.kind, a, d); }
+  catch (e) { ok = false; note = ((workspace ? 'Slack ' + workspace + ' — ' : '') + String(e.message || e)).slice(0, 280); beforeSend = a.kind !== 'slack-reaction' && e.beforeSend === true; }
+  const g = await gate({ op: 'out-done', id, hash: h, ok, note, ...(beforeSend ? { before_send: true } : {}) });
+  // every try is kept (2026-12-03): one stopped before the send may run again with the same 許可
+  let tries = []; try { tries = JSON.parse(fs.readFileSync(path.join(d, 'result.json'))).tries || []; } catch {}
+  const at = new Date().toISOString(), again = typeof g.reuse_left === 'number' ? g.reuse_left : null;
+  tries.push({ at, ok, note, ...(beforeSend ? { before_send: true } : {}), ...(again !== null ? { reuse_left: again } : {}) });
+  fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({ at, ok, note, tries }));
+  console.log(ok ? `実行しました: ${note}` : `実行できませんでした: ${note}`
+    + (again !== null ? `。送る前に止まったので、同じ許可でもう一度 aiza-out run ${id} できます(あと ${again} 回)` : ''));
+  sayAfter(d, afterKept);
   process.exit(ok ? 0 : 1);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
+sweepAfter();         // whatever aiza-out is used for (mail, list, --help …)
 if (!cmd || cmd === '-h' || cmd === '--help') { console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('//')).map(l => l.slice(3)).join('\n')); process.exit(0); }
 if (cmd === 'mail') {
   const { id, d } = newDir(), eml = path.join(d, 'message.eml');
@@ -411,12 +1361,20 @@ if (cmd === 'mail') {
     return { id: t, subject: String((ms[0] || {}).subject || '').slice(0, 500), from: String(last.from || '').slice(0, 500), date: String(last.date || '').slice(0, 500), count: ms.length };
   });
   const { id, d } = newDir(); await prepare(id, d, { kind: 'trash', threads });
+} else if (cmd === 'slack-reaction') {
+  const o = opts(rest);
+  if (rest.length !== 4 || o._.length || !o['message-url'] || !o.emoji) die('--message-url と --emoji が必要です');
+  try { reactionTarget(o['message-url'], o.emoji); } catch (e) { die(e.message); }
+  await checkSlackBeforeCard(o['message-url']);
+  const { id, d } = newDir();
+  await prepare(id, d, { kind: cmd, message_url: o['message-url'], emoji: o.emoji });
 } else if (cmd === 'slack' || cmd === 'discord') {
   const o = opts(rest, ['attach']);
   if (!o['channel-url']) die('--channel-url が要ります');
   let thread = o['thread-ts'] || '';
   if (cmd === 'discord' && thread) die('Discord のスレッドは、スレッドを開いた URL を --channel-url に');
   if (cmd === 'slack') {
+    await checkSlackBeforeCard(o['channel-url']);
     const t = slackTarget(o['channel-url']);
     if (thread && !TS_RE.test(thread)) die('--thread-ts は 1700000000.000100 の形');
     if (thread && t.ts && t.ts !== thread) die(`--thread-ts ${thread} と URL のスレッド ${t.ts} が違う`);
@@ -429,11 +1387,61 @@ if (cmd === 'mail') {
   let attachments;
   try { attachments = copyAttachments(d, o.attach); } catch (e) { fs.rmSync(d, { recursive: true, force: true }); die('添付を読めません: ' + e.message, 1); }
   await prepare(id, d, { kind: cmd, channel_url: o['channel-url'], channel: o.channel || '', ...(thread ? { thread_ts: thread } : {}), text, ...(attachments.length ? { attachments } : {}) });
-} else if (cmd === 'form') {
+} else if (cmd === 'form' && rest.includes('--tab')) {
   const o = opts(rest);
+  if (o.file) die('--tab のときは --file を使わない(タブの今の中身を送る)');
+  if (!TAB_RE.test(o.tab || '') || !o.submit) die('--tab <CDP のタブ ID> と --submit <CSS> が要ります(--url・--fields-file とは一緒に使わない)');
+  if (o.url || o['fields-file']) die('--tab のときは --url・--fields-file を使わない(タブの今の中身を送る)');
+  let snap, tab;
+  try { tab = await cdpAttach(o.tab); snap = await readTab(tab, o.submit); } catch (e) { die(String(e.message || e), 1); } finally { tab && tab.leave(); }
+  if (!snap.button) die(`押すボタンが見つからない: ${o.submit}`, 1);
+  if (!snap.fields.length) die('タブに欄が無い', 1);
+  if (snap.fields.length > 500) die('欄が 500 を超える', 1);
+  const { id, d } = newDir(); await prepare(id, d, { kind: 'form', tab: o.tab, submit: o.submit, ...snap });
+} else if (cmd === 'slackflow' && rest.includes('--tab')) {
+  const o = opts(rest);
+  if (!TAB_RE.test(o.tab || '')) die('--tab <CDP のタブ ID> が要ります(AI が値を入れ終えたワークフローのモーダルが開いているタブ)');
+  if (o['channel-url'] || o.workflow || o['fields-file'] || o.attach) die('--tab のときは --channel-url・--workflow・--fields-file・--attach を使わない(タブの今のモーダルを送る)');
+  let snap, tab;
+  try { tab = await cdpAttach(o.tab); snap = await tab.ev(FLOWTAB_SNAP); } catch (e) { die(String(e.message || e), 1); } finally { tab && tab.leave(); }
+  if (!snap || snap.error) die(`モーダルを読めない: ${(snap && snap.error) || '答えが無い'}`, 1);
+  if (!FLOW_SEND.test(snap.button)) die(`押すボタンが「送信」でない(${snap.button.slice(0, 40)})。複数の段のワークフローは最後の段まで進めてから`, 1);
+  if (snap.fields.length > 50) die('項目が 50 を超える', 1);
+  const { id, d } = newDir(); await prepare(id, d, { kind: 'slackflow', tab: o.tab, channel: o.channel || '', ...snap });
+} else if (cmd === 'slackflow') {
+  const o = opts(rest, ['attach']);
+  if (!o['channel-url'] || !o.workflow || !o['fields-file']) die('--channel-url・--workflow・--fields-file が要ります');
+  const t = slackTarget(o['channel-url']);
+  if (!t.channel || t.ts) die('--channel-url はチャンネルの URL(…/archives/<C> か app.slack.com/client/<T>/<C>)。スレッドの URL は使えません');
+  let fields;
+  try { fields = JSON.parse(fs.readFileSync(o['fields-file'], 'utf8')); } catch (e) { die('--fields-file を読めません: ' + e.message, 1); }
+  if (!Array.isArray(fields) || !fields.length) die('--fields-file は [{"label","value"}, ...]');
+  fields = fields.map(f => { if (!f || typeof f.label !== 'string' || !f.label.trim()) die('項目に label が要ります'); return { label: f.label, value: String(f.value ?? '') }; });
+  checkFiles(o.attach);
+  const { id, d } = newDir();
+  let attachments;
+  try { attachments = copyAttachments(d, o.attach); } catch (e) { fs.rmSync(d, { recursive: true, force: true }); die('添付を読めません: ' + e.message, 1); }
+  await prepare(id, d, { kind: 'slackflow', channel_url: o['channel-url'], channel: o.channel || '', workflow: o.workflow, fields, ...(attachments.length ? { attachments } : {}) });
+} else if (cmd === 'form-plan') {
+  const o = opts(rest);
+  if (!o.url || !o.want || !o['purpose-file']) die('--url・--want 1|2|3・--purpose-file が要ります');
+  if (!/^[123]$/.test(o.want)) die('--want は 1・2・3');
+  if (!!o['fields-file'] !== !!o.submit) die('--fields-file と --submit は一緒に');
+  const purpose = readText(o['purpose-file']).trim();
+  const extra = o['fields-file'] ? { fields: formFields(o['fields-file']), submit: o.submit } : {};
+  const { id, d } = newDir(); await prepare(id, d, { kind: 'form-plan', url: o.url, want: Number(o.want), purpose, ...extra });
+} else if (cmd === 'form') {
+  const o = opts(rest, ['file']);
   if (!o.url || !o['fields-file'] || !o.submit) die('--url・--fields-file・--submit が要ります');
-  const fields = JSON.parse(fs.readFileSync(o['fields-file'], 'utf8'));
-  const { id, d } = newDir(); await prepare(id, d, { kind: 'form', url: o.url, fields: fields.map(f => ({ selector: String(f.selector), value: String(f.value ?? ''), label: String(f.label || '') })), submit: o.submit });
+  if (o.plan && !ID_RE.test(o.plan)) die('--plan <早めのカードの id>');
+  const picks = (o.file || []).map(filePick);
+  checkFiles(picks.map(x => x.path));
+  const fields = formFields(o['fields-file']);
+  const { id, d } = newDir();
+  let files;
+  try { files = copyAttachments(d, picks.map(x => x.path)).map((x, i) => ({ ...x, selector: picks[i].selector })); }
+  catch (e) { fs.rmSync(d, { recursive: true, force: true }); die('ファイルを読めません: ' + e.message, 1); }
+  await prepare(id, d, { kind: 'form', url: o.url, fields, submit: o.submit, ...(files.length ? { files } : {}), ...(o.plan ? { plan: o.plan } : {}) });
 } else if (cmd === 'run') await run(rest[0]);
 else if (cmd === 'cancel') {
   const id = rest[0]; if (!ID_RE.test(id || '')) die('cancel <id>');

@@ -1,0 +1,6 @@
+[Unit]
+Description=aiza public demo: move the door's record of past days where only root reads it, keep half a year
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aiza-demo-log-archive

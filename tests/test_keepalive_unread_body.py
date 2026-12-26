@@ -22,7 +22,8 @@ class KeepAliveUnreadBodyTest(unittest.TestCase):
         self.saved = B.resolve_session_access
         B.resolve_session_access = lambda sid, who: (None, (404, {"error": "no such session"}))
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()

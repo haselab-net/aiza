@@ -1,6 +1,4 @@
-"""A text sent to a stopped session is never dropped (2026-11-27, the user:
-停止中のセッションに送ると、メッセージが捨てられることがあります。再開してから
-送るようにしてください。できなければ、入力欄に戻るようにしてください).
+"""A text sent to a stopped session is never dropped (2026-11-27, the user).
 
 POST /messages to a stopped session answers 409 {stopped} and writes and
 sends nothing (the page resumes it and sends again with wait_ready, or puts
@@ -11,6 +9,7 @@ its input, with the text. A menu's cursor is not an input line.
 
     python3 -m unittest discover -s tests -v
 """
+import heavy_lock; heavy_lock.take()  # noqa: E702 -- one heavy test run at a time (waits while another goes on)
 import json
 import tempfile
 import threading
@@ -37,9 +36,9 @@ class SendToStoppedTest(unittest.TestCase):
             "session_roots": lambda: [self.root],
             "_meta_fits_root": lambda sdir, meta: True,
             "_unlockd_call": lambda verb, **f: {"ok": True, "unlocked": True, "tier": "root", "expires_at": 9e9},
-            "list_tmux_sessions": lambda: [], "list_host_tmux_sessions": lambda: [], "list_root_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [], "list_host_tmux_sessions": lambda: [], "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None, "_load_links": lambda: {}, "expire_links": lambda: None,
-            "send_message": lambda sid, text, submit=True, from_user=None: self.sent.append((sid, text, from_user)),
+            "send_message": lambda sid, text, submit=True, from_user=None, **kw: self.sent.append((sid, text, from_user)),
             "_wait_prompt": lambda sid, wait=None: self.ready,
             "task_user_sent": lambda sid: None,
         }
@@ -47,7 +46,8 @@ class SendToStoppedTest(unittest.TestCase):
         for n, fn in stubs.items():
             setattr(B, n, fn)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -101,7 +101,7 @@ class SendToStoppedTest(unittest.TestCase):
         self.assertEqual([s[:2] for s in self.sent], [(RUN, "作りもの")])
 
     def test_a_pane_that_refuses_it_leaves_a_note_under_it(self):
-        def refuse(sid, text, submit=True, from_user=None):
+        def refuse(sid, text, submit=True, from_user=None, **kw):
             raise RuntimeError("tmux send-keys failed: can't find session")
         B.send_message = refuse
         self.assertEqual(self.post(RUN, {"text": "作りもの"})[0], 502)

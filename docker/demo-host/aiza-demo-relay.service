@@ -7,6 +7,9 @@ Wants=network-online.target
 ExecStart=/usr/local/sbin/aiza-demo-relay
 DynamicUser=yes
 StateDirectory=aiza-demo-relay
+# The tunnels' record (connect-<day>.jsonl): root's only; the relay prunes it after log_days
+LogsDirectory=aiza-demo-relay
+LogsDirectoryMode=0750
 LoadCredential=anthropic.key:/etc/aiza-demo/anthropic.key
 LoadCredential=relay.secret:/etc/aiza-demo/relay.secret
 LoadCredential=relay.json:/etc/aiza-demo/relay.json
@@ -15,7 +18,7 @@ ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
 # No capabilities, only IP and unix sockets, no devices, kernel or namespaces
-# (the public demo's audit L4, 2026-11-28). Where it may connect is the API's
+# (the public demo's audit, 2026-11-28). Where it may connect is the API's
 # and GitHub's names, checked in the code (their addresses change).
 CapabilityBoundingSet=
 AmbientCapabilities=

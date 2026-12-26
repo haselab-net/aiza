@@ -1,16 +1,33 @@
 // 読み上げ(2026-10-25 ユーザー依頼)。
 // 端末の音声(ブラウザの speechSynthesis。Android は Google の音声)で読む。aiza の読み上げで「Google の声(サーバー経由)」を
 // 選んでいればそちら(下の sayRun。2026-11-25 ユーザー依頼)。まとめのサーバー側には何も無い。
-// 読むのは未決・未読の欄の項目だけ(画面の並び順。成立したばかりの待ちは未決の先頭にある)。待ち・既読・既決・速報は読まない。
+// 読むのは未決・未読の欄の項目だけ(画面の並び順。成立したばかりの待ちは未決の先頭にある)。待ち・既決・速報は読まない。
 // 文は画面からでなく ITEMS から組み立てる: 種類・差出人・件名・要約・対応・締切。時刻・ボタン・URL・メモ・待ちの条件は読まない。
-// 読み終えても状態は変えない(既読へは自分で移す)。
+// 読み終えても状態は変えない(未決・既決へは自分で移す)。
 const SAY_OK = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
 const SAY_SRC = /*DIGEST_SAY_SRC*/{ mail: 'メール' };
 let sayGen = 0, sayList = [], sayIdx = -1, sayPaused = false;
 // 速さ・声(2026-10-25 ユーザー依頼。Windows の「音声の速度」は一部のブラウザに効かない)。🔊 の長押し(PC は右クリック)で出す。
 // aiza のチャットの読み上げと同じオリジンなので、同じ localStorage のキーで設定を共有する(the deployment notes)
 const SAY_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
-const sayPref = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+// 枠の中(aiza の 新着 タブ)では、このページは aiza と別の名前(2026-11-29〜)なので localStorage が別になり、aiza で決めた
+// 声・速さが届かなかった(2026-12-03 利用者)。読み始めるときに親の aiza のページから
+// 設定を写してもらい(sayRemote。client.js の ask)、ここで変えたものは親にも書く。出力先(sink)は名前ごとに id が違うので写さない。
+let sayRemote = null, sayRemoteAt = 0;
+const sayPref = k => { if (sayRemote && Object.prototype.hasOwnProperty.call(sayRemote, k)) return sayRemote[k]; try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+const SAY_SHARED_RE = /^aiza-speak-(rate|voice|cvoice|engine)(-[a-z]{2})?$/;
+// 親から写す(3 秒以内に写したものはそのまま。答えが遅ければ待たずに今あるもので読む)
+function sayPrefsFresh() {
+  if (typeof FRAMED === 'undefined' || !FRAMED || Date.now() - sayRemoteAt < 3000) return Promise.resolve();
+  const got = ask('speak_prefs').then(r => { sayRemote = (r && r.prefs) || {}; sayRemoteAt = Date.now(); }).catch(() => {});
+  return Promise.race([got, new Promise(ok => setTimeout(ok, 800))]);
+}
+function saySetPref(k, v) {
+  try { localStorage.setItem(k, v); } catch {}
+  if (sayRemote && SAY_SHARED_RE.test(k)) sayRemote[k] = v;
+  if (typeof FRAMED !== 'undefined' && FRAMED && SAY_SHARED_RE.test(k)) ask('speak_set', { key: k, value: v }).catch(() => {});
+}
+sayPrefsFresh();
 // 言語ごとの速さ・声(2026-11-03 ユーザー依頼)。
 // the deployment notes と同じ決め方: かな・漢字を含む文は日本語、含まずに英字があれば英語の声で読む。
 // キーは aiza と同じ: aiza の表示言語(aiza-lang)のものが素のキー、もう一方は "-en"/"-ja" 付き(未設定なら素の速さ)。
@@ -33,7 +50,7 @@ function sayUtter(text) {
   if (v) { u.voice = v; u.lang = v.lang; }
   return u;
 }
-// Google の声(2026-11-25 ユーザー依頼「新着リストも対応して」。the deployment notes と同じ仕組み・同じキー):
+// Google の声(2026-11-25 ユーザー依頼):
 // aiza の 🔊 の長押しで「Google の声(サーバー経由)」を選んでいると(aiza-speak-engine = cloud)、文ごとに
 // /agents/tts(同じオリジンのゲートウェイ。鍵はそちら、ページと同じログインで通る)から MP3 をもらって <audio> で鳴らす。
 // 声は aiza-speak-cvoice[-xx]、出力先(PC のブラウザ)は aiza-speak-sink、速さは同じ速さのキーを再生の速さに。
@@ -46,8 +63,10 @@ const sayMp3 = new Map(); // "声\n文" -> Promise<objectURL>
 const sayUseCloud = () => sayPref('aiza-speak-engine') === 'cloud' && Date.now() >= sayCloudOff;
 function sayLoadCloud() {
   if (sayCloud) return Promise.resolve(sayCloud);
-  if (!sayCloudAsked) sayCloudAsked = fetch('/agents/tts/voices', { credentials: 'same-origin' })
-    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status)))).then(j => (sayCloud = j.voices || []))
+  // 枠の中では Google の声も親に頼む(このページの名前には aiza のログインが無い)。枠の外は、AI座 と同じオリジンのときだけ(client.js の AZ_SAME。別のオリジンへは送らない、2026-12-05)
+  if (!sayCloudAsked) sayCloudAsked = (typeof FRAMED !== 'undefined' && FRAMED ? ask('tts_voices')
+    : !AZ_SAME ? Promise.reject(new Error('AI座')) : fetch(AZ_SAME + '/agents/tts/voices', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    .then(j => (sayCloud = j.voices || []))
     .catch(e => { sayCloudAsked = null; throw e; });
   return sayCloudAsked;
 }
@@ -60,8 +79,10 @@ const sayRate = lang => { const [rk] = sayKeys(lang); return Number(sayPref(rk))
 function sayMp3Url(voice, text) {
   const k = voice + '\n' + text;
   if (!sayMp3.has(k)) {
-    const p = fetch('/agents/tts', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice, text }) })
-      .then(r => r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))).then(b => URL.createObjectURL(b));
+    const p = (typeof FRAMED !== 'undefined' && FRAMED ? ask('tts', { voice, text }).then(r => r.blob)
+      : !AZ_SAME ? Promise.reject(new Error('AI座')) : fetch(AZ_SAME + '/agents/tts', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice, text }) })
+        .then(r => r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+      .then(b => URL.createObjectURL(b));
     p.catch(() => sayMp3.delete(k)); sayMp3.set(k, p);
     if (sayMp3.size > 40) { const [old, op] = sayMp3.entries().next().value; sayMp3.delete(old); op.then(u => URL.revokeObjectURL(u), () => {}); }
   }
@@ -70,13 +91,15 @@ function sayMp3Url(voice, text) {
 function saySink() { const id = sayPref('aiza-speak-sink'); if (sayCanSink && sayAudio.sinkId !== id) sayAudio.setSinkId(id).catch(() => {}); }
 function sayCloudFailed() { if (++sayCloudFails >= 3) { sayCloudFails = 0; sayCloudOff = Date.now() + 60000; } }
 // 鳴っているものを止める(端末の声も <audio> も)
-function sayHush() { sayCur = null; if (SAY_OK) speechSynthesis.cancel(); sayAudio.onended = sayAudio.onerror = null; sayAudio.pause(); }
+function sayHush() { sayCur = null; if (SAY_OK) speechSynthesis.cancel(); sayAudio.onended = sayAudio.onerror = null; sayAudio.pause();
+  // 音を外す: 残すと、イヤホンをつないだときや鎖画面の再生ボタンで最後の文がまた鳴る(2026-12-24)
+  if (sayAudio.getAttribute('src') !== null || sayAudio.src) { sayAudio.removeAttribute('src'); sayAudio.load(); } }
 // 文の並び cs を1つずつ読み、読み終えたら done()。g は呼んだ側の世代(sayGen)で、変わったら(止め・一時停止・別の項目)黙ってやめる
 function sayRun(cs, g, done) {
   let j = 0;
   const step = () => {
     if (g !== sayGen) return;
-    if (j >= cs.length) { if (done) done(); return; }
+    if (j >= cs.length) { if (done) done(); else sayHush(); return; }
     const text = cs[j++];
     let went = false; const next = () => { if (!went && g === sayGen) { went = true; step(); } };
     const device = () => { if (g !== sayGen) return; const u = sayUtter(text); u.onend = u.onerror = next; sayCur = u; speechSynthesis.speak(u); };
@@ -98,7 +121,8 @@ function sayRun(cs, g, done) {
   };
   step();
 }
-function sayPopup(btn) {
+function sayPopup(btn) { sayPrefsFresh().then(() => sayPopup0(btn)); }
+function sayPopup0(btn) {
   document.querySelectorAll('.saypop').forEach(x => x.remove());
   const pop = document.createElement('div'); pop.className = 'saypop';
   const row = (label, el) => { const l = document.createElement('label'); l.append(label + ' ', el); return l; };
@@ -122,9 +146,9 @@ function sayPopup(btn) {
     fills.push(() => { const now = sayCloudVoice(lang); cs.innerHTML = '';
       for (const v of (sayCloud || []).filter(v => v.lang === SAY_CLOUD_LANG[x]))
         cs.add(new Option(`${v.name.replace(/^[a-z]+-[A-Z]+-/, '')} (${v.gender === 'FEMALE' ? '♀' : v.gender === 'MALE' ? '♂' : '-'})`, v.name, false, v.name === now)); });
-    const save = () => { try { localStorage.setItem(rk, rs.value); localStorage.setItem(vk, vs.value); } catch {} };
+    const save = () => { saySetPref(rk, rs.value); saySetPref(vk, vs.value); };
     rs.onchange = vs.onchange = save;
-    cs.onchange = () => { try { localStorage.setItem(sayCvoiceKey(x), cs.value); } catch {} };
+    cs.onchange = () => saySetPref(sayCvoiceKey(x), cs.value);
     pairs.push([g.querySelector('.dv'), g.querySelector('.cv')]);
     pop.appendChild(g);
   }
@@ -147,7 +171,7 @@ function sayPopup(btn) {
     sinkRow.hidden = !cloud;
     note.textContent = !cloud ? '' : sayCloud ? (sayCanSink ? '' : L('mail.on_device_pick_output_in')) : L('mail.loading_google_voices');
   };
-  eng.onchange = () => { try { localStorage.setItem('aiza-speak-engine', eng.value); } catch {} sayCloudOff = 0; show(); };
+  eng.onchange = () => { saySetPref('aiza-speak-engine', eng.value); sayCloudOff = 0; show(); };
   show();
   sayLoadCloud().then(() => { fills.forEach(f => f()); show(); })
     .catch(() => { if (eng.value === 'cloud') note.textContent = L('mail.google_voices_unavailable_device_voice'); });
@@ -159,14 +183,14 @@ function sayPopup(btn) {
   setTimeout(() => { const close = e => { if (pop.contains(e.target)) return; pop.remove(); document.removeEventListener('pointerdown', close, true); };
     document.addEventListener('pointerdown', close, true); }, 0);
 }
-// 長押し: 500ms で開き、その押下の終わりのクリック(onclick の読み上げ)は捕捉段階で止める
+// 長押し: 500ms で開き、その押下の終わりのクリック(data-on の読み上げ)は window の捕捉段階で止める(document では data-on の受け手のほうが先に動き、読み上げが始まっていた。2026-12-24)
 let sayPressT = null, sayLong = false;
 const sayBtnOf = e => e.target.closest && e.target.closest('#sp');
 document.addEventListener('pointerdown', e => { const b = sayBtnOf(e); if (!b) return; sayLong = false; clearTimeout(sayPressT); sayPressT = setTimeout(() => { sayLong = true; sayPopup(b); }, 500); });
 for (const ty of ['pointerup', 'pointercancel']) document.addEventListener(ty, () => clearTimeout(sayPressT));
 document.addEventListener('pointerout', e => { if (sayBtnOf(e)) clearTimeout(sayPressT); });
 document.addEventListener('contextmenu', e => { const b = sayBtnOf(e); if (!b) return; e.preventDefault(); clearTimeout(sayPressT); if (!sayLong) sayPopup(b); sayLong = true; });
-document.addEventListener('click', e => { if (sayLong && sayBtnOf(e)) { sayLong = false; e.stopPropagation(); e.preventDefault(); } }, true);
+window.addEventListener('click', e => { if (sayLong && sayBtnOf(e)) { sayLong = false; e.stopPropagation(); e.preventDefault(); } }, true);
 const sayClean = t => String(t || '').replace(/\[([^\]\n]+)\]\((?:mail:[0-9a-f]+|https?:\/\/[^\s)]+)(?:\s+(?:mail:[0-9a-f]+|https?:\/\/[^\s)]+))*\)/g, '$1').replace(/https?:\/\/\S+/g, 'mail.link').replace(/[*_`#>|]+/g, ' ').replace(/\s+/g, ' ').trim();
 const sayDate = t => t.replace(/(\d{1,2})\/(\d{1,2})/, (m, a, b) => `${a}月${b}日`);
 function sayText(el) {
@@ -179,7 +203,7 @@ function sayText(el) {
 // 長い発話は一部のブラウザで途中で止まる(パソコン約15秒、Android 約4000字)ので、文ごと・200字までに切って続けて出す
 function sayChunks(t) {
   const out = [];
-  for (let p of t.split(/(?<=[。！？!?\n])/)) { p = p.trim(); while (p.length > 200) { out.push(p.slice(0, 200)); p = p.slice(200); } if (p) out.push(p); }
+  for (let p of t.split(/(?<=[。！？!?\n])/)) { p = p.trim(); while (p.length > 200) { const n = /[\uD800-\uDBFF]/.test(p[199]) ? 199 : 200; out.push(p.slice(0, n)); p = p.slice(n); } if (p) out.push(p); }
   return out;
 }
 function sayMark(el) { document.querySelectorAll('.it.saying').forEach(x => x.classList.remove('saying')); if (el) { el.classList.add('saying'); el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
@@ -193,26 +217,31 @@ function sayStop() { sayGen++; sayIdx = -1; sayPaused = false; sayHush(); sayMar
 // 1件を文ごとに読み(sayRun)、読み終えたら次へ。cancel() は待っていた発話の onend も呼ぶので、世代(sayGen)で古い続きを捨てる
 function sayAt(k, from = 0) {
   const g = ++sayGen; sayHush(); sayPaused = false;
-  while (k < sayList.length && !sayList[k].isConnected) k++; // 読んでいる間に既読などへ移したもの
+  while (k < sayList.length && !sayList[k].isConnected) k++; // 読んでいる間に既決などへ移したもの
   if (k >= sayList.length) { sayIdx = -1; sayMark(null); sayUi(); return; }
   sayIdx = k; sayMark(sayList[k]); sayUi();
   sayRun(sayChunks(sayText(sayList[k])).slice(from), g, () => setTimeout(() => { if (g === sayGen) sayAt(k + 1); }, 400));
 }
-function sayAll() {
+function sayAll() { sayPrefsFresh().then(sayAll0); }
+function sayAll0() {
   sayList = [...document.querySelectorAll('#g-未決 .rows>.it, #g-未読 .rows>.it')];
   if (!sayList.length) { sayStop(); sayRun(['未決と未読はありません'], ++sayGen); return; }
   sayAt(0);
 }
-// 項目 el の from 番目の文から読む。未決・未読の項目ならそのまま下へ続け、ほかの欄の項目はその1件だけ
-function sayFrom(el, from = 0) {
+// 項目 el の from 番目の文から読む(一時停止からの続き)。未決・未読の項目ならそのまま下へ続け、ほかの欄の項目はその1件だけ
+function sayFrom(el, from = 0) { sayPrefsFresh().then(() => sayFrom0(el, from)); }
+function sayFrom0(el, from = 0) {
   const all = [...document.querySelectorAll('#g-未決 .rows>.it, #g-未読 .rows>.it')], k = all.indexOf(el);
   sayList = k < 0 ? [el] : all;
   sayAt(Math.max(k, 0), from);
 }
 if (SAY_OK) document.getElementById('spbar').style.display = '';
-// 項目をタップすると、その項目のタップした文から読み始める(2026-11-27 利用者: 各行の 🔊 は不要、タップしたところから
-// 読み始めれば良い。読んでいないときも)。読み上げ中のタップは一時停止、次のタップでそこから続き(2026-10-26 ユーザー依頼)。
+// 読み始めるのは 🔊 のボタンだけ(2026-12-24 利用者)。
+// 読み上げ中のタップは一時停止、次のタップでその項目のタップした文から続き(2026-10-26 ユーザー依頼)。
 // 一時停止は cancel()(Android の一部のブラウザは pause() を止めとして扱う)。ボタン・リンク・入力欄・文字の選択・保留の項目は除く
+function sayPause() { sayGen++; sayHush(); sayPaused = true; sayUi(); }
+// 画面を離れたら一時停止(端末がページを休ませ、戻ったときに続きが勝手に鳴ることがあった。2026-12-24)
+document.addEventListener('visibilitychange', () => { if (document.hidden && sayIdx >= 0 && !sayPaused) sayPause(); });
 const sayKey = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 function sayTapped(el, cs, x, y) { // 画面の文字のタップ位置を、各文の頭の文字が画面のどこにあるかと照らして文の番号にする
   let node = null, off = 0;
@@ -226,11 +255,11 @@ function sayTapped(el, cs, x, y) { // 画面の文字のタップ位置を、各
   return best;
 }
 document.addEventListener('click', e => {
-  if (!SAY_OK) return;
+  if (!SAY_OK || sayIdx < 0) return;
   const el = e.target.closest && e.target.closest('.it[data-id]:not(.held)');
   if (!el || e.target.closest('a, button, input, textarea, select, summary, label')) return;
   if (String(getSelection() || '').trim()) return;
-  if (sayIdx >= 0 && !sayPaused) { sayGen++; sayHush(); sayPaused = true; sayUi(); return; }
+  if (!sayPaused) return sayPause();
   const from = sayTapped(el, sayChunks(sayText(el)), e.clientX, e.clientY), k = sayList.indexOf(el);
-  if (sayIdx >= 0 && k >= 0) sayAt(k, from); else sayFrom(el, from);
+  if (k >= 0) sayAt(k, from); else sayFrom(el, from);
 });

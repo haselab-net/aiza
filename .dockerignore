@@ -1,7 +1,16 @@
 .git
 **/__pycache__
 *.pyc
-email-digest
+# the 新着まとめ's core (the Docker version and the public demo's room use it):
+# never its extensions (private/), the lab's tools or the tests
+email-digest/digest/private
+email-digest/tools
+email-digest/test
+email-digest/test.sh
 ext
 tests
 docs
+# its aiza extension (no tests)
+!ext/digest/backend.py
+!ext/digest/gateway.py
+!ext/digest/static

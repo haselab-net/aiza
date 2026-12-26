@@ -1,0 +1,15 @@
+{
+  "about": "AskUserQuestion の PreToolUse と、ページの答えで allow した後に来る PermissionRequest の payload の形(キー名と型だけ。文は残さない)。tests/test_ask_hook.py がこの形で payload を作る。記録の仕方は tests/ask_payload_probe.py。",
+  "claude_code": "2.1.332",
+  "recorded": "2026-11-29",
+  "how": "devbox、--dangerously-skip-permissions。PreToolUse は aiza-ask-hook pre が受け、偽の受け口でページの答え(answers)を返した。その後に PermissionRequest が来た。",
+  "pre": {"cwd": "str", "effort": {"level": "str"}, "hook_event_name": "str", "permission_mode": "str", "prompt_id": "str",
+          "scratchpad_dir": "str", "session_id": "str",
+          "tool_input": {"questions": [{"header": "str", "multiSelect": "bool", "options": [{"description": "str", "label": "str"}], "question": "str"}]},
+          "tool_name": "str", "tool_use_id": "str", "transcript_path": "str"},
+  "perm": {"cwd": "str", "effort": {"level": "str"}, "hook_event_name": "str", "permission_mode": "str", "prompt_id": "str",
+           "scratchpad_dir": "str", "session_id": "str",
+           "tool_input": {"answers": {"<question>": "str"},
+                          "questions": [{"header": "str", "multiSelect": "bool", "options": [{"description": "str", "label": "str"}], "question": "str"}]},
+           "tool_name": "str", "transcript_path": "str"}
+}

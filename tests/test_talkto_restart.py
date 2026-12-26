@@ -14,7 +14,7 @@ class TalktoRestartTest(unittest.TestCase):
         self.path = Path(self.tmp.name) / "talkto_out.jsonl"
         self.relayed = []
         self.saved = B._relay_to_partner
-        B._relay_to_partner = lambda sid, text: self.relayed.append(text)
+        B._relay_to_partner = lambda sid, text, accepted=None: self.relayed.append(text)
 
     def tearDown(self):
         B._relay_to_partner = self.saved

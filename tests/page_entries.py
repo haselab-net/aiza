@@ -8,7 +8,7 @@ import re
 from page_sources import sources
 
 NAV = ["showPage", "openSession", "closeSession", "openAuthView", "showTodoView", "hideTodoView",
-       "applyMachineFilter", "selectMachine", "openBoardMachine", "setTodo", "openBoard", "closeBoard"]
+       "applyMachineFilter", "selectMachine", "setTodo"]
 # chat.js's entry for the open session (the deployment notes): the other
 # files open and close it through chatNow, which counts as the call itself.
 ALIAS = {"chatNow.open": "openSession", "chatNow.close": "closeSession"}

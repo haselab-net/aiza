@@ -61,22 +61,22 @@ test('i18n: the page, its rows and its default', async () => {
     try {
       const ja = (await s.get('/email/')).text;
       assert.ok(ja.includes('<html lang="ja">'));
-      for (const w of ['<title>新着まとめ</title>', '>既読へ</button>', '>AIで対応</button>', '対応: 日程を返信', '下準備: 下書きを作成',
-        '>↩ 返信</span>', '待ち: 1/5(月) 09:00<br>成立したら: 出欠を返す', '>待ちを外す</button>', 'data-say="締切 1/6(火)']) assert.ok(ja.includes(w), w);
+      for (const w of ['<title>新着まとめ</title>', '>未決へ</button>', '>AIで対応</button>', '対応: 日程を返信', '下準備: 下書きを作成',
+        '>↩ 返信</span>', '待ち: 1/5(月) 09:00<br>成立したら: 出欠を返す', '>条件待ちをやめる</button>', 'data-say="期限 1/6(火)']) assert.ok(ja.includes(w), w);
 
       const en = (await s.get('/email/?lang=en')).text;
       assert.ok(en.includes('<html lang="en">'));
-      for (const w of ['<title>Digest</title>', 'Digest (Mail)', '>Settings</a>', '>→ Read</button>', '>Handle with AI</button>',
-        '<h2>To do <small', '<h2>Waiting <small', 'Action: 日程を返信', 'Prepared: 下書きを作成', '>↩ Reply</span>',
-        'Waiting: 1/5 (Mon) 09:00<br>Then: 出欠を返す', '>Stop waiting</button>', '>Due 1/6 (Tue) ', 'data-say="締切 1/6(火)',
+      for (const w of ['<title>Digest</title>', 'Digest (Mail)', '>Settings</a>', '>→ To do</button>', '>Handle with AI</button>',
+        '>To do</h2>', '>Waiting</h2>', 'Action: 日程を返信', 'Prepared: 下書きを作成', '>↩ Reply</span>',
+        'Waiting: 1/5 (Mon) 09:00<br>Then: 出欠を返す', '>Stop waiting</button>', '>Due 1/6 (Tue) ', 'data-say="期限 1/6(火)',
         'Last check: 2026-11-05 09:30', 'const LANG="en"', '見学の件', '佐藤']) assert.ok(en.includes(w), w);
       // the frame's Japanese is gone from the markup (the items' own words, and the code's keys, stay)
-      for (const w of ['>既読へ<', '>AIで対応<', '>設定<', '<h2>未決 ', 'class="ac">対応', 'class="run">最終チェック']) assert.ok(!en.includes(w), w);
+      for (const w of ['>未決へ<', '>AIで対応<', '>設定<', '>未決</h2>', '>対応: ', '>最終チェック']) assert.ok(!en.includes(w), w);
 
       // the page's own scripts (the dictionary, L(), client.js, speak.js) still parse in each language
       for (const page of [ja, en]) for (const m of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(m[1]));
       const zh = (await s.get('/email/?lang=zh-CN')).text;
-      for (const w of ['<html lang="zh-CN">', '新消息摘要(邮件)', '>移到已读</button>', '<h2>待处理 <small', '截止 1/6(周二)']) assert.ok(zh.includes(w), w);
+      for (const w of ['<html lang="zh-CN">', '新消息摘要(邮件)', '>移到待处理</button>', '>待处理</h2>', '截止 1/6(周二)']) assert.ok(zh.includes(w), w);
 
       // the rows fetched later carry the language of the page that asks for them
       assert.ok((await s.get('/email/rows?status=' + encodeURIComponent('既決') + '&offset=0&lang=en')).text.includes('>→ To do</button>'));

@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Whatever the moment, a text is not lost and the session comes back up and answers -- measured on a
+real backend with throwaway sessions (made here, deleted at the end). Only whether an answer came is
+looked at: no session's text is read or kept (an Email box's included).
+
+    aiza-timing-probe [--user NAME] [--root-cli] [--log FILE] PRESET...
+      PRESET: claude-tui, claude-chat, mail-tui (the Email box)
+      --user NAME   whose backend (/run/aiza-backend/NAME-backend.sock); default: the one running this
+      --root-cli    send with root's X-Aiza-Root-Cli key (ROOT_CLI_KEY, root only) -- as the resume-after-boot
+                    tool does: the user's own passkey window counts, so an Email box can be measured while
+                    the user has it unlocked. Run as root from a root-owned copy.
+      --log FILE    one PASS/FAIL line per point (default: ./timing.log)
+
+Points: a text 0 / 0.5 / 3 / 12 s after a stop began; during and right after a resume; two at once to a
+stopped one; 済みでアーカイブ (archive + stop-later): a text meanwhile keeps it running, quiet stops it, a
+text then resumes it; a background job running: a text, a stop, a text after. Each text is sent as the
+page does (409 stopped -> POST /sessions to resume it -> messages with wait_ready).
+"""
+import argparse, getpass, http.client, json, socket, threading, time, sys, os
+
+ROOT_CLI_KEY = "/root/.aiza-root-cli-key"
+ARGS = None
+HEADERS = {}
+LOG = None
+T0 = time.monotonic()
+RESULTS = []
+
+
+class C(http.client.HTTPConnection):
+    def __init__(self):
+        super().__init__("x", timeout=180)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(180)
+        self.sock.connect(f"/run/aiza-backend/{ARGS.user}-backend.sock")
+
+
+def call(method, path, body=None):
+    c = C()
+    h = dict(HEADERS)
+    if body is not None:
+        h["Content-Type"] = "application/json"
+    c.request(method, path, body=json.dumps(body) if body is not None else None, headers=h)
+    r = c.getresponse()
+    data = r.read()
+    try:
+        return r.status, json.loads(data or b"{}")
+    except ValueError:
+        return r.status, {}
+
+
+def w(s):
+    LOG.write(f"{time.monotonic() - T0:8.2f} {s}\n"); LOG.flush()
+
+
+def meta_of(sid):
+    st, o = call("GET", f"/sessions?id={sid}")
+    for m in (o.get("sessions") or []):
+        if m.get("id") == sid:
+            return m
+    return None
+
+
+def outputs(sid):
+    """agent_output count so far (the chat's history)."""
+    st, o = call("GET", f"/sessions/{sid}/events?after=0&once=1")
+    ev = o.get("events") if isinstance(o, dict) else None
+    if ev is None:
+        return None
+    return sum(1 for e in ev if e.get("type") == "agent_output")
+
+
+class Events:
+    def __init__(self, sid):
+        self.got = []
+        threading.Thread(target=self.run, args=(sid,), daemon=True).start()
+
+    def run(self, sid):
+        try:
+            c = C()
+            c.request("GET", f"/sessions/{sid}/events", headers=dict(HEADERS))
+            r = c.getresponse()
+            while True:
+                line = r.fp.readline()
+                if not line:
+                    return
+                if line.startswith(b"data:"):
+                    try:
+                        o = json.loads(line[5:])
+                    except ValueError:
+                        continue
+                    self.got.append((time.monotonic(), o.get("type"), ""))     # the kind only, never the text
+        except OSError:
+            return
+
+    def count(self, kind, after):
+        return sum(1 for ts, k, _ in self.got if k == kind and ts >= after)
+
+
+def send_as_page(sid, text, label):
+    """compose.js sendResuming: a 409 resumes it (as the page's resumeBody) and sends with wait_ready."""
+    st, r = call("POST", f"/sessions/{sid}/messages", {"text": text, "submit": True, "typed": True})
+    if st != 409:
+        return sid, st
+    m = meta_of(sid) or {}
+    body = {"preset": m.get("preset"), "label": m.get("label"), "cwd": m.get("claude_cwd") or m.get("cwd") or "",
+            "resume": m.get("claude_session_id"), "replace_session": sid, "cols": 100, "rows": 40,
+            "skip_permissions": m.get("skip_permissions") is not False}
+    st, nm = call("POST", "/sessions", body)
+    if st == 409 and nm.get("running_session"):
+        nid = nm["running_session"]
+    elif st in (200, 201):
+        nid = nm.get("id") or sid
+    else:
+        return sid, f"resume {st} {nm.get('error')}"
+    st, r = call("POST", f"/sessions/{nid}/messages", {"text": text, "submit": True, "typed": True, "wait_ready": True})
+    return nid, st
+
+
+def answered(ev, after, n=1, timeout=120):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if ev.count("agent_output", after) >= n:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def check(name, ok, extra=""):
+    RESULTS.append((name, ok))
+    w(f"{'PASS' if ok else 'FAIL'} {name} {extra}")
+
+
+def new(preset):
+    st, meta = call("POST", "/sessions", {"preset": preset, "label": f"時機の試し {preset}(使い捨て)"})
+    sid = meta.get("id")
+    if not sid:
+        w(f"could not make {preset}: {st} {meta}")
+        return None, None
+    ev = Events(sid)
+    time.sleep(0.5)
+    t = time.monotonic()
+    send_as_page(sid, "Reply with just the word OK.", "first")
+    answered(ev, t)
+    return sid, ev
+
+
+def point_stop_then_send(preset, sid, ev, delay, tag):
+    """A stop asked, a text sent `delay` s later (during / right after the stop)."""
+    th = threading.Thread(target=call, args=("POST", f"/sessions/{sid}/stop", {}))
+    th.start()
+    time.sleep(delay)
+    t = time.monotonic()
+    nid, st = send_as_page(sid, f"Reply with just the word {tag.upper()}.", tag)
+    th.join(30)
+    ok = answered(ev, t)
+    check(f"{preset}: send {delay:.1f}s after a stop began", ok, f"(send {st})")
+    return nid
+
+
+def point_after_resume(preset, sid, ev):
+    call("POST", f"/sessions/{sid}/stop", {})
+    time.sleep(2)
+    m = meta_of(sid) or {}
+    body = {"preset": m.get("preset"), "label": m.get("label"), "cwd": m.get("claude_cwd") or m.get("cwd") or "",
+            "resume": m.get("claude_session_id"), "replace_session": sid, "skip_permissions": True}
+    res = {}
+    th = threading.Thread(target=lambda: res.update(r=call("POST", "/sessions", body)))
+    th.start()
+    time.sleep(0.3)
+    t = time.monotonic()
+    nid, st = send_as_page(sid, "Reply with just the word DURING.", "during")       # during the resume
+    th.join(60)
+    check(f"{preset}: send during a resume", answered(ev, t), f"(send {st})")
+    t = time.monotonic()
+    nid, st = send_as_page(nid, "Reply with just the word AFTER.", "after")         # right after it
+    check(f"{preset}: send right after a resume", answered(ev, t), f"(send {st})")
+    return nid
+
+
+def point_two_at_once(preset, sid, ev):
+    call("POST", f"/sessions/{sid}/stop", {})
+    time.sleep(2)
+    t = time.monotonic()
+    out = []
+    ths = [threading.Thread(target=lambda x=x: out.append(send_as_page(sid, f"Reply with just the word TWO{x}.", "two")))
+           for x in (1, 2)]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join(120)
+    check(f"{preset}: two texts at once to a stopped one", answered(ev, t, n=2, timeout=150), f"({out})")
+    return out[0][0] if out else sid
+
+
+def point_stop_later(preset, sid, ev):
+    # archived and stopped once quiet; spoken to meanwhile: left running
+    call("POST", f"/sessions/{sid}/archive", {})
+    call("POST", f"/sessions/{sid}/stop-later", {"after": 8})
+    time.sleep(2)
+    t = time.monotonic()
+    nid, st = send_as_page(sid, "Reply with just the word STILL.", "still")
+    ok = answered(ev, t)
+    time.sleep(30)
+    m = meta_of(nid) or {}
+    check(f"{preset}: a text after 既決でアーカイブ keeps it running", ok and m.get("alive") is not False, f"(alive {m.get('alive')})")
+    call("POST", f"/sessions/{nid}/stop-later", {"after": 5})
+    time.sleep(35)
+    m = meta_of(nid) or {}
+    check(f"{preset}: quiet after 既決でアーカイブ: stopped", m.get("alive") is False, f"(alive {m.get('alive')})")
+    t = time.monotonic()
+    nid, st = send_as_page(nid, "Reply with just the word BACK.", "back")         # out of the archive by a text
+    check(f"{preset}: a text to it then resumes it and it answers", answered(ev, t), f"(send {st})")
+    call("POST", f"/sessions/{nid}/unarchive", {})
+    return nid
+
+
+def point_background_work(preset, sid, ev):
+    """Its Claude runs a job in the background and ends its turn; a text then, and a stop then."""
+    t = time.monotonic()
+    send_as_page(sid, "Run the shell command `sleep 90` in the background (run_in_background) and then "
+                      "reply with just the word STARTED without waiting for it.", "bg")
+    answered(ev, t)
+    time.sleep(3)
+    t = time.monotonic()
+    nid, st = send_as_page(sid, "Reply with just the word BGTEXT.", "bgtext")
+    check(f"{preset}: a text while a background job runs", answered(ev, t), f"(send {st})")
+    call("POST", f"/sessions/{nid}/stop", {})
+    time.sleep(1)
+    m = meta_of(nid) or {}
+    check(f"{preset}: a stop while a background job runs ends it", m.get("alive") is False, f"(alive {m.get('alive')})")
+    t = time.monotonic()
+    nid, st = send_as_page(nid, "Reply with just the word BGBACK.", "bgback")
+    check(f"{preset}: a text after that stop resumes it and it answers", answered(ev, t), f"(send {st})")
+    return nid
+
+
+def main():
+    global ARGS, LOG
+    p = argparse.ArgumentParser(description="aiza: stop/resume/send timing on a real backend, throwaway sessions")
+    p.add_argument("--user", default=os.environ.get("SUDO_USER") or getpass.getuser())
+    p.add_argument("--root-cli", action="store_true")
+    p.add_argument("--log", default="timing.log")
+    p.add_argument("presets", nargs="+", choices=["claude-tui", "claude-chat", "mail-tui"])
+    ARGS = p.parse_args()
+    if ARGS.root_cli:
+        HEADERS["X-Aiza-Root-Cli"] = open(ROOT_CLI_KEY).read().strip()
+    LOG = open(ARGS.log, "a")
+    made = []
+    try:
+        for preset in ARGS.presets:
+            w(f"=== {preset}")
+            sid, ev = new(preset)
+            if not sid:
+                check(f"{preset}: made", False)
+                continue
+            made.append(sid)
+            for delay in (0.0, 0.5, 3.0, 12.0):
+                sid = point_stop_then_send(preset, sid, ev, delay, f"s{int(delay * 10)}")
+                made.append(sid)
+            for point in (point_after_resume, point_two_at_once, point_stop_later, point_background_work):
+                sid = point(preset, sid, ev)
+                made.append(sid)
+    finally:
+        for sid in dict.fromkeys(x for x in made if x):
+            call("POST", f"/sessions/{sid}/delete", {})
+        w(f"--- {sum(ok for _, ok in RESULTS)}/{len(RESULTS)} passed")
+    return 0 if RESULTS and all(ok for _, ok in RESULTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

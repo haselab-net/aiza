@@ -1,0 +1,9 @@
+The emoji -> Lucide table at /agents/icons.html (static/icons.html).
+  npm pack lucide-static@1.92.0 && tar xzf lucide-static-1.92.0.tgz      # -> package/
+  (cd <repo> && python3 tools/icon-table/ctx.py)                          # writes the counts to the path in ctx.py
+  CTX=<that json> python3 tools/icon-table/gen.py <dir>/package <repo>   # writes static/icons.html
+map.py: each mark's meaning, kind (op/mark/text) and Lucide candidates.
+own/: icons Lucide does not have, drawn for this page in its style (bee-side); gen.py and gen_js.py read them before the package.
+  python3 tools/icon-table/gen_js.py <dir>/package <repo>                 # writes static/icons.js, and the shapes
+      # the style draws (map.py CSS_ICONS) between the icons:begin / icons:end marks of style.css and outbox-browse.html
+icons.js, icons.html and those blocks are only made by these scripts: a new mark or a change goes into map.py.

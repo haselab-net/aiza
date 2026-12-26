@@ -106,14 +106,16 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--fill"]:
         db = os.path.join(os.environ.get("DIGEST_DATA") or os.path.dirname(os.path.abspath(__file__)), "items.json")
-        d = json.load(open(db))
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from items_lock import save_items, load_items
+        d = load_items(db)   # 読んだ後に変えた項目だけを書く(Gmail に聞く間にページで変えたものを戻さない、2026-12-05)
         n = 0
         for it in d["items"]:
             miss = [r[5:] for r in it.get("refs") or [] if r.startswith("mail:") and r not in (it.get("refInfo") or {})]
             if miss and it.get("status") != "既決":
                 it.setdefault("refInfo", {}).update(info(miss)); n += len(miss)
-        # ページのサーバーと同じく一時ファイルから置き換える(読んでから書くまでの間に変わったものは失う。数秒なので後付けの1回だけに使う)
-        json.dump(d, open(db + ".tmp", "w"), ensure_ascii=False, indent=1); os.replace(db + ".tmp", db)
+        # 錠の中で、ほかで付いたセッションを消さずに書く(items_lock.py、2026-12-04)
+        save_items(db, d, 0o644)
         print("filled", n)
     else:
         print(json.dumps(info(sys.argv[1:]), ensure_ascii=False))

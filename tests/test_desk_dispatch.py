@@ -3,6 +3,7 @@ session per new report, on a branch of its own, and never reads a session
 other than a devbox one."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -21,6 +22,7 @@ class DeskDispatchTest(unittest.TestCase):
         tmp = Path(self.tmp.name)
         (tmp / "sock").touch()
         self.nodes, self.sessions, self.started, self.calls = [], [], [], []
+        self.tasks, self.activity, self.stopped = {}, {}, []
 
         def tree_call(req):
             self.calls.append(req)
@@ -40,6 +42,9 @@ class DeskDispatchTest(unittest.TestCase):
             "prepare_branch_worktree": lambda o, r, b: f"{r}-wt/{b}",
             "share_session": lambda *a: None,
             "send_push_payload": lambda *a: None,
+            "load_task": lambda sid: self.tasks.get(sid),
+            "_desk_last_activity": lambda m: self.activity.get(m["id"], time.time()),
+            "stop_session": lambda sid: self.stopped.append(sid),
         }
         self.saved = {k: getattr(B, k) for k in stubs}
         for k, v in stubs.items():
@@ -88,6 +93,33 @@ class DeskDispatchTest(unittest.TestCase):
         self.assertEqual(B.dispatch_desk_once(self.cfg), "desk: daily limit reached")
         self.assertEqual(B.dispatch_desk_once({}), "no desk")
         self.assertEqual(B.dispatch_desk_once({"desk": {}}), "desk: no repo")
+
+    def test_only_a_working_session_holds_the_place_and_a_stuck_one_is_stopped_and_retried_once(self):
+        # 2026-12-06 (the 担当): a desk session stuck on "Login reached its time limit" since 12-02 held the one
+        # place, and no report was taken for four days
+        self.nodes = [report("n000000000010"), report("n000000000011")]
+        self.sessions = [{"id": "s1", "desk": "n000000000011", "alive": True}]
+        B.DISPATCHER_LOG.write_text(json.dumps([{"event": "desk-started", "node": "n000000000011", "ts": 1}]))
+        self.activity["s1"] = time.time() - 600                    # at work: holds it
+        self.assertEqual(B.dispatch_desk_once(self.cfg), "desk: at max_concurrent")
+        self.tasks["s1"] = {"state": "you"}                        # gave its turn back (要判断): holds nothing
+        self.assertIn("n000000000010", B.dispatch_desk_once(self.cfg))
+        self.assertEqual(self.stopped, [])
+        self.tasks.clear()
+        self.activity["s1"] = time.time() - B.DESK_STUCK - 60      # nothing new for hours: stuck
+        self.nodes = [report("n000000000011")]
+        self.assertIn("started", B.dispatch_desk_once(self.cfg))   # stopped, its report started again
+        self.assertEqual(self.stopped, ["s1"])
+        self.assertIn({"op": "update", "id": "n000000000011", "ball": {"kind": "ai", "text": "窓口が読む"}}, self.calls)
+        self.assertEqual(self.started[-1][4]["node"], "n000000000011")
+        # stuck again after its second try: to the desk's people, not started a third time
+        self.sessions = [{"id": "s2", "desk": "n000000000011", "alive": True}]
+        self.activity["s2"] = time.time() - B.DESK_STUCK - 60
+        n = len(self.started)
+        self.assertEqual(B.dispatch_desk_once(self.cfg), "nothing to do")
+        self.assertEqual(self.stopped, ["s1", "s2"])
+        self.assertEqual(len(self.started), n)
+        self.assertEqual([c for c in self.calls if c.get("op") == "update"][-1]["ball"]["kind"], "person")
 
 
 class DeskSessionTest(unittest.TestCase):

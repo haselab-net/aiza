@@ -1,0 +1,11 @@
+:is(button,[role=button])[aria-busy="true"] { opacity: 0.72; }
+:where([aria-busy="true"]) { position: relative; overflow: hidden; }
+[aria-busy="true"] { cursor: progress; }
+button[aria-busy="true"]:active { box-shadow: none !important; transform: none !important; }
+[aria-busy="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--link, currentColor), transparent) no-repeat; background-size: 40% 100%;
+  animation: busy-band 1.1s linear infinite; }
+@keyframes busy-band { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+@media (prefers-reduced-motion: reduce) { [aria-busy="true"]::after { animation: none; background-size: 100% 100%; opacity: 0.6; } }
+.busy-note { margin-left: 0.4em; font-size: 0.8rem; color: var(--muted, #9aa5b1); white-space: nowrap; }
+.busy-fail { box-shadow: inset 0 0 0 2px var(--danger-text, #ff8a80) !important; transition: box-shadow 0.2s; }

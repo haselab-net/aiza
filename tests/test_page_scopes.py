@@ -32,8 +32,8 @@ FOREIGN_WRITES = set()
 # the backend (api, withUnlockRetry, sessionPath) and chat.js's one entry for
 # the open session (chatNow). Every other read of another file's name is
 # listed in tests/page_reads.txt, a list that only shrinks.
-BASE_READS = {("page.js", "html"), ("page.js", "PH"), ("page.js", "ui"), ("page.js", "escapeHtml"),
-              ("api.js", "api"), ("api.js", "withUnlockRetry"), ("api.js", "sessionPath"), ("chat.js", "chatNow")}
+BASE_READS = {("page.js", "html"), ("page.js", "PH"), ("page.js", "ui"), ("page.js", "escapeHtml"), ("page.js", "dragEdgeScroll"),
+              ("api.js", "api"), ("api.js", "withUnlockRetry"), ("api.js", "newSendId"), ("api.js", "sessionPath"), ("chat.js", "chatNow")}
 
 
 def scopes():

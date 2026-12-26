@@ -31,12 +31,13 @@ class CodexMailboxTest(unittest.TestCase):
             LAUNCH_PRESETS=dict(B.LAUNCH_PRESETS, **{'codex-mail': ('mail-shell', 'codex')}),
             load_meta=lambda sid: dict(self.meta if sid == SID else self.new_meta),
             _codex_conv_of=lambda sid: CONV,
+            spawn_kind_of=lambda sid: 'devbox', chat_is=lambda sid: True,
             stop_session=self.stop, create_session=self.create,
             archive_session=lambda sid, flag: self.archived.append((sid, flag)),
             append_event=lambda sid, ev: self.events.append((sid, ev)),
             send_initial_message=lambda sid, text: self.notes.append((sid, text)),
             save_meta=lambda sid, meta: self.new_meta.update(meta),
-            list_tmux_sessions=lambda: set(),
+            list_tmux_sessions=lambda *a, **k: set(),
             require_unlock_if_outside_sandbox=lambda loc: self.unlock.append(loc))
         for key, value in overrides.items(): self.stack.enter_context(patch.object(B, key, value))
         self.stack.enter_context(patch.object(B.time, 'sleep', lambda _: None))
@@ -74,6 +75,33 @@ class CodexMailboxTest(unittest.TestCase):
         B.move_to_mailbox(SID)
         self.assertEqual(self.created[0][0], 'codex-mail')
 
+    def test_codex_chat_moves_same_thread_to_box_codex(self):
+        self.meta['preset'] = 'codex-chat'
+        self.assertTrue(B.can_move_to_mailbox(self.meta))
+        self.assertEqual(B.move_to_mailbox(SID), {'id': NEW})
+        self.assertEqual(self.created[0], ('codex-mail', '解析/図',
+                         {'cwd': 'work/解析-図', 'resume': CONV, 'skip_permissions': False}))
+        self.assertEqual(self.archived, [(SID, True)])
+
+    def test_codex_chat_requires_owned_devbox_chat(self):
+        self.meta['preset'] = 'codex-chat'
+        for changes in ({'chat_is': lambda sid: False},
+                        {'spawn_kind_of': lambda sid: 'mail'},
+                        {'meta': {'read_only': True}},
+                        {'meta': {'archived': True}}):
+            with ExitStack() as stack:
+                if 'chat_is' in changes:
+                    stack.enter_context(patch.object(B, 'chat_is', changes['chat_is']))
+                if 'spawn_kind_of' in changes:
+                    stack.enter_context(patch.object(B, 'spawn_kind_of', changes['spawn_kind_of']))
+                if 'meta' in changes:
+                    self.meta.update(changes['meta'])
+                self.assertFalse(B.can_move_to_mailbox(self.meta))
+                with self.assertRaises(ValueError):
+                    B.move_to_mailbox(SID)
+                self.meta.pop('read_only', None); self.meta.pop('archived', None)
+        self.assertEqual(self.stopped, [])
+
     def test_disabled_until_codex_mail_entry_exists(self):
         with patch.object(B, 'LAUNCH_PRESETS', {}):
             self.assertFalse(B.can_move_to_mailbox(self.meta))
@@ -107,7 +135,7 @@ class CodexMailboxTest(unittest.TestCase):
     def test_stop_failure_still_alive_and_changed_conversation(self):
         def failed(_): raise RuntimeError('synthetic stop failure')
         with patch.object(B, 'stop_session', failed), self.assertRaises(RuntimeError): B.move_to_mailbox(SID)
-        with patch.object(B, 'list_tmux_sessions', lambda: {SID}), self.assertRaises(ValueError): B.move_to_mailbox(SID)
+        with patch.object(B, 'list_tmux_sessions', lambda *a, **k: {SID}), self.assertRaises(ValueError): B.move_to_mailbox(SID)
         self.meta['stopped'] = False
         def change(sid): self.stop(sid); self.meta['changed'] = True
         with patch.object(B, 'stop_session', change), patch.object(B, '_codex_conv_of', lambda _: 'other' if self.meta.get('changed') else CONV), self.assertRaises(ValueError):
@@ -143,7 +171,7 @@ class CodexMailboxTest(unittest.TestCase):
         def fail(*args, **kw):
             next(self.box.glob('.codex/sessions/**/*.jsonl')).write_bytes(b'CHANGED')
             raise RuntimeError('synthetic start failure')
-        with patch.object(B, 'create_session', fail), self.assertRaisesRegex(RuntimeError, '管理者が確認'):
+        with patch.object(B, 'create_session', fail), self.assertRaisesRegex(RuntimeError, '管理者が確かめて'):
             B.move_to_mailbox(SID)
         self.assertEqual(next(self.box.glob('.codex/sessions/**/*.jsonl')).read_bytes(), b'CHANGED')
         self.assertEqual(self.archived, [])

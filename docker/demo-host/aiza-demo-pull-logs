@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""aiza-demo-pull-logs — root, daily (aiza-demo-pull-logs.timer), on the lab's server.
+
+The demo's records of days before today leave the demo host (the user, 2026-11-28): the relay's tunnels
+(/var/log/aiza-demo-relay/connect-<day>.jsonl) and the door's who-came-from-where
+(/var/log/aiza-demo-door-archive/rooms-<day>.jsonl, already out of the door's reach).
+Each file is copied here into OUT/<kind>/ (root 0700/0600), checked by its SHA-256,
+and only then removed on the demo host. Days older than KEEP_DAYS are removed here.
+Today's files stay where they are written. Prints what it did; never a record's text.
+"""
+import hashlib, os, re, subprocess, sys, time
+
+DEMO_HOST = os.environ.get("DEMO_HOST", "")     # the demo host's ssh name: the host's drop-in, not in this public code
+
+
+def need_host():
+    if not DEMO_HOST:
+        sys.exit("DEMO_HOST is not set (the unit's drop-in: Environment=DEMO_HOST=<the demo host>)")
+OUT = os.environ.get("RECORDS_OUT", "/var/log/aiza-demo-records")
+KEEP_DAYS = 180
+SOURCES = {"relay": ("/var/log/aiza-demo-relay", r"^connect-(\d{4}-\d\d-\d\d)\.jsonl$"),
+           "door": ("/var/log/aiza-demo-door-archive", r"^rooms-(\d{4}-\d\d-\d\d)\.jsonl$")}
+FILE_MAX = 200_000_000
+
+
+def remote(cmd, **kw):
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", DEMO_HOST, cmd], timeout=600, **kw)
+
+
+def _dir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def pull(now=None):
+    now = time.time() if now is None else now
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    _dir(OUT)
+    for kind, (src, pat) in SOURCES.items():
+        _dir(os.path.join(OUT, kind))
+        r = remote(f"sudo -n ls {src}", capture_output=True, text=True)
+        for name in r.stdout.split():
+            m = re.match(pat, name)
+            if not m or m.group(1) >= today:
+                continue
+            dst = os.path.join(OUT, kind, name)
+            part = dst + ".part"
+            with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                p = remote(f"sudo -n head -c {FILE_MAX + 1} {src}/{name}", stdout=f)
+            if p.returncode != 0 or os.path.getsize(part) > FILE_MAX:
+                os.remove(part)
+                print("not pulled", kind, name, flush=True)
+                continue
+            mine = hashlib.sha256(open(part, "rb").read()).hexdigest()
+            theirs = remote(f"sudo -n sha256sum {src}/{name}", capture_output=True, text=True).stdout.split()[:1]
+            if theirs != [mine]:
+                os.remove(part)
+                print("changed while pulled, next time", kind, name, flush=True)
+                continue
+            if os.path.exists(dst):                 # a day pulled before and written again there: keep both
+                with open(dst, "ab") as g, open(part, "rb") as f:
+                    g.write(f.read())
+                os.remove(part)
+            else:
+                os.replace(part, dst)
+            remote(f"sudo -n rm -f {src}/{name}")
+            print("pulled", kind, name, flush=True)
+
+
+def prune(now=None):
+    now = time.time() if now is None else now
+    for kind, (_, pat) in SOURCES.items():
+        d = os.path.join(OUT, kind)
+        if not os.path.isdir(d):
+            continue
+        for name in os.listdir(d):
+            m = re.match(pat, name)
+            if m and time.mktime(time.strptime(m.group(1), "%Y-%m-%d")) < now - KEEP_DAYS * 86400:
+                os.remove(os.path.join(d, name))
+                print("removed", kind, name, flush=True)
+
+
+if __name__ == "__main__":
+    need_host()
+    pull()
+    prune()
+    sys.exit(0)

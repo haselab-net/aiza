@@ -1,5 +1,4 @@
-// Session links (the deployment notes): the 🔗 on the list's rows, the armed
-// banner, the remaining time.
+// Session links (the deployment notes): the remaining time, a row's 🔗 suffix.
 //
 // One of the page's own scripts (the deployment notes): one global scope
 // with the others, loaded after voice.js and before app.js, in this order:
@@ -8,25 +7,15 @@
 // app.js 2026-11-24 as it was; the indentation is app.js's.
 "use strict";
 
-  // This file's own elements of the page (only it uses them; from page.js, 2026-11-24).
-  const linkArmedBannerEl = document.getElementById("link-armed-banner");
-  const linkArmedTextEl = document.getElementById("link-armed-text");
-  const linkArmedCancelBtn = document.getElementById("link-armed-cancel");
+  const { ICON: linkIcon, ic: linkIc, icHTML: linkIcHTML, labelHTML: linkLabelHTML } = window.aizaIcons;
 
   // ---- session links (the deployment notes) --------------------------------
   //
-  // Lets the user pick two of their own sessions (typically one in the
-  // sandbox container, one on the host or as root -- but any pair) and have
-  // each side's replies relayed to the other automatically, until either
-  // side disconnects or the backend's own turn cap kicks in
-  // (create_link/_relay_agent_output in aiza-backend). Two taps, no new
-  // screen: tap 🔗 on the first session (arms it, shows the banner below),
-  // tap 🔗 on a second session to complete the link, or tap the same 🔗
-  // again (or the banner's キャンセル) to back out.
-  let linkArmedSessionId = null;
-  // The 🔗 armed from elsewhere (the share pane, share.js): armLink(id), disarmLink().
-  function armLink(id) { linkArmedSessionId = id; }
-  function disarmLink() { linkArmedSessionId = null; }
+  // Two of one's own sessions whose replies are relayed to each other, for a
+  // time (create_link in aiza-backend). Made with the ✎ menu's 👥 ＋ 接続
+  // (share.js, ties_set) since 2026-12-06; the list's 🔗 and its armed banner
+  // (tap 🔗, then the other one) were taken out then, the ✎ menu being one
+  // part in the list and the chat (the user).
 
   // Remaining time of a link, as "残り1時間23分" -- links are time-limited
   // (2026-10-04; they used to count turns). Refreshed with every session-list
@@ -44,7 +33,7 @@
   // waiting for a person. A closed issue with no Status shows "Closed".
   function issueSuffix(s) {
     if (!s.issue) return "";
-    return ` &middot; ${s.auto ? "🤖" : ""}${escapeHtml(s.issue)}${issueStatusBadge(s.issue_status)}`;
+    return ` &middot; ${s.auto ? linkIcHTML(linkIcon.ai, "🤖") : ""}${escapeHtml(s.issue)}${issueStatusBadge(s.issue_status)}`;
   }
 
   function issueStatusBadge(st) {
@@ -52,115 +41,15 @@
     const name = st.status || (st.state === "CLOSED" ? "Closed" : "");
     if (!name) return "";
     const cls = name.toLowerCase().replace(/[^a-z]+/g, "-");
-    return ` <span class="issue-status issue-status-${escapeHtml(cls)}">${escapeHtml(name)}</span>`;
+    return ` <span class="badge issue-status issue-status-${escapeHtml(cls)}">${escapeHtml(name)}</span>`;
   }
 
   function linkSuffix(s) {
-    if (!s.link) return "";
+    // 連携 with others' sessions (the deployment notes): their number on the row, also when they have no time limit
+    const x = s.xlinks && s.xlinks.length ? ` &middot; ${linkIcHTML(linkIcon.link, "🔗")}${linkIcHTML(linkIcon.person, "👤")}${s.xlinks.length}` : "";
+    if (!s.link) return x;
     const left = s.link.expires_ts == null ? t("common.no_time_limit") : linkRemaining(s.link.expires_ts);
-    return ` &middot; 🔗${escapeHtml(s.link.partner_label)}(${left})`;
-  }
-
-  function renderLinkArmedBanner() {
-    const armed = lastSessions.find((s) => s.id === linkArmedSessionId);
-    linkArmedBannerEl.classList.toggle("visible", !!armed);
-    document.body.classList.toggle("link-armed", !!armed);   // room under the list for the bar
-    if (armed) linkArmedTextEl.textContent = t("links.tap_session_link_label", { label: armed.label });
-  }
-
-  linkArmedCancelBtn.addEventListener("click", () => {
-    linkArmedSessionId = null;
-    renderLinkArmedBanner();
-    refreshSessions();
-  });
-
-  // A link is a group (2026-11-08): with one session armed, tapping 🔗 on a
-  // session that is already linked adds the armed one to that link.
-  async function onLinkButtonTapped(s) {
-    if (s.link && (linkArmedSessionId === null || linkArmedSessionId === s.id)) {
-      const many = (s.link.members || []).length > 1;
-      const q = many
-        ? t("links.remove_link_still_linked_b", { a: s.label, b: s.link.partner_label })
-        : t("links.unlink_b", { a: s.label, b: s.link.partner_label });
-      if (!(await ui.confirm(q))) return;
-      await api("/sessions/unlink", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: s.id }),
-      }).catch((e) => ui.toast(t("links.could_not_unlink_err", { err: e.message }), { error: true }));
-      await refreshSessions();
-      return;
-    }
-    if (linkArmedSessionId === s.id) {
-      linkArmedSessionId = null;
-      renderLinkArmedBanner();
-      await refreshSessions();
-      return;
-    }
-    if (linkArmedSessionId === null) {
-      linkArmedSessionId = s.id;
-      renderLinkArmedBanner();
-      await refreshSessions();
-      return;
-    }
-    const other = lastSessions.find((x) => x.id === linkArmedSessionId);
-    linkArmedSessionId = null;
-    renderLinkArmedBanner();
-    if (!other) { await refreshSessions(); return; }
-    if (s.link || other.link) {
-      // Joining a link: it keeps its own time limit. Both linked: the two
-      // links become one (2026-11-25), with the longer limit.
-      const joiner = s.link ? other : s;
-      const group = s.link ? s : other;
-      const q = (s.link && other.link)
-        ? t("links.merge_links_b", { a: [other.label, other.link.partner_label].join("・"),
-                                     b: [s.label, s.link.partner_label].join("・") })
-        : t("links.add_link_b", { a: joiner.label, b: [group.label, group.link.partner_label].join("・") });
-      if (!(await ui.confirm(q))) {
-        await refreshSessions();
-        return;
-      }
-      await api("/sessions/link", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ a: other.id, b: s.id }),
-      }).catch((e) => ui.toast(t("links.could_not_link_err", { err: e.message }), { error: true }));
-      await refreshSessions();
-      return;
-    }
-    // Same default as the backend's DEFAULT_LINK_DURATION: 3 hours wherever
-    // the sessions run. Blank also means "default".
-    const suggested = 180;
-    // Picked, not typed (the deployment notes): the usual lengths, 切らない, or
-    // minutes of one's own.
-    const ans = await ui.ask({
-      title: t("links.link_b", { a: other.label, b: s.label }),
-      fields: [{
-        name: "m", type: "choice", label: t("links.unlink_after"), value: String(suggested),
-        options: [[30, t("links.d_30m")], [60, t("links.d_1h")], [180, t("links.d_3h")], [480, t("links.d_8h")],
-                  [1440, t("links.d_24h")], [0, t("links.d_never")]].map(([value, label]) => ({ value: String(value), label })),
-        custom: { type: "number", label: t("links.or_minutes_up_to_1440") },
-      }],
-      ok: t("links.link_ok"),
-    });
-    if (ans === null) { await refreshSessions(); return; } // cancelled
-    const raw = ans.m == null ? "" : String(ans.m);
-    const minutes = raw.trim() === "" ? null : Number(raw);
-    const forever = minutes === 0;  // the deployment notes: 0 = never expires
-    if (raw.trim() !== "" && !forever && (!Number.isFinite(minutes) || minutes <= 0)) {
-      ui.toast(t("links.enter_positive_number_minutes"), { error: true });
-      await refreshSessions();
-      return;
-    }
-    const body = { a: other.id, b: s.id };
-    if (forever) body.forever = true;
-    else if (minutes !== null) body.duration_minutes = minutes;
-    await api("/sessions/link", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).catch((e) => ui.toast(t("links.could_not_link_err", { err: e.message }), { error: true }));
-    await refreshSessions();
+    return ` &middot; ${linkIcHTML(linkIcon.link, "🔗")}${escapeHtml(s.link.partner_label)}(${left})${x}`;
   }
 
   // Sessions previously placed by a drag keep their
@@ -186,21 +75,18 @@
   // check finds the process); `aiza-board use` / "＋ 使う" are optional notes.
   // The server checks every 3 minutes: ended sessions become 「終了」, a
   // closed ssh 「終了(SSH終了)」, 30 minutes without activity 「30分以上動きなし」.
+  // It is a part of 📊 利用 now, not a pop-up (2026-12-16, the user):
+  // tree.js renderUsage moves this block into its 🖥 マシン fold (boardMount); the id stays.
   const boardModalEl = document.getElementById("board-modal");
-  let boardTimer = null;
-  boardModalEl.addEventListener("click", (e) => { if (e.target === boardModalEl) closeBoard(); });
-  function closeBoard() {
-    boardModalEl.hidden = true; clearInterval(boardTimer); boardTimer = null;
-    if (ui.get().overlay === "board") ui.set({ overlay: null });
-  }
-  const BOARD_WHY = { stopped: "common.stopped", fell: "links.fell", deleted: "common.deleted", released: "common.remove_2", disconnected: "links.ssh_closed" };
+  let boardTimer = null, boardAt = 0;
+  const BOARD_WHY = { stopped: "common.stopped", fell: "links.fell", deleted: "common.deleted", released: "links.board_released", disconnected: "links.ssh_closed" };
   async function boardPost(body) {
     try {
       return await api("/board", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     } catch (e) { ui.toast(t("links.could_not_update_board_err", { err: e.message }), { error: true }); return null; }
   }
   async function renderBoard(data) {
-    const box = boardModalEl.querySelector(".box");
+    const box = boardModalEl.querySelector(".board-box");
     if (!data) data = await api("/board").catch((e) => ({ error: e.message }));
     const caps = await api("/capabilities").catch(() => ({}));
     const reachable = new Set([...(caps.ssh_machines || []), ...Object.keys(caps.ssh_desktop || {})]);
@@ -210,30 +96,24 @@
     const now = Date.now() / 1000;
     const hm = (ts) => fmtStamp(ts).slice(5);
     // The machines (this host, the other ssh machines) come first:
-    // this panel took the place of the machine menu (2026-11-09, the user:
-    // "コンボボックスをやめて黒板に統一"). The Windows machines are the
+    // this panel took the place of the machine menu (2026-11-09, the user). The Windows machines are the
     // blackboard's cards below; their names open their session lists.
+    boardAt = Date.now();
     box.innerHTML = `
-      <div class="head"><h3>🖥 ${t("common.machines")}</h3><button class="reload">⟳</button><button class="close">✕</button></div>
-      <div class="mlist"></div>`;
+      <div class="head"><div class="mlist flex-1"></div><button class="reload btn btn-icon btn-sm" aria-label="${escapeHtml(t("movein.check_again"))}">${linkIcHTML(linkIcon.reload, "⟳")}</button></div>`;
     const mlist = box.querySelector(".mlist");
-    const cur = pageNow() === "auth" ? "auth" : currentMachine;
     for (const o of [...machineSelectEl.options]) {
       // 設定 is a tab of its own now (the deployment notes), not a machine here.
       if (o.dataset.board || o.value === "auth") continue;
-      const btn = document.createElement("button");
-      btn.className = "mpick" + (o.value === cur ? " cur" : "");
-      btn.textContent = o.value === "auth" ? "⚙ " + o.textContent : o.textContent;
-      btn.addEventListener("click", () => openBoardMachine(o.value));
-      mlist.appendChild(btn);
+      // a jump: a link to that machine's chats (the deployment notes)
+      mlist.appendChild(ui.jumpLink(ui.machineHref(o.value), o.textContent, { className: "mpick" }));
     }
-    box.querySelector(".close").addEventListener("click", closeBoard);
     box.querySelector(".reload").addEventListener("click", () => renderBoard());
     if (data.error) { box.insertAdjacentHTML("beforeend", `<div class="note">${escapeHtml(data.error)}</div>`); return; }
     if (!data.available && !(data.machines || []).length) return;
     box.insertAdjacentHTML("beforeend", `
-      <div class="head"><h3>📋 ${t("links.windows_machines_board")}</h3></div>
-      <div class="note">${t("links.who_which_session_using_which")}</div>
+      <div class="head"><h3>${linkIcHTML(linkIcon.pickFromList, "📋")} ${escapeHtml(t("links.windows_machines_board"))}</h3></div>
+      <div class="note">${linkLabelHTML(t("links.who_which_session_using_which"))}</div>
       ${data.available ? "" : `<div class="note">${t("links.host_no_place_board")}</div>`}
       ${Object.entries(data.feeds || {}).filter(([, f]) => f.stale).map(([h, f]) => `<div class="note">${t("links.nothing_host_since_time", { host: escapeHtml(h), time: hm(f.at) })}</div>`).join("")}`);
     for (const m of data.machines) {
@@ -243,17 +123,15 @@
       const card = document.createElement("div");
       card.className = "machine";
       const status = !reachable.has(m) ? `<span class="off">${t("common.unreachable")}</span>`
-        : asleep.has(m) ? `<span class="sleep" title="${escapeHtml(t("links.opening_or_starting_session_wakes"))}">💤 ${t("links.asleep_free")}</span>`
+        : asleep.has(m) ? `<span class="sleep" title="${escapeHtml(t("links.opening_or_starting_session_wakes"))}">${linkIcHTML(linkIcon.snoozed, "💤")} ${escapeHtml(t("links.asleep_free"))}</span>`
         : live.length ? `<span class="busy">${t("links.in_use_n", { n: live.length })}</span>` : `<span class="free">${t("links.free")}</span>`;
       card.innerHTML = `<div class="m-head">${reachable.has(m) && boardMachines.has(m)
-        ? `<a class="name${m === currentMachine && pageNow() !== "auth" ? " cur" : ""}" href="#" title="${escapeHtml(t("links.machines_sessions"))}">🪟 ${escapeHtml(m)}</a>`
-        : `<span class="name">🪟 ${escapeHtml(m)}</span>`}${status}<button class="use">＋ ${t("common.use")}</button></div>`;
-      const nameLink = card.querySelector("a.name");
-      if (nameLink) nameLink.addEventListener("click", (ev) => { ev.preventDefault(); openBoardMachine(m); });
+        ? `<a class="name jump" href="${escapeHtml(ui.machineHref(m))}" title="${escapeHtml(t("links.machines_sessions"))}">${linkIcHTML(linkIcon.windowsDesktop, "🪟")} ${escapeHtml(m)}</a>`
+        : `<span class="name">${linkIcHTML(linkIcon.windowsDesktop, "🪟")} ${escapeHtml(m)}</span>`}${status}<button class="use btn btn-sm">${linkIcHTML(linkIcon.add, "＋")} ${escapeHtml(t("common.use"))}</button></div>`;
       card.querySelector(".use").addEventListener("click", async () => {
         const what = await ui.ask(t("links.what_do_on_m_hand", { m }), "");
         if (what === null) return;
-        const r = await boardPost({ op: "claim", machine: m, what });
+        const r = await boardPost({ op: "use", machine: m, what });
         if (r) renderBoard(r);
       });
       for (const e of rows) {
@@ -261,7 +139,7 @@
         row.className = "entry" + (e.state === "ended" ? " ended" : "");
         let st;
         if (e.state === "ended") st = `<span class="st ended">${t("common.ended")}(${BOARD_WHY[e.ended_why] ? t(BOARD_WHY[e.ended_why]) : escapeHtml(e.ended_why || "")} ${hm(e.ended_at)})</span>`;
-        else if (e.state === "asleep") st = `<span class="st asleep">💤 ${t("links.asleep")}</span>`;
+        else if (e.state === "asleep") st = `<span class="st asleep">${linkIcHTML(linkIcon.snoozed, "💤")} ${escapeHtml(t("links.asleep"))}</span>`;
         else if (e.state === "idle") st = `<span class="st idle">${t("links.no_activity_30_min")}(${Math.floor((now - (e.last_activity || now)) / 60)}${t("common.min")})</span>`;
         else st = `<span class="st using">${t("links.in_use")}</span>`;
         const mine = e.user === data.me && !e.host;
@@ -276,11 +154,12 @@
             ${e.command ? `<div class="sub cmd">${escapeHtml(e.command)}</div>` : ""}
           </div>`;
         const open = row.querySelector(".open");
-        if (open) open.addEventListener("click", (ev) => { ev.preventDefault(); closeBoard(); own.locked ? openLockedSession(own) : chatNow.open(own); });
+        if (open) open.addEventListener("click", (ev) => { ev.preventDefault(); own.locked ? openLockedSession(own) : chatNow.open(own); });
         if (mine && e.state !== "ended") {
           const ed = document.createElement("button");
-          ed.textContent = "✏️";
+          ed.appendChild(linkIc(linkIcon.note, "📝"));   // writing what one does (not the pen of a menu, 2026-12-05)
           ed.title = t("links.edit_what_being_done");
+          ed.setAttribute("aria-label", ed.title);
           ed.addEventListener("click", async () => {
             const what = await ui.ask(t("links.edit_what_being_done"), e.what || "");
             if (what === null) return;
@@ -290,10 +169,10 @@
           row.appendChild(ed);
           if (e.source === "claim") {
             const rel = document.createElement("button");
-            rel.textContent = t("common.remove_2");
+            rel.textContent = t("common.remove");
             rel.title = t("links.remove_entry");
             rel.addEventListener("click", async () => {
-              const r = await boardPost({ op: "release", key: e.key });
+              const r = await boardPost({ op: "done", key: e.key });
               if (r) renderBoard(r);
             });
             row.appendChild(rel);
@@ -304,14 +183,18 @@
       box.appendChild(card);
     }
   }
-  async function openBoard() {
-    boardModalEl.querySelector(".box").innerHTML = `<div class="note">${t("common.checking")}</div>`;
-    ui.set({ overlay: "board" });
+  // Into 利用's fold (tree.js renderUsage, each time it draws): the block moves along with what was
+  // drawn; it is fetched again when 30 s old, and every 30 s while it is on the page and open.
+  function boardMount(container) {
+    container.appendChild(boardModalEl);
     boardModalEl.hidden = false;
-    await renderBoard();
-    clearInterval(boardTimer);
-    boardTimer = setInterval(() => { if (!boardModalEl.hidden) renderBoard(); }, 30000);
+    if (!boardAt) boardModalEl.querySelector(".board-box").innerHTML = `<div class="note">${t("common.checking")}</div>`;
+    if (Date.now() - boardAt > 30000) renderBoard();
+    if (!boardTimer) boardTimer = setInterval(() => {
+      if (boardModalEl.isConnected && boardModalEl.closest("details[open]")) renderBoard();
+    }, 30000);
   }
+  ui.boardMount = boardMount;
 
   function fmtStamp(ts) {
     const d = new Date(ts * 1000);
@@ -326,19 +209,19 @@
   loginsModalEl.addEventListener("click", (e) => { if (e.target === loginsModalEl) loginsModalEl.hidden = true; });
   document.getElementById("login-list-btn").addEventListener("click", async () => {
     const box = loginsModalEl.querySelector(".box");
-    box.innerHTML = `<h3>🧑‍🤝‍🧑 ${t("common.everyones_logins")}</h3><div class="note">${t("common.checking")}</div>`;
+    box.innerHTML = `<h3>${linkIcHTML(linkIcon.shared, "🧑‍🤝‍🧑")} ${escapeHtml(t("common.everyones_logins"))}</h3><div class="note">${t("common.checking")}</div>`;
     loginsModalEl.hidden = false;
     let data;
     try {
       data = await api("/logins");
     } catch (e) {
-      box.innerHTML = `<h3>🧑‍🤝‍🧑 ${t("common.everyones_logins")}</h3><div class="note">${escapeHtml(e.message)}</div><button class="close">${t("common.close")}</button>`;
+      box.innerHTML = `<h3>${linkIcHTML(linkIcon.shared, "🧑‍🤝‍🧑")} ${escapeHtml(t("common.everyones_logins"))}</h3><div class="note">${escapeHtml(e.message)}</div><button class="close btn">${t("common.close")}</button>`;
       box.querySelector(".close").addEventListener("click", () => { loginsModalEl.hidden = true; });
       return;
     }
     const cell = (v) => {
       if (!v) return `<td class="off"></td>`;
-      if (!v.logged_in) return `<td class="off">${t("common.not_logged_in")}</td>`;
+      if (!v.logged_in) return `<td class="off">${t(v.unreadable ? "links.login_unreadable" : "common.not_logged_in")}</td>`;
       const who = v.email ? escapeHtml(v.email) : escapeHtml(v.method || t("common.logged_in"));
       const sub = [v.org, v.plan, v.email ? v.method : null].filter(Boolean).map(escapeHtml).join(" · ");
       return `<td>${who}${sub ? `<div class="sub">${sub}</div>` : ""}</td>`;
@@ -348,48 +231,110 @@
       return `<tr><td>${escapeHtml(u.user)}</td>${cell(sc.sandbox?.claude)}${cell(sc.host?.claude)}${cell(sc.email?.claude)}${cell(sc.sandbox?.codex)}${cell(sc.host?.codex)}</tr>`;
     }).join("") + (data.root ? `<tr><td>root</td>${cell(data.root.scopes?.root?.claude)}<td class="off"></td><td class="off"></td>${cell(data.root.scopes?.root?.codex)}<td class="off"></td></tr>` : "");
     box.innerHTML = `
-      <h3>🧑‍🤝‍🧑 ${t("common.everyones_logins")}</h3>
-      <div class="note">${t("links.read_only_list_nothing_can")}</div>
+      <h3>${linkIcHTML(linkIcon.shared, "🧑‍🤝‍🧑")} ${escapeHtml(t("common.everyones_logins"))}</h3>
+      <div class="note">${linkLabelHTML(t("links.read_only_list_nothing_can"))}</div>
       <table>
         <tr><th>${t("common.user")}</th><th>Claude (devbox)</th><th>Claude (${t("common.host")})</th><th>Claude (mailbox)</th><th>Codex (devbox)</th><th>Codex (${t("common.host")})</th></tr>
         ${rows}
       </table>
-      <button class="close">${t("common.close")}</button>`;
+      <button class="close btn">${t("common.close")}</button>`;
     box.querySelector(".close").addEventListener("click", () => { loginsModalEl.hidden = true; });
   });
 
-  // Swipe right to go back, replacing the ← button (2026-08-15, at the
-  // user's request). Originally armed only within 24px of the left edge,
-  // but that was too thin a target to hit reliably on a real phone
-  // (2026-08-16, at the user's request to widen it) -- now it starts
-  // anywhere in the chat view EXCEPT the few elements that have their own
-  // real meaning for a horizontal drag: the key toolbar's own row of keys,
-  // the screen/agents panels (both can scroll horizontally), and the
-  // composer (a drag there is far more likely to be selecting/moving the
-  // cursor in the still-unsent message than trying to leave the screen).
-  // Not preventDefault'd. Same "only a real drag past a threshold, never
-  // an ordinary tap" shape as the pull-to-refresh gesture below.
+  // Start away from the OS back gesture. Never take over text selection,
+  // pane scrolling, multi-touch or a vertical scroll already in progress.
   (function () {
-    const EXCLUDED_SELECTOR = "#key-toolbar, #screen-pane, #agents-pane, #composer";
-    const SWIPE_THRESHOLD = 80;
-    const MAX_VERTICAL_DRIFT = 60;
-    let startX = null;
-    let startY = null;
-    viewChat.addEventListener("touchstart", (e) => {
-      if (e.touches.length !== 1) { startX = null; return; }
+    let drag = null;
+    function finish(commit) {
+      const d = drag;
+      drag = null;
+      if (!d) return;
+      if (commit && !ui.poppedSince(d.at) && d.sid === chatNow.id && !ui.drawer.wide()) {
+        if (d.open) ui.drawer.hide(); else ui.drawer.show();
+      }
+      ui.drawer.drag(null);
+    }
+    // Capture only the tab, not the full-height edge strip or the rest of the chat.
+    for (const id of ["back-btn", "drawer-close"]) {
+      const control = document.getElementById(id);
+      const grip = document.createElement("span");
+      grip.className = "drawer-grip";
+      grip.setAttribute("aria-hidden", "true");
+      control.appendChild(grip);
+      control.addEventListener("dragstart", e => { if (drag?.pointer != null) e.preventDefault(); });
+      let suppressClick = false;
+      control.addEventListener("pointerdown", e => {
+        suppressClick = false;
+        if (e.target !== grip || !e.isPrimary || e.button !== 0 || ui.drawer.wide() || !chatNow.id) return;
+        const open = ui.drawer.visible();
+        if (open !== (id === "drawer-close")) return;
+        grip.setPointerCapture(e.pointerId);
+        drag = { open, x: e.clientX, y: e.clientY, sid: chatNow.id, at: Date.now(), pointer: e.pointerId };
+      });
+      grip.addEventListener("pointermove", e => {
+        if (drag?.pointer !== e.pointerId) return;
+        if (Math.max(Math.abs(e.clientX - drag.x), Math.abs(e.clientY - drag.y)) >= 9) suppressClick = true;
+        move(e, e);
+      });
+      grip.addEventListener("pointerup", e => {
+        if (drag?.pointer !== e.pointerId) return;
+        if (Math.abs(e.clientX - drag.x) >= 9) suppressClick = true;
+        end(e);
+      });
+      for (const type of ["pointercancel", "lostpointercapture"]) {
+        grip.addEventListener(type, e => { if (drag?.pointer === e.pointerId) finish(false); });
+      }
+      control.addEventListener("click", e => {
+        if (!suppressClick || !e.detail) return;
+        suppressClick = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    }
+    document.addEventListener("touchstart", e => {
+      if (drag?.pointer != null && e.touches.length === 1) return;
+      finish(false);
+      if (!chatNow.id || ui.drawer.wide() || e.touches.length !== 1
+          || document.body.matches(".picking,.list-arrange")
+          || e.target.closest("#key-toolbar,#screen-pane,#agents-pane,#composer,input,textarea,select,pre,.drag-handle")) return;
+      const open = ui.drawer.visible();
+      if (!(open ? e.target.closest("#list-drawer") : viewChat.contains(e.target))) return;
       const t = e.touches[0];
-      if (t.target.closest && t.target.closest(EXCLUDED_SELECTOR)) { startX = null; return; }
-      startX = t.clientX;
-      startY = t.clientY;
+      if ((t.clientX < 30 && !e.target.closest("#back-btn")) ||
+          (t.clientX > innerWidth - 30 && !e.target.closest("#drawer-close"))) return;
+      drag = { open, x: t.clientX, y: t.clientY, sid: chatNow.id, at: Date.now() };
     }, { passive: true });
-    viewChat.addEventListener("touchend", (e) => {
-      if (startX === null) return;
+    document.addEventListener("touchmove", e => {
+      if (!drag || drag.pointer != null) return;
+      if (e.touches.length !== 1) return finish(false);
+      move(e.touches[0], e);
+    }, { passive: false });
+    function move(t, e) {
+      if (ui.poppedSince(drag.at)) return finish(false);
+      const dx = t.clientX - drag.x, dy = t.clientY - drag.y;
+      if (!drag.moving) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 9) return;
+        if (Math.abs(dx) <= Math.abs(dy) || (drag.open ? dx > 0 : dx < 0)) return finish(false);
+        drag.moving = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      ui.drawer.drag(Math.max(-innerWidth, Math.min(0, dx - (drag.open ? 0 : innerWidth))));
+    }
+    document.addEventListener("touchcancel", () => finish(false), { passive: true });
+    document.addEventListener("touchend", e => {
+      if (!drag || drag.pointer != null) return;
       const t = e.changedTouches[0];
-      const dx = t.clientX - startX;
-      const dy = Math.abs(t.clientY - startY);
-      startX = null;
-      if (dx > SWIPE_THRESHOLD && dy < MAX_VERTICAL_DRIFT) chatNow.close();
-    });
+      // A tap on the thin strip may not produce a synthetic click after a captured swipe.
+      if (e.cancelable && !drag.moving && e.target.closest("#back-btn,#drawer-close") &&
+          Math.max(Math.abs(t.clientX - drag.x), Math.abs(t.clientY - drag.y)) < 9) {
+        e.preventDefault();
+        finish(true);
+      } else end(t);
+    }, { passive: false });
+    function end(t) {
+      const dx = (t.clientX - drag.x) * (drag.open ? -1 : 1);
+      finish(dx >= Math.min(80, innerWidth / 4) && (drag.moving || Math.abs(t.clientY - drag.y) < 60));
+    }
   })();
 
   // The ⟳ reload buttons (list and chat headers) were removed on 2026-11-21

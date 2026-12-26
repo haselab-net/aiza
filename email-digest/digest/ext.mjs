@@ -10,8 +10,8 @@
 import fs from 'fs'; import path from 'path'; import { pathToFileURL, fileURLToPath } from 'url';
 import { CODE, conf } from './conf.mjs'; import { notifyText } from './lib.mjs';
 export const EXT = process.env.DIGEST_EXT || path.join(CODE, 'private');
-const KEYS = { name: 'string', order: 'number', label: 'string', icon: 'string', color: 'string', quickTag: 'string',
-  hostRe: RegExp, urlRe: RegExp, refRe: RegExp, refTime: 'function', refLabel: 'function', markRead: 'function', quickRaw: 'function',
+const KEYS = { name: 'string', order: 'number', label: 'string', icon: 'string', logo: 'string', color: 'string', quickTag: 'string',
+  unitHead: 'string', deny: Array, hostRe: RegExp, urlRe: RegExp, refRe: RegExp, refTime: 'function', refLabel: 'function', markRead: 'function', tidyFromId: 'function', quickRaw: 'function',
   prepare: Array, quick: Array, fetch: Array, after: 'object', gate: 'object', held: 'object', entries: Array, readers: Array, loginUrl: 'string', whoami: 'function' };
 function check(m, file) {
   if (!m || typeof m !== 'object') throw new Error(`${file}: export default が無い`);
@@ -72,6 +72,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       else if (a === 'after' && e.after && e.after[b]) console.log(e.after[b]);
       else if (a === 'gate' && e.gate && e.gate[b]) console.log(e.gate[b]);
       else if (a === 'held' && e.held && e.held[b]) console.log(e.held[b]);
+      // 定期チェックの Claude に渡さない道具(--disallowedTools の1つずつ。取り込みは台本が済ませてある)
+      else if (a === 'deny') for (const x of e.deny || []) console.log(x);
     }
   } else if (cmd === 'verify') {
     const miss = missingRequired();

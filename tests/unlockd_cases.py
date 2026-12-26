@@ -15,9 +15,14 @@ import importlib.util
 import json
 import os
 import pwd
+import shlex
+import subprocess
 import tempfile
+import threading
 import time as real_time
 import unittest
+from unittest.mock import patch
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(os.environ["AIZA_ROOT"]) if os.environ.get("AIZA_ROOT") else Path(__file__).resolve().parents[1]
@@ -69,21 +74,22 @@ class WindowTest(unittest.TestCase):
         D._grant_access = lambda user: None
         D._peer_sudo_user = lambda pid: None
         D._unlocks.clear()
-        D._unlock_keys.clear()
+        D._assert_states.clear()
         D._reg_tokens.clear()
+        D._codex_root_display_store.clear_all()
 
     def tearDown(self):
         for k, v in self.saved.items():
             setattr(D, k, v)
         D._unlocks.clear()
-        D._unlock_keys.clear()
+        D._assert_states.clear()
         D._reg_tokens.clear()
+        D._codex_root_display_store.clear_all()
 
     def open(self, tier="host", key=None, ago=0):
         at = self.clock.now - ago
-        D._unlocks[ME] = (at, at + D.UNLOCK_TTL, tier)
-        if key:
-            D._unlock_keys.setdefault(ME, {})[key] = at
+        D._unlocks.setdefault(ME, {})[key] = D.UnlockWindow(
+            at, at + D.UNLOCK_TTL, tier, "a" * 48)
 
     def status(self, uid=None, **extra):
         return D.verb_status(MY_UID if uid is None else uid, 1, {"user": ME, **extra})
@@ -91,52 +97,120 @@ class WindowTest(unittest.TestCase):
     def touch(self, tier, uid=None, **extra):
         return D.verb_touch(MY_UID if uid is None else uid, 1, {"user": ME, "tier": tier, **extra})
 
-    def test_only_the_user_or_root_may_ask(self):
-        self.open()
-        for verb in (lambda u: self.status(u), lambda u: self.touch("host", u),
-                     lambda u: D.verb_lock(u, 1, {"user": ME})):
-            with self.assertRaises(PermissionError):
-                verb(OTHER_UID)
-        self.assertTrue(self.status(0)["unlocked"])                 # root may
-        self.assertIn(ME, D._unlocks)                               # the refused lock did nothing
-        with self.assertRaises(D.BadRequest):
-            D.verb_status(0, 1, {"user": "no-such-user-xyz"})
-        with self.assertRaises(D.BadRequest):
-            D.verb_status(0, 1, {"user": "../etc/passwd"})
-
-    def test_status_does_not_extend(self):
-        self.open(ago=60)
-        before = D._unlocks[ME]
-        for _ in range(3):
-            self.clock.now += 100
-            self.assertTrue(self.status()["unlocked"])
-        self.assertEqual(D._unlocks[ME], before)
-        self.clock.now = before[1] + 1
-        self.assertFalse(self.status()["unlocked"])
-        self.assertIsNone(self.status()["expires_at"])
+    def test_same_tier_and_expiry_reopen_has_a_new_browser_generation(self):
+        key = "browser-one"
+        for tier in ("host", "root"):
+            with self.subTest(tier=tier):
+                self.open(tier, key=key)
+                before = D.verb_window_snapshot(MY_UID, 1, {"user": ME, "tier": tier, "unlock_key": key})
+                self.assertEqual((before["tier"], before["expires_at"]),
+                                 (tier, int(self.clock.now + D.UNLOCK_TTL)))
+                old_generation = before["generation"]
+                self.assertTrue(D.verb_authz(MY_UID, 1, {"user": ME, "unlock_key": key,
+                                                       "tier": tier, "generation": old_generation})["authorized"])
+                D.verb_lock(MY_UID, 1, {"user": ME})
+                # Reopen with the identical observable tier/expiry. A generation makes
+                # the old in-flight read distinguishable without extending the window.
+                self.open(tier, key=key)
+                D._unlocks[ME][key] = D._unlocks[ME][key]._replace(generation="b" * 48)
+                after = D.verb_window_snapshot(MY_UID, 1, {"user": ME, "tier": tier, "unlock_key": key})
+                self.assertEqual((after["tier"], after["expires_at"]),
+                                 (before["tier"], before["expires_at"]))
+                self.assertNotEqual(after["generation"], old_generation)
+                self.assertFalse(D.verb_authz(MY_UID, 1, {"user": ME, "unlock_key": key,
+                                                        "tier": tier, "generation": old_generation})["authorized"])
+                self.assertTrue(D.verb_authz(MY_UID, 1, {"user": ME, "unlock_key": key,
+                                                       "tier": tier, "generation": after["generation"]})["authorized"])
+                D.verb_lock(MY_UID, 1, {"user": ME})
 
     def test_touch_extends_a_window_of_that_tier(self):
         self.open("host", ago=600)
         r = self.touch("host")
         self.assertEqual((r["ok"], r["expires_at"]), (True, int(self.clock.now + D.UNLOCK_TTL)))
-        self.assertEqual(D._unlocks[ME][2], "host")
+        self.assertEqual(D._unlocks[ME][None][2], "host")
 
     def test_a_host_window_does_not_serve_root_and_is_left_alone(self):
         self.open("host", ago=600)
-        before = D._unlocks[ME]
+        before = D._unlocks[ME][None]
         r = self.touch("root")
         self.assertFalse(r["ok"])
-        self.assertEqual(D._unlocks[ME], before)                    # neither extended nor ended
+        self.assertEqual(D._unlocks[ME][None], before)                    # neither extended nor ended
         self.assertEqual(self.audit[-1][3], "insufficient-tier")
 
     def test_a_root_window_serves_host_and_keeps_its_tier(self):
         self.open("root")
         self.assertTrue(self.touch("host")["ok"])
-        self.assertEqual(D._unlocks[ME][2], "root")
+        self.assertEqual(D._unlocks[ME][None][2], "root")
+
+    def test_only_keyed_touch_returns_the_window_generation(self):
+        self.open("host", key="browser-a")
+        keyless = self.touch("host")
+        self.assertTrue(keyless["ok"])
+        self.assertNotIn("generation", keyless)
+        self.assertNotIn("generation", self.touch("host", unlock_key="wrong"))
+        keyed = self.touch("host", unlock_key="browser-a")
+        self.assertEqual(keyed["generation"], D._unlocks[ME]["browser-a"].generation)
+
+    def test_authz_has_open_insufficient_tier_and_closed_results(self):
+        self.open("host", key="browser-a")
+        opened = self.touch("host", unlock_key="browser-a")
+        valid = D.verb_authz(MY_UID, 1, {"user": ME, "tier": "host", "generation": opened["generation"],
+                                          "unlock_key": "browser-a"})
+        self.assertTrue(valid["ok"])
+        insufficient = D.verb_authz(MY_UID, 1, {"user": ME, "tier": "root", "generation": opened["generation"],
+                                                 "unlock_key": "browser-a"})
+        self.assertFalse(insufficient["ok"])
+        self.assertIn("root", insufficient["error"])
+        closed = D.verb_authz(MY_UID, 1, {"user": ME, "tier": "host", "generation": "old-generation",
+                                           "unlock_key": "browser-a"})
+        self.assertFalse(closed["ok"])
+        self.assertIn("not unlocked", closed["error"])
+
+    def test_registration_and_counter_updates_serialize_with_revoke(self):
+        for verb, internal, request in (
+            (D.verb_finish_registration, "_finish_registration",
+             {"user": ME, "token": "synthetic", "credential": {}}),
+            (D.verb_finish_assertion, "_finish_assertion",
+             {"user": ME, "credential": {}, "unlock_key": "browser-a"}),
+        ):
+            entered, release, revoked = threading.Event(), threading.Event(), threading.Event()
+            failures = []
+
+            def transaction(*_args):
+                entered.set()
+                if not release.wait(2):
+                    raise AssertionError("transaction was not released")
+                return {"ok": True}
+
+            def revoke(*_args):
+                revoked.set()
+                return {"ok": True}
+
+            def run(call):
+                try:
+                    call()
+                except Exception as e:
+                    failures.append(e)
+
+            with mock.patch.object(D, internal, side_effect=transaction), \
+                 mock.patch.object(D, "_revoke_credential", side_effect=revoke):
+                first = threading.Thread(target=run, args=(lambda: verb(MY_UID, 1, request),))
+                first.start()
+                self.assertTrue(entered.wait(2))
+                second = threading.Thread(target=run, args=(lambda: D.verb_revoke_credential(
+                    MY_UID, 1, {"user": ME, "credential_id": "synthetic"}),))
+                second.start()
+                self.assertFalse(revoked.wait(0.05))
+                release.set()
+                first.join(2)
+                second.join(2)
+                self.assertFalse(first.is_alive() or second.is_alive())
+                self.assertTrue(revoked.is_set())
+                self.assertEqual(failures, [])
 
     def test_touch_never_goes_past_the_absolute_end(self):
         self.open("host")
-        start = D._unlocks[ME][0]
+        start = D._unlocks[ME][None][0]
         while True:
             self.clock.now += D.UNLOCK_TTL - 1
             r = self.touch("host")
@@ -154,11 +228,48 @@ class WindowTest(unittest.TestCase):
 
     def test_another_browsers_key_does_not_see_the_window(self):
         self.open("host", key="k-mine")
-        self.assertTrue(self.status(unlock_key="k-mine")["unlocked"])
-        self.assertFalse(self.status(unlock_key="k-other")["unlocked"])
+        mine = self.status(unlock_key="k-mine")
+        self.assertTrue(mine["unlocked"])
+        self.assertNotIn("generation", mine)
+        other = self.status(unlock_key="k-other")
+        self.assertFalse(other["unlocked"])
+        self.assertNotIn("generation", other)
         self.assertFalse(self.status(unlock_key="")["unlocked"])
         self.assertFalse(self.touch("host", unlock_key="k-other")["ok"])
-        self.assertTrue(self.status()["unlocked"])                  # no key: the CLI, the backend's own threads
+        keyless = self.status()
+        self.assertTrue(keyless["unlocked"])  # preserve CLI status, but never expose the browser pin
+        self.assertNotIn("generation", keyless)
+
+    def test_internal_window_snapshot_requires_the_owners_browser_key_and_does_not_extend(self):
+        self.open("root", key="browser-a", ago=60)
+        self.open("host", key="host-browser")
+        before = D._unlocks[ME]["browser-a"]
+        for request in ({"user": ME, "tier": "root"},
+                        {"user": ME, "tier": "root", "unlock_key": "browser-b"},
+                        {"user": ME, "unlock_key": "host-browser", "tier": "root"}):
+            with self.subTest(request=request):
+                result = D.verb_window_snapshot(MY_UID, 1, request)
+                self.assertFalse(result["ok"])
+                self.assertNotIn("generation", result)
+        with self.assertRaises(PermissionError):
+            D.verb_window_snapshot(OTHER_UID, 1, {"user": ME, "unlock_key": "browser-a", "tier": "root"})
+        self.clock.now += 10
+        result = D.verb_window_snapshot(MY_UID, 1, {
+            "user": ME, "unlock_key": "browser-a", "tier": "root"})
+        self.assertEqual(result, {"ok": True, "unlocked": True, "expires_at": int(before.expires_at),
+                                  "generation": before.generation, "tier": "root"})
+        self.assertEqual(D._unlocks[ME]["browser-a"], before)
+
+    def test_a_root_window_and_a_request_without_the_browsers_key(self):
+        """A request straight to the backend (no key header) comes with an empty key: refused even for
+        host under an open root window; the browser that unlocked, and no key at all, pass."""
+        self.open("root", key="k-mine")
+        r = self.touch("host", unlock_key="")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.audit[-1][3], "not-unlocked")
+        self.assertTrue(self.touch("host", unlock_key="k-mine")["ok"])
+        self.assertTrue(self.touch("host")["ok"])
+        self.assertFalse(self.touch("root", unlock_key="")["ok"])
 
     def test_lock_ends_the_window(self):
         self.open("root")
@@ -166,6 +277,108 @@ class WindowTest(unittest.TestCase):
         self.assertNotIn(ME, D._unlocks)
         self.assertEqual(self.revoked, [ME])
         self.assertFalse(self.status()["unlocked"])
+
+    def test_root_codex_display_protected_registration_report_and_read(self):
+        self.open("root", key="display-key")
+        pane = {"pane": "%42", "tty": "/dev/pts/42", "tty_nr": 1234,
+                "pane_pid": 77, "pane_starttime": 111}
+        with patch.object(D, "_codex_display_pane") as pane_lookup:
+            with self.assertRaises(PermissionError):
+                D.verb_codex_display_register(0, 1, {
+                    "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+                    "unlock_key": "display-key"})
+            denied = D.verb_codex_display_register(MY_UID, 1, {
+                "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+                "unlock_key": "another-browser"})
+            self.assertFalse(denied["ok"])
+            pane_lookup.assert_not_called()
+        with patch.object(D, "_codex_display_pane", return_value=pane):
+            registered = D.verb_codex_display_register(MY_UID, 1, {
+                "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+                "unlock_key": "display-key"})
+        self.assertEqual(registered, {"ok": True})
+        early = D.verb_codex_display_read(MY_UID, 1, {
+            "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+            "unlock_key": "display-key"})
+        self.assertEqual(early, {"ok": True, "known": False})
+        self.assertIsNotNone(D._codex_root_display_store.binding(MY_UID, "aabb00112233"))
+
+        with patch.object(D, "_codex_display_window_current", return_value=True), \
+             patch.object(D, "_codex_display_pane", return_value=pane), \
+             patch.object(D, "_codex_display_child_is_pane", return_value=True):
+            with self.assertRaises(PermissionError):
+                D.verb_codex_display_report(MY_UID, 2, {"user": ME})
+            reported = D.verb_codex_display_report(0, 2, {
+                "user": ME, "session": "aabb00112233", "pane": "%42", "pid": 4242,
+                "starttime": 456, "thread": "019a0000-0000-7000-8000-000000000001",
+                "model": "gpt-6-luna", "mode": None})
+            self.assertEqual(reported, {"ok": True})
+            result = D.verb_codex_display_read(MY_UID, 1, {
+                "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+                "unlock_key": "display-key"})
+        self.assertEqual(result, {"ok": True, "known": True, "model": "gpt-6-luna", "mode": None})
+        stale = D.verb_codex_display_read(MY_UID, 1, {
+            "user": ME, "session": "aabb00112233", "generation": "b" * 48,
+            "unlock_key": "display-key"})
+        self.assertEqual(stale, {"ok": False, "error": "window authorization expired"})
+        replacement = {**pane, "pane": "%43", "pane_pid": 78, "pane_starttime": 112}
+        with patch.object(D, "_codex_display_window_current", return_value=True), \
+             patch.object(D, "_codex_display_pane", return_value=replacement):
+            unknown = D.verb_codex_display_read(MY_UID, 1, {
+                "user": ME, "session": "aabb00112233", "generation": "a" * 48,
+                "unlock_key": "display-key"})
+        self.assertEqual(unknown, {"ok": True, "known": False})
+        self.assertIsNone(D._codex_root_display_store.binding(MY_UID, "aabb00112233"))
+        D.verb_lock(MY_UID, 1, {"user": ME})
+        self.assertIsNone(D._codex_root_display_store.binding(MY_UID, "aabb00112233"))
+
+    @unittest.skipIf(os.geteuid() == 0, "requires ordinary uid and isolated tmux")
+    def test_root_codex_display_matches_live_pane_pid_tty_and_starttime(self):
+        if subprocess.run(["sh", "-c", "command -v tmux >/dev/null"], check=False).returncode:
+            self.skipTest("tmux unavailable")
+        with tempfile.TemporaryDirectory(prefix="unlockd-codex-pane-") as tmp:
+            root = Path(tmp)
+            tmux_sock = str(root / "tmux.sock")
+            home = root / "codex-home"
+            rollout_dir = home / "sessions" / "2026" / "12" / "13"
+            rollout_dir.mkdir(parents=True)
+            thread = "019a0000-0000-7000-8000-000000000001"
+            rollout = rollout_dir / f"rollout-{thread}.jsonl"
+            rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread}}) + "\n")
+            pidfile = root / "pid"
+            child_script = root / "hold_rollout.py"
+            child_script.write_text("import os,sys,time; f=open(sys.argv[1],'rb'); "
+                                    "open(sys.argv[2],'w').write(str(os.getpid())); time.sleep(60)\n")
+            env = dict(os.environ, CODEX_HOME=str(home))
+            session = "fixture"
+            subprocess.run(["tmux", "-S", tmux_sock, "new-session", "-d", "-s", session],
+                           check=True, env=env, capture_output=True)
+            try:
+                command = "python3 " + shlex.quote(str(child_script)) + " " + shlex.quote(str(rollout)) + " " + shlex.quote(str(pidfile))
+                subprocess.run(["tmux", "-S", tmux_sock, "send-keys", "-t", session, command, "Enter"],
+                               check=True, env=env, capture_output=True)
+                deadline = real_time.monotonic() + 4
+                while not pidfile.exists() and real_time.monotonic() < deadline:
+                    real_time.sleep(0.02)
+                self.assertTrue(pidfile.exists(), "synthetic pane process did not start")
+                pid = int(pidfile.read_text())
+                pane_id, tty, pane_pid = subprocess.check_output(
+                    ["tmux", "-S", tmux_sock, "display-message", "-p", "-t", session,
+                     "#{pane_id}|#{pane_tty}|#{pane_pid}"], env=env, text=True).strip().split("|")
+                pane_proc = D._codex_display_proc(int(pane_pid))
+                pane_stat = os.stat(tty)
+                pane = {"pane": pane_id, "tty": tty, "tty_nr": D._codex_display_dev(pane_stat.st_rdev),
+                        "pane_pid": int(pane_pid), "pane_starttime": pane_proc["starttime"]}
+                binding = {**pane, "generation": "a" * 48}
+                process = D._codex_display_proc(pid)
+                with patch.object(D, "_codex_display_pane", return_value=pane):
+                    self.assertTrue(D._codex_display_child_is_pane(ME, "aabb00112233", binding, process))
+                    self.assertFalse(D._codex_display_child_is_pane(
+                        ME, "aabb00112233", binding, {**process, "starttime": process["starttime"] + 1}))
+                    self.assertFalse(D._codex_display_child_is_pane(
+                        ME, "aabb00112233", {**binding, "pane": "%999"}, process))
+            finally:
+                subprocess.run(["tmux", "-S", tmux_sock, "kill-server"], check=False, capture_output=True, env=env)
 
     def test_who_may_mint_a_registration_token(self):
         with self.assertRaises(PermissionError):

@@ -161,14 +161,21 @@ def _stream(src, dst, conv):
     return digest.hexdigest()
 
 
-def find_rollout(home, conversation_id):
-    """Return a validated path for display; copy_rollout does not reopen it."""
+def find_rollout(home, conversation_id, *, header_only=False):
+    """Find one rollout. For resume, only the completed identity record is needed."""
     conv = _id(conversation_id)
     root = _sessions(home)
     try:
         fd, parts = _locate(root, conv)
         try:
-            _stream(fd, None, conv)
+            if header_only:
+                with os.fdopen(os.dup(fd), 'rb') as source:
+                    line = source.readline(MAX_LINE + 1)
+                if len(line) > MAX_LINE or not line.endswith(b'\n'):
+                    raise ValueError('incomplete rollout header')
+                _validate_line(line, conv, first=True)
+            else:
+                _stream(fd, None, conv)
         finally:
             os.close(fd)
         return Path(home) / '.codex' / 'sessions' / Path(*parts)

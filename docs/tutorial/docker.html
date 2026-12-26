@@ -29,12 +29,13 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
@@ -44,7 +45,7 @@
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -74,9 +75,9 @@
 <nav class="langs" aria-label="Language"><a href="docker.html" lang="ja" class="here" aria-current="page">日本語</a><a href="en/docker.html" lang="en">English</a><a href="zh/docker.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">入口</a><a href="docker.html" class="here">Docker で試す</a><a href="basic.html">基本編</a><a href="advanced.html">発展編</a></div>
 
-<p class="lead">自分の PC(や手元のサーバー)で、AI座 を Docker のコンテナ1つで動かして試す手順です。サーバーの管理者がいなくても、ブラウザからシェルや Claude Code のセッションを使うところまで、15分ほどで試せます。</p>
+<p class="lead">自分の PC で、AI座 を Docker のコンテナ1つで動かして試す手順です。サーバーも管理者も要りません。</p>
 
-<p>基本編・発展編は、管理者が用意した本番のサーバー(Google でログインし、利用者ごとのコンテナで動く)向けの説明です。このデモは「1人分の AI座 を手元で動かす」ための仮の構成で、使えない機能もあります(<a href="#limits">8章</a>)。</p>
+<p>これは1人で試すための形です。本番のサーバーにある機能のうち、使えないものがあります(<a href="#limits">8章</a>)。</p>
 
 <nav class="toc">
 <strong>目次</strong>
@@ -85,138 +86,119 @@
   <li><a href="#build">取ってきて、イメージを作る</a></li>
   <li><a href="#run">起動する</a></li>
   <li><a href="#login">開いてログインする</a></li>
-  <li><a href="#shell">シェルのセッションを使う</a></li>
-  <li><a href="#claude">Claude Code を使う</a></li>
-  <li><a href="#stop">止める・消す・データの置き場所</a></li>
-  <li><a href="#limits">デモでできないこと</a></li>
+  <li><a href="#shell">シェルを使ってみる</a></li>
+  <li><a href="#claude">Claude を使う</a></li>
+  <li><a href="#stop">止める・消す・新しくする</a></li>
+  <li><a href="#limits">Docker 版でできないこと</a></li>
   <li><a href="#next">次に読むもの</a></li>
 </ol>
 </nav>
 
-<!-- ===================================================================== -->
 <h2 id="need">1. 用意するもの</h2>
 <ul>
-  <li><strong>Docker</strong>: Windows・Mac なら Docker Desktop、Linux なら Docker Engine。<code>docker run hello-world</code> が動けば大丈夫です。</li>
-  <li><strong>git</strong>(リポジトリを取ってくるため。ZIP でダウンロードしてもかまいません)。</li>
-  <li><strong>ブラウザ</strong>: Chrome・Edge・Firefox。<strong>Safari ではログインできません</strong>(<a href="#login">4章</a>)。</li>
-  <li>ディスクの空き 3 GB ほど(できあがるイメージは Claude Code 入りで約 940 MB ですが、作る途中で元のイメージや途中の層も置かれます)。</li>
-  <li>Claude Code を使うなら、Claude のアカウント(Pro・Max などのプラン、または API キー)。シェルだけなら要りません。</li>
+  <li><strong>Docker</strong>: Windows と Mac では Docker Desktop、Linux では Docker Engine。<code>docker run hello-world</code> が動けば大丈夫です。</li>
+  <li><strong>git</strong>: プログラムを取ってくるために使います。</li>
+  <li><strong>ブラウザ</strong>: Chrome・Edge・Firefox のどれか。<strong>Safari ではログインできません。</strong></li>
+  <li><strong>Claude のアカウント</strong>: Claude を使う場合だけ要ります。シェルだけなら要りません。</li>
+  <li>ディスクの空き: 3GB ほど。</li>
 </ul>
 
-<!-- ===================================================================== -->
 <h2 id="build">2. 取ってきて、イメージを作る</h2>
 <pre><code>git clone https://github.com/haselab-net/aiza.git
 cd aiza
 docker build -f docker/Dockerfile -t aiza-demo .</code></pre>
-<p>数分かかります(Debian・Python・tmux と、Claude Code のネイティブ版を入れます)。Claude Code が要らなければ、<code>docker build --build-arg WITH_CLAUDE=0 -f docker/Dockerfile -t aiza-demo .</code> で小さく速く作れます。</p>
+<p>数分かかります。Claude を使わないなら、<code>docker build</code> の後に <code>--build-arg WITH_CLAUDE=0</code> を足すと、小さく作れます。</p>
 
-<!-- ===================================================================== -->
 <h2 id="run">3. 起動する</h2>
-<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo aiza-demo</code></pre>
+<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo -v aiza-demo-tree:/var/lib/aiza-tree aiza-demo</code></pre>
 <div class="scroll"><table>
   <tr><th>指定</th><th>意味</th></tr>
-  <tr><td><code>-d --name aiza-demo</code></td><td>裏で動かし、<code>aiza-demo</code> という名前を付ける</td></tr>
-  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>この PC の中からだけ <code>8878</code> 番で開けるようにする。<strong><code>127.0.0.1:</code> を外さないでください</strong>(外すと、同じネットワークの誰でもデモに入れます)</td></tr>
-  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>デモの利用者のホーム(作ったファイル・Claude Code のログイン)を Docker のボリュームに置く。コンテナを作り直しても残る</td></tr>
+  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>この PC の中からだけ開けるようにする</td></tr>
+  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>ファイル・会話・Claude のログインを残す</td></tr>
+  <tr><td><code>-v aiza-demo-tree:/var/lib/aiza-tree</code></td><td>仕事の木を残す</td></tr>
 </table></div>
-<p><code>8878</code> 番がもう使われていたら、<code>-p 127.0.0.1:18878:8878</code> のように左側の数字を変え、以下の URL もその番号にします。</p>
-<div class="note"><strong>離れたサーバーで動かすとき</strong>: ポートは外に出さず、手元の PC から <code>ssh -L 8878:127.0.0.1:8878 &lt;サーバー&gt;</code> でつないでから、手元のブラウザで開きます。</div>
+<div class="warn"><strong><code>127.0.0.1:</code> を外さないでください。</strong>外すと、同じネットワークにいる誰でも、あなたとしてコンテナの中のシェルを使えます。</div>
+<p>8878 番がもう使われていたら、<code>-p 127.0.0.1:18878:8878</code> のように左側の番号を変え、開くときの番号も合わせます。</p>
+<p>離れたサーバーで動かすときは、手元の PC で <code>ssh -L 8878:127.0.0.1:8878 &lt;サーバー&gt;</code> を実行してから、手元のブラウザで開きます。</p>
 
-<!-- ===================================================================== -->
 <h2 id="login">4. 開いてログインする</h2>
 <div class="shot">
-  <figure><img src="img/21-docker-login.png" alt="デモのログインのページ"><figcaption>ログイン前のページ</figcaption></figure>
+  <figure><img src="img/21-docker-login.png" alt="Docker 版のログインのページ。「Log in as the demo user」のボタン" width="390" height="844" loading="lazy"><figcaption>ログインのページ</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>ブラウザで <code>http://localhost:8878/agents/</code> を開きます。</li>
-      <li>「<strong>Log in as the demo user</strong>」を押すと、仕事の画面が出ます。</li>
-    </ol>
-    <div class="warn"><strong>デモには Google のログインがありません。</strong>このページを開ける人は誰でも、ただ1人のデモの利用者(<code>demo</code>)になり、コンテナの中でシェルを使えます。信頼できない人に触らせないでください。デモにログインしたブラウザで、信頼できないページを開いたままにしないでください。</div>
-    <p>ログインできるのは <code>localhost</code>・<code>127.0.0.1</code> のアドレスで開いたときだけです。別の名前で開きたいときは、<code>docker run</code> に <code>-e AIZA_DEMO_HOSTS=名前</code> を足します。</p>
-    <p>Safari はこの形(http の localhost)ではログインの Cookie を受け取らないので、ログインしても一覧に入れません。Chrome・Edge・Firefox を使ってください。</p>
+<ol class="steps">
+  <li>ブラウザで <code>http://localhost:8878/agents/</code> を開きます。</li>
+  <li><strong>Log in as the demo user</strong> を押すと、仕事の画面が出ます。</li>
+</ol>
+<p>Google でのログインはありません。このページを開ける人は、全員が同じ1人の利用者(<code>demo</code>)になります。</p>
+<div class="warn">AI座 にログインしたブラウザで、信頼できないページを開いたままにしないでください。</div>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="shell">5. シェルのセッションを使う</h2>
+<h2 id="shell">5. シェルを使ってみる</h2>
 <div class="shot">
-  <figure><img src="img/22-docker-list.png" alt="仕事の画面。上の段の ＋ 🤖 AI などのボタンの下に、シェルのセッションと Claude ログインのセッションの行"><figcaption>仕事の画面(セッションを2つ作った後)</figcaption></figure>
+  <figure><img src="img/22-docker-list.png" alt="仕事の画面。シェルが1つあり、一番下に「チャットを始めるには」と ☰" width="390" height="844" loading="lazy"><figcaption>シェルを1つ作った後の、仕事の画面</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>上の段の「<strong>＋ 🤖 AI</strong>」を押すと、すぐ下にセッションを始める画面が開きます。</li>
-      <li>「何で」を「<strong>Shell</strong>」、「どこで」を「<strong>devbox</strong>」にし、名前(候補が初めから入っています)を確かめて「<strong>開始</strong>」。</li>
-      <li>チャットの画面になります。<code>←</code> で仕事に戻ると、行が1つ増えています。行を押すとまた開きます。</li>
-    </ol>
-    <p>「どこで」のうち、デモで使えるのは devbox だけです(ホストやルートはパスキーで開く仕組みが要り、デモにはありません)。</p>
-    <p>行の右の ⋯ には、名前の変更・ほかのセッションとつなぐ(発展編)・アーカイブ・削除があります。セッションは止めない限りコンテナの中で動き続け、ブラウザを閉じても続きから見られます。</p>
+<ol class="steps">
+  <li>一覧の一番下、「チャットを始めるには →」の右の ☰ を押し、<strong>チャットを始める</strong> を選びます。</li>
+  <li>何を動かすかを <strong>Shell</strong>、どこで動かすかを <strong>devbox</strong> にします。</li>
+  <li><strong>始める</strong> を押すと、チャットの画面が開きます。</li>
+</ol>
   </div>
 </div>
 <div class="shot">
-  <figure><img src="img/23-docker-shell.png" alt="シェルのセッション。送ったコマンドが右に、結果が左に並ぶ"><figcaption>コマンドを送ったところ</figcaption></figure>
+  <figure><img src="img/23-shell.png" alt="シェルの画面。右に打ったコマンド、左に結果" width="390" height="844" loading="lazy"><figcaption>右が打ったコマンド、左が結果</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>下の入力欄にコマンドを書いて「<strong>実行</strong>」(Enter 付きで送る)。「送信」は Enter を付けずに文字だけ送ります。</li>
-      <li>送った文が右に、ターミナルに出た結果が左に、チャットのように並びます。</li>
-      <li>入力欄の上の <kbd>Ctrl</kbd>・<kbd>Alt</kbd>・矢印などのボタンで、スマホでも特別なキーを送れます(<kbd>Ctrl</kbd> を押してから <kbd>C</kbd> など)。</li>
-      <li>上の 🖥️ でターミナルの画面そのものも見られます。</li>
-    </ol>
-    <p>シェルはコンテナの中で <code>demo</code> として動き、ホームは <code>/home/demo/sandhome</code> です(本番の「自分専用のコンテナ」の代わり)。</p>
+<p>下の欄に <code>ls</code> のようにコマンドを書き、↑ を押すと実行されます。結果は左に出ます。</p>
+<p>シェルは、コンテナの中の <code>/home/demo/sandhome</code> で動きます。ブラウザを閉じても動き続けます。</p>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="claude">6. Claude Code を使う</h2>
+<h2 id="claude">6. Claude を使う</h2>
 <div class="shot">
-  <figure><img src="img/24-docker-claude.png" alt="「Claude ログイン」のチャット。上に手順の説明、その下にログイン用の URL"><figcaption>初めて Claude を始めると開く「Claude ログイン」のチャット</figcaption></figure>
+  <figure><img src="img/20-login.png" alt="ログイン用のチャット。URL と、コードを貼るよう求める文が出ている" width="390" height="844" loading="lazy"><figcaption>初めて Claude を始めると開く、ログイン用のチャット</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>「<strong>＋ 🤖 AI</strong>」で、「何で」を「<strong>Claude</strong>」、「どこで」を「<strong>devbox</strong>」(最初からこの組み合わせ)にして「<strong>開始</strong>」。灰色の <strong>&gt;_</strong> の印の行で、作業ディレクトリ(<code>sandhome</code> の下)を選べます。</li>
-      <li><strong>初回は</strong> Claude Code にまだログインしていないので、代わりに「<strong>Claude ログイン</strong>」のチャットが開きます。出てきた URL をタップしてブラウザで開き、Claude のアカウントで承認し、表示されたコードをチャットの入力欄に貼って「<strong>実行</strong>」。</li>
-      <li>ログインが済んだら、もう一度「＋ 🤖 AI」から Claude を始めます。初回だけ Claude Code の設定(文字の色合いなど)が出ることがあります。そのときは 🖥️ で画面を開き、入力欄の上の <kbd>↑</kbd> <kbd>↓</kbd> で選んで、入力欄を空のまま「実行」で決めます。</li>
-      <li>あとはチャットに指示を書いて「実行」するだけです。Claude Code が <code>sandhome</code> の中でファイルを作り、コマンドを動かします。</li>
-    </ol>
-    <p>ログインの情報は <code>/home/demo</code> にあるので、<code>-v aiza-demo-home:/home/demo</code> を付けていれば、コンテナを作り直しても残ります。</p>
-    <p>「AI の操作をいちいち確認しない」が入っていると、Claude Code はいちいち確認せずにコマンドを実行します。動くのはコンテナの中だけですが、外せば毎回確認を求めます。</p>
+<ol class="steps">
+  <li>同じ ☰ から <strong>チャットを始める</strong> を選び、<strong>Claude</strong> と <strong>devbox</strong> のまま <strong>始める</strong> を押します。</li>
+  <li>初めてのときは、ログイン用のチャットが開きます。出てきた URL を開き、Claude のアカウントで承認します。</li>
+  <li>表示されたコードを、チャットの入力欄に貼って送ります。</li>
+  <li>終わったら、もう一度 1 のとおりに始めます。</li>
+</ol>
+<p>あとは、してほしいことを書いて送るだけです。Claude は <code>sandhome</code> の中でファイルを作り、コマンドを動かします。</p>
+<p>「AI の操作をいちいち確認しない」がオンだと、Claude は確認せずにコマンドを実行します。動くのはコンテナの中だけですが、残してあるファイルは消えることがあります。</p>
   </div>
 </div>
-<p>画面の見方・キー入力・チャットとターミナル画面の関係は、<a href="basic.html">基本編</a>の2・3・5・6章がそのまま当てはまります。</p>
 
-<!-- ===================================================================== -->
-<h2 id="stop">7. 止める・消す・データの置き場所</h2>
+<h2 id="stop">7. 止める・消す・新しくする</h2>
 <div class="scroll"><table>
   <tr><th>したいこと</th><th>コマンド</th></tr>
-  <tr><td>止める / また動かす</td><td><code>docker stop aiza-demo</code> / <code>docker start aiza-demo</code></td></tr>
-  <tr><td>新しい版にする</td><td><code>git pull</code> してから 2章の <code>docker build</code>、<code>docker rm -f aiza-demo</code>、3章の <code>docker run</code></td></tr>
-  <tr><td>コンテナを消す(データは残す)</td><td><code>docker rm -f aiza-demo</code></td></tr>
-  <tr><td>データも消す</td><td>上に加えて <code>docker volume rm aiza-demo-home</code></td></tr>
-  <tr><td>コンテナの中に入る</td><td><code>docker exec -it -u demo aiza-demo bash</code></td></tr>
+  <tr><td>止める</td><td><code>docker stop aiza-demo</code></td></tr>
+  <tr><td>また動かす</td><td><code>docker start aiza-demo</code></td></tr>
+  <tr><td>コンテナを消す(データは残る)</td><td><code>docker rm -f aiza-demo</code></td></tr>
+  <tr><td>データも消す(戻せません)</td><td>コンテナを消してから <code>docker volume rm aiza-demo-home aiza-demo-tree</code></td></tr>
+  <tr><td>新しい版にする</td><td><code>git pull</code> の後、2章のとおりにイメージを作る。コンテナを消し、3章のとおりに起動する</td></tr>
 </table></div>
-<p>作ったファイルは <code>/home/demo/sandhome</code>(ボリューム <code>aiza-demo-home</code> の中)にあります。セッションの一覧と記録も <code>/home/demo</code> の下なので、ボリュームを残せば次に起動したときも続きから使えます。コンテナを作り直すとログインは切れるので、もう一度「Log in as the demo user」を押してください。</p>
+<p>コンテナを作り直すと、AI座 のログインは切れます。もう一度 <strong>Log in as the demo user</strong> を押してください。</p>
 
-<!-- ===================================================================== -->
-<h2 id="limits">8. デモでできないこと</h2>
+<h2 id="limits">8. Docker 版でできないこと</h2>
 <div class="scroll"><table>
-  <tr><th>機能</th><th>デモでは</th></tr>
-  <tr><td>Google でのログイン・複数の利用者・自分でアカウントを作る</td><td>無い。利用者は <code>demo</code> の1人だけ</td></tr>
-  <tr><td>場所の「ホスト」・「ルート」・パスキー</td><td>使えない(パスキーで開く仕組みが入っていない)。選べても失敗します</td></tr>
-  <tr><td>場所の「mailbox」</td><td>設定が無いので出ない</td></tr>
-  <tr><td>Codex</td><td>イメージに入っていない</td></tr>
-  <tr><td>ssh でつなぐ他のマシン・Windows 機の黒板</td><td>設定が無いので出ない</td></tr>
-  <tr><td>スマホへの通知(Web Push)</td><td>鍵が無いので送られない</td></tr>
-  <tr><td>共有</td><td>相手になる利用者がいないので、実質使えない</td></tr>
-  <tr><td>利用者ごとのコンテナで隔てる</td><td>無い。セッションもバックエンドも同じコンテナの中で動く</td></tr>
+  <tr><th>機能</th><th>Docker 版では</th></tr>
+  <tr><td>Google でのログイン、2人以上での利用、共有</td><td>利用者は1人だけなので、使えません</td></tr>
+  <tr><td>Codex</td><td>入っていません</td></tr>
+  <tr><td>ルート、パスキー</td><td>使えません</td></tr>
+  <tr><td>ホスト、mailbox</td><td>選べますが、devbox と同じコンテナの中で動きます</td></tr>
+  <tr><td>ほかのマシン、自宅の PC</td><td>つながっていないので、出ません</td></tr>
+  <tr><td>スマホへの通知</td><td>送られません</td></tr>
 </table></div>
-<p>本番の構成との違いは <code>docker/README.md</code> にまとめてあります。</p>
+<p>本番のサーバーと違い、AI の作業場所とほかの部分が分かれていません。大事なファイルを置いたり、信頼できない人に使わせたりしないでください。くわしい違いは <code>docker/README.md</code> にあります。</p>
 
-<!-- ===================================================================== -->
 <h2 id="next">9. 次に読むもの</h2>
 <ul>
-  <li><a href="basic.html">基本編</a>: 画面の見方・普段の AI コーディング・キー入力・ターミナル画面とチャット(1章のアカウント作成と4章の共有はデモには当てはまりません)。</li>
-  <li><a href="advanced.html">発展編</a>: フォルダ・確認待ちと巡回・通知の一覧・セッションの連携など(ホスト・ルート・パスキー・他のマシンはデモでは使えません)。</li>
-  <li>本番の構成で動かすには、リポジトリの <code>README.md</code> の「導入時に必要な設定」。</li>
+  <li><a href="basic.html#screens">基本編</a>: 3章からが、そのまま当てはまります(共有を除く)。</li>
+  <li><a href="advanced.html">発展編</a>: 整理、検索、チャットどうしの連携。</li>
+  <li>自分のサーバーに入れるには、リポジトリの <code>README.md</code> を読んでください。</li>
 </ul>
 
-<footer>AI座 チュートリアル Docker で試す · 2026-11-27 · 画面写真はスマホ幅で、このデモ(<code>docker/</code>)を動かして撮影</footer>
+<footer>AI座 チュートリアル Docker で試す · 2026-12-26 · 画面写真はスマホの幅で、仮のデータを使って撮ったもの</footer>
 </div>
 </body>
 </html>

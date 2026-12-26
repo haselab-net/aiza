@@ -2,12 +2,14 @@
 // load, start and handle mail (and calendar-rule) items, with no reference errors. ARCHITECTURE.md 6.
 import test from 'node:test'; import assert from 'node:assert/strict';
 import fs from 'fs'; import path from 'path';
-import { coreTests } from './core-cases.mjs'; import { makeBox, startServer, PRIVATE, FIX, denyHits } from './helpers.mjs';
+import { coreTests } from './core-cases.mjs'; import { makeBox, startServer, PRIVATE, FIX, denyHits, oneMail } from './helpers.mjs';
 
 const PENDING = {};
 const pub = (o = {}) => makeBox({ ...o, drop: PRIVATE, publicOnly: true });
 // errors that mean "the core named something that is not there"
 const REFERR = /not found|No such file|Cannot find|ERR_MODULE_NOT_FOUND|ENOENT|ReferenceError|SyntaxError|Traceback/;
+// the fake gmail.py has no network: ref-info.py (asked by add.mjs and match.mjs) fails with its own traceback, which is not a missing command
+const real = s => s.replace(/Traceback[\s\S]*?RuntimeError: fake gmail: no network in tests\n?/g, '');
 
 coreTests('public', pub, PENDING);
 
@@ -47,20 +49,20 @@ test('public: run-check.sh reaches claude with a mail-only request and no missin
   const b = pub({ items: { items: [], runs: [] } });
   try {
     fs.writeFileSync(path.join(b.code, 'cursor.json'), '{"last": 1700000000}');
-    const r = b.run('sh', [path.join(b.code, 'run-check.sh')]);
+    const r = b.run('sh', [path.join(b.code, 'run-check.sh')], { env: oneMail(b) });
     assert.equal(r.status, 0, r.stderr);
     const log = fs.readFileSync(path.join(b.code, 'run.log'), 'utf8');
-    assert.doesNotMatch(log + r.stderr, REFERR);
+    assert.doesNotMatch(real(log + r.stderr), REFERR);
     const cl = b.calls().filter(c => c[0] === 'claude');
     assert.equal(cl.length, 1);
-    const prompt = cl[0][cl[0].indexOf('-p') + 1];
+    const prompt = cl[0][cl[0].indexOf('--append-system-prompt-file') + 1] + cl[0][cl[0].indexOf('-p') + 1];   // the fixed part + the run's values
     assert.match(prompt, /PROCEDURE\.md/);
     assert.deepEqual(denyHits(prompt), []);
     // the mail list is fetched before claude (2026-11-18), with every page
     assert.deepEqual([...new Set(b.calls().map(c => c[0]))].sort(), ['claude', 'curl', 'gmail.py', 'uuidgen']);
-    assert.deepEqual(b.calls().find(c => c[0] === 'gmail.py').slice(1), ['list', '-q', 'after:1700000000 -in:sent -in:drafts', '--all', '-n', '100']);
-    assert.match(prompt, /in\/q-mail\.jsonl/);
-    assert.match(log, /match: 返信 0 件[\s\S]*cover: どこにも出ていないもの メール 0\/0/);   // matched before claude, checked after it
+    assert.deepEqual(b.calls().find(c => c[0] === 'gmail.py' && /^after:/.test(c[3] || '')).slice(1), ['list', '-q', 'after:1700000000 -in:sent -in:drafts', '--all', '-n', '100']);
+    assert.match(prompt, /units\.json[\s\S]*置き場: .*\/in\n/);   // the units, not the raw lists (2026-12-04)
+    assert.match(log, /match: 返信 0 件[\s\S]*units: 1[\s\S]*apply: 項目 1、[^\n]*判定なし 1[\s\S]*cover: どこにも出ていないもの メール 0\/1/);   // the fake claude decides nothing: kept as unread   // matched before claude, checked after it
   } finally { b.cleanup(); }
 });
 
@@ -73,7 +75,7 @@ test('public: quick-check.sh fetches the mail list, shows the flash, asks claude
     const r = b.run('sh', [path.join(b.code, 'quick-check.sh')], { env: { FAKE_GMAIL_LIST: list } });
     assert.equal(r.status, 0, r.stderr);
     const log = fs.readFileSync(path.join(b.code, 'run.log'), 'utf8');
-    assert.doesNotMatch(log, REFERR);
+    assert.doesNotMatch(real(log), REFERR);
     assert.equal(JSON.parse(fs.readFileSync(path.join(b.code, 'quick.json'), 'utf8')).state, 'done');
     assert.equal(JSON.parse(fs.readFileSync(path.join(b.code, 'quick', 'quick-raw.json'), 'utf8')).length, 1);
     const cl = b.calls().filter(c => c[0] === 'claude');

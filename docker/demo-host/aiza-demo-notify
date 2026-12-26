@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""aiza-demo-notify -- tell the operator on Discord about rooms of the public
+demo that someone keeps using for long (the user, 2026-11-28).
+
+Runs on the records host (root, a timer every 15 min). Asks the demo host for
+the rooms anyone made (`aiza-demo-door watch`: no keys, accounts or
+addresses) and today's AI spend per room (the relay's usage file), and sends
+`aiza-discord-dm notice $DEMO_NOTIFY_TO` when
+
+  - a room has been open LONG_DAY more (once at 24 h, again at 48 h, ...), or
+  - a room has spent SPEND_SHARE of its daily cap today (once a day).
+
+What it has told is in STATE, so each fact is told once. Nothing is sent when
+DEMO_NOTIFY_TO is unset. Room ids are shortened to their first 6 characters.
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+DEMO_HOST = os.environ.get("DEMO_HOST", "")     # the demo host's ssh name: the host's drop-in, not in this public code
+
+
+def need_host():
+    if not DEMO_HOST:
+        sys.exit("DEMO_HOST is not set (the unit's drop-in: Environment=DEMO_HOST=<the demo host>)")
+TO = os.environ.get("DEMO_NOTIFY_TO", "")
+STATE = os.environ.get("DEMO_NOTIFY_STATE", "/var/lib/aiza-demo-notify/state.json")
+LONG_DAY = 24 * 3600
+SPEND_SHARE = 0.8
+PUBLIC_ROOM_CAP = 1.5            # the relay's default usd_per_day_public.room
+
+REMOTE = r'''
+import json, time
+out = {"rooms": json.loads(__import__("subprocess").run(["/usr/local/sbin/aiza-demo-door", "watch"],
+       capture_output=True, text=True, check=True).stdout)}
+try:
+    u = json.load(open("/var/lib/private/aiza-demo-relay/usage-%s.json" % time.strftime("%Y-%m-%d")))
+    out["spent"] = {k: float(v) for k, v in u.get("room", {}).items()}
+except (OSError, ValueError):
+    out["spent"] = {}
+try:
+    c = json.load(open("/etc/aiza-demo/relay.json"))
+    out["cap"] = float((c.get("usd_per_day_public") or {}).get("room", CAP))
+except (OSError, ValueError, TypeError, AttributeError):
+    out["cap"] = CAP
+print(json.dumps(out))
+'''.replace("CAP", repr(PUBLIC_ROOM_CAP))
+
+
+def fetch():
+    cmd = "sudo -n python3 -I -c " + shlex.quote(REMOTE)
+    p = subprocess.run(["ssh", "-o", "BatchMode=yes", DEMO_HOST, cmd], capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise RuntimeError("fetch failed: " + p.stderr[-300:])
+    return json.loads(p.stdout)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(d):
+    os.makedirs(os.path.dirname(STATE), mode=0o700, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, STATE)
+
+
+def notices(data, state, now, today):
+    """(lines to send, the new state). state: {room: {"days": told for n days, "spent": day told}}."""
+    lines, new = [], {}
+    cap = float(data.get("cap") or PUBLIC_ROOM_CAP)
+    for r in data.get("rooms", []):
+        rid = str(r.get("room", ""))
+        if not rid:
+            continue
+        s = dict(state.get(rid) or {})
+        days = int((now - int(r.get("created", now))) // LONG_DAY)
+        idle_h = (now - int(r.get("last", now))) / 3600
+        spent = float(data.get("spent", {}).get(rid, 0.0))
+        tail = f"席 {int(r.get('seats', 0))}、最後に使われたのは {idle_h:.0f} 時間前、今日の AI 代 ${spent:.2f}"
+        if days >= 1 and days > int(s.get("days", 0)):
+            lines.append(f"部屋 {rid[:6]} が {days} 日開いています({tail})。")
+            s["days"] = days
+        if spent >= SPEND_SHARE * cap and s.get("spent") != today:
+            lines.append(f"部屋 {rid[:6]} が今日の上限 ${cap:.2f} の {spent / cap:.0%} を使いました({tail})。")
+            s["spent"] = today
+        new[rid] = s
+    return lines, new
+
+
+def main():
+    need_host()
+    data = fetch()
+    now = time.time()
+    lines, new = notices(data, load_state(), now, time.strftime("%Y-%m-%d"))
+    if lines and TO:
+        p = subprocess.run(["aiza-discord-dm", "notice", TO], input="\n".join(lines), text=True, timeout=120)
+        if p.returncode != 0:
+            print("notice failed", p.returncode, file=sys.stderr)
+            return 1          # not saved: told again next time
+    save_state(new)
+    for l in lines:
+        print(l)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

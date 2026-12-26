@@ -1,0 +1,91 @@
+#!/usr/bin/python3 -I
+"""Run a root Codex TUI and report only its live same-process status to unlockd."""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/opt/sandbox-shared/tools/lib")
+from codex_root_display import observe_process_rollout, rollout_snapshot
+
+SID = re.compile(r"^[a-f0-9]{8,32}$")
+USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\$?$")
+UNLOCKD_SOCK = "/run/aiza-unlockd.sock"
+
+
+def report(user, sid, pane, pid, starttime, observation):
+    if observation is None:
+        return
+    req = {"verb": "codex-display-report", "user": user, "session": sid, "pane": pane,
+           "pid": pid, "starttime": starttime, "thread": observation[0],
+           "model": observation[1], "mode": observation[2]}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2)
+            sock.connect(UNLOCKD_SOCK)
+            sock.sendall((json.dumps(req, separators=(",", ":")) + "\n").encode())
+            raw = sock.makefile("rb").readline(4097)
+            if len(raw) > 4096:
+                return
+            reply = json.loads(raw)
+            return reply.get("ok") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _starttime(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return -1
+
+
+def parse_args(argv):
+    try:
+        cut = argv.index("--")
+        head, command = argv[:cut], argv[cut + 1:]
+        sid = head[head.index("--session") + 1]
+        user = head[head.index("--user") + 1]
+    except (ValueError, IndexError):
+        raise SystemExit("bad observer arguments")
+    flags = ["--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+    fresh = command == ["/usr/local/bin/codex", *flags]
+    resume = (command[:2] == ["/usr/local/bin/codex", "resume"] and len(command) == 3 + len(flags)
+              and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", command[2])
+              and command[3:] == flags)
+    if not (fresh or resume) or not SID.fullmatch(sid) or not USER.fullmatch(user):
+        raise SystemExit("bad observer arguments")
+    return sid, user, command
+
+
+def main(argv):
+    sid, user, command = parse_args(argv)
+    pane = os.environ.get("TMUX_PANE", "")
+    if not re.fullmatch(r"%[0-9]+", pane):
+        return subprocess.call(command)
+    codex_home = os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")
+    baseline = rollout_snapshot(codex_home)  # append offsets only; process FD selects the thread
+    expected_thread = command[2] if command[1] == "resume" else None
+    child = subprocess.Popen(command)
+    try:
+        while child.poll() is None:
+            starttime = _starttime(child.pid)
+            if starttime > 0:
+                observation = observe_process_rollout(child.pid, starttime, expected_thread=expected_thread,
+                                                      baseline=baseline)
+                if observation and (expected_thread is None or observation[0] == expected_thread):
+                    expected_thread = observation[0]
+                    report(user, sid, pane, child.pid, starttime, observation)
+            time.sleep(0.75)
+    finally:
+        child.wait()
+    return child.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

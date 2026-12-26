@@ -39,11 +39,12 @@ class SshWakeTest(unittest.TestCase):
     def test_one_packet_per_resend_window(self):
         calls = []
 
-        def run(argv, **kw):
+        def run(argv, timeout, **kw):
             calls.append((argv, kw))
             return subprocess.CompletedProcess(argv, 0, "", "")
 
-        with mock.patch.object(B.subprocess, "run", run):
+        # ssh in a process group of its own since 2026-12-06 (_ssh_subprocess_run: its hop killed with it)
+        with mock.patch.object(B, "_ssh_subprocess_run", run):
             self.assertTrue(B.ssh_wake("pc"))
             self.assertFalse(B.ssh_wake("pc-desktop"))   # same machine, same MAC
             self.assertFalse(B.ssh_wake("other"))
@@ -56,8 +57,8 @@ class SshWakeTest(unittest.TestCase):
         B._ssh_reachable_cache["pc"] = (0, False)
         B._ssh_reachable_cache["pc-desktop"] = (0, False)
         B._ssh_reachable_cache["other"] = (0, False)
-        with mock.patch.object(B.subprocess, "run",
-                               lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", "")):
+        with mock.patch.object(B, "_ssh_subprocess_run",
+                               lambda argv, timeout, **kw: subprocess.CompletedProcess(argv, 0, "", "")):
             B.ssh_wake("pc")
         self.assertEqual(set(B._ssh_reachable_cache), {"other"})
 

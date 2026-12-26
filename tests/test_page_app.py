@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import test_page_failures as F   # (not its class itself: unittest would run it here again)
 from page_harness import ISSUE, STATIC
-from page_run import STEPS, posted, run_page, steps_js
+from page_run import STEPS, budget, posted, run_page, steps_js
 from test_page_failures import CHROME
 
 S1 = F.S1
@@ -38,8 +38,9 @@ CASES = {
     ], None),
     # The start screen asks (the deployment notes 段3): what it shows, then 開始 or ✕.
     "#issue=: a new session in its worktree": ({ISSUE_GET: [{"body": NEW_ISSUE}]}, [
-        (ASKS + GO("#issue=" + quote("org/repo#1", safe="")), 1500),
-        (NOTE + "out.label = document.getElementById('label').value; document.getElementById('create-btn').click()", 1500),
+        (ASKS + GO("#issue=" + quote("org/repo#1", safe="")), 1500, "document.querySelector('#start-note:not([hidden]) .what')"),
+        (NOTE + "out.label = document.getElementById('label').value; document.getElementById('create-btn').click()", 1500,
+         "document.getElementById('start-modal').hidden && location.hash.length > 1 && !location.hash.startsWith('#issue=')"),
         (SEEN, 100),
     ], None),
     "#issue=: closed, and declined": ({ISSUE_GET: [{"body": dict(NEW_ISSUE, state="CLOSED")}]}, [
@@ -99,7 +100,7 @@ CASES = {
         (ASKS + GO("#aaaaaaaaaaff"), 1500),
         (SEEN, 100),
     ], None),
-    "extensions: loaded before the first paint, a missing one left out": (EXT, [
+    "extensions: loaded once, a missing one left out": (EXT, [
         ("out.ran = window.__extRan; out.rowsAtExt = window.__rowsAtExt; out.css = getComputedStyle(document.body).getPropertyValue('--ext-mark').trim();"
          " out.listed = document.querySelectorAll('#sessions > .session-row').length", 100),
     ], {"ext/x/a.js": "window.__extRan = (window.__extRan || 0) + 1;"
@@ -107,11 +108,11 @@ CASES = {
 }
 
 
-def run_case(faults, steps, extra=None, static=None):
+def run_case(faults, steps, extra=None, static=None, *, start="/agents/"):
     probe = F.PROBE.replace(STEPS, "  const steps = " + steps_js(steps) + ";")
-    budget = 4000 + sum(w for _, w in steps)
+    budget_ms = budget(steps)
     if not extra:
-        return run_page(probe, {"faults": faults}, budget, static=static)
+        return run_page(probe, {"faults": faults}, budget_ms, start=start, static=static)
     with tempfile.TemporaryDirectory() as d:
         copy = os.path.join(d, "static")
         shutil.copytree(static or STATIC, copy)
@@ -119,7 +120,7 @@ def run_case(faults, steps, extra=None, static=None):
             os.makedirs(os.path.dirname(os.path.join(copy, rel)), exist_ok=True)
             with open(os.path.join(copy, rel), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        return run_page(probe, {"faults": faults}, budget, static=copy)
+        return run_page(probe, {"faults": faults}, budget_ms, start=start, static=copy)
 
 
 @unittest.skipUnless(CHROME, "headless Chrome is needed for the page tests")
@@ -139,7 +140,7 @@ class PageAppTest(unittest.TestCase):
 
     def test_an_issue_with_a_session_opens_it(self):
         out = self.got("#issue=: a session already on it opens")
-        self.assertEqual(out["asked"], ["この Issue のセッションがすでに動いています。開きますか？"])
+        self.assertEqual(out["asked"], ["この Issue のチャットがすでに動いています。開きますか？"])
         self.assertEqual((out["page"], out["at"]), ("chat", S1))
         self.assertEqual(posted(out, "POST /sessions"), [])
 
@@ -220,17 +221,22 @@ class PageAppTest(unittest.TestCase):
 
     def test_a_link_to_a_session_not_in_the_list_says_so(self):
         out = self.got("#<id>: a session not in the list")
-        self.assertEqual(out["alerts"], ["このセッションは見られません(共有が外されたか、消されたか、もう一方のホストのものです)"])
+        self.assertEqual(out["alerts"], ["このチャットは見られません(共有が外されたか、消されたか、もう一方のホストのものです)"])
         self.assertEqual((out["page"], out["hash"]), ("list", ""))
 
     def test_extensions_load_and_a_missing_file_is_left_out(self):
-        out = self.got("extensions: loaded before the first paint, a missing one left out")
-        self.assertEqual(out["ran"], 1)
-        self.assertEqual(out["rowsAtExt"], 0)   # before the list was first drawn
-        self.assertEqual(out["css"], "on")
-        self.assertGreater(out["listed"], 0)
-        asked = [p for m, p, _ in out["log"] if p.startswith("/config")]
-        self.assertEqual(asked, ["/config"])
+        out = self.got("extensions: loaded once, a missing one left out")
+        # A plain reload paints the list concurrently with extension loading.
+        # A location link must wait for extensions to register their folders.
+        linked = run_case(*CASES["extensions: loaded once, a missing one left out"],
+                          start="/agents/#machine=local")
+        self.assertEqual(linked["rowsAtExt"], 0)
+        for result in (out, linked):
+            self.assertEqual(result["ran"], 1)
+            self.assertEqual(result["css"], "on")
+            self.assertGreater(result["listed"], 0)
+            asked = [p for m, p, _ in result["log"] if p.startswith("/config")]
+            self.assertEqual(asked, ["/config"])
 
 
 if __name__ == "__main__":

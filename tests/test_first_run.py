@@ -1,5 +1,4 @@
-"""A new account's first Claude Code / Codex start (2026-11-19, user:
-初めて Claude を開くと YES/NO の選択がたくさん出る): the bypass warning is
+"""A new account's first Claude Code / Codex start (2026-11-19, user): the bypass warning is
 turned off, Codex's folder trust is answered, and no login means the login
 opens first."""
 import json
@@ -46,7 +45,17 @@ class FirstRunTest(unittest.TestCase):
 
     def test_codex_question_after_its_box_is_still_answered(self):
         box = "\u256d\u2500\n\u2502 >_ OpenAI Codex (v0.155.0) \u2502\n\u203a Ask Codex to do anything"
-        screens = iter([box, box, box + "\n" + CODEX_SCREEN])
+        self.assertEqual(self.answered(box, box, box + "\n" + CODEX_SCREEN), ["Enter"])
+
+    def test_codex_0_180_question_is_answered_on_its_yes(self):
+        from test_tui_trust import CODEX_180, CODEX_180_NARROW, CODEX_READY
+        for s in (CODEX_180, CODEX_180_NARROW):
+            self.assertEqual(self.answered(CODEX_READY, s), ["Enter"])
+            self.assertEqual(self.answered(s.replace("› 1.", "  1.").replace("  2.", "› 2."), s), ["Up", "Enter"])
+
+    def answered(self, *screens):
+        """The keys pressed while Codex's pane goes through `screens`."""
+        box, screens = screens[0], iter(screens)
         sent = []
         saved = B.tmux_query, B.tmux_exec, B.TRUST_DIALOG_POLL_INTERVAL
         try:
@@ -56,7 +65,7 @@ class FirstRunTest(unittest.TestCase):
             B._accept_workspace_trust_if_shown("container", "s", tool="codex", timeout=2)
         finally:
             B.tmux_query, B.tmux_exec, B.TRUST_DIALOG_POLL_INTERVAL = saved
-        self.assertEqual(sent, ["Enter"])
+        return sent
 
     def test_claude_trust_unchanged(self):
         screen = " ❯ No, exit\n   Yes, I trust this folder"
@@ -80,7 +89,17 @@ class FirstRunTest(unittest.TestCase):
             B.SANDHOME, B.HOME = saved
 
     def test_login_first_presets(self):
-        self.assertEqual(set(B.LOGIN_FIRST), {"claude-tui", "claude-host", "codex-tui", "codex-host"})
+        # Chat-only sessions cannot answer the CLI's interactive first-run
+        # prompts. They must use the same account scope as the matching TUI.
+        self.assertEqual(B.LOGIN_FIRST, {
+            "claude-tui": ("claude", "container"),
+            "claude-chat": ("claude", "container"),
+            "claude-host": ("claude", "host"),
+            "claude-chat-host": ("claude", "host"),
+            "codex-tui": ("codex", "container"),
+            "codex-chat": ("codex", "container"),
+            "codex-host": ("codex", "host"),
+        })
         for p in B.LOGIN_FIRST:
             self.assertTrue(p in B.PRESETS or p in B.LAUNCH_PRESETS, p)
 

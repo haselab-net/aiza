@@ -2,9 +2,16 @@
 Description=Make the lab Discord's channels follow the work tree's shared roots (the deployment notes)
 After=aiza-tree-store.service network-online.target
 ConditionPathExists=/etc/aiza/discord-bot.token
+# The path unit starts this on every write to nodes.json; many writes in a row hit the start limit
+# (2026-12-15 07:40, stopped for 7 h). The wait below gathers them into one sync, so no limit is needed.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/aiza-discord-tree sync
+# Gather the writes of the next 30 s: those that come while this waits are in the same sync (a start
+# asked for while it runs is the same job, so the path unit does not start it again); a write that came
+# while it synced makes it sync once more, after the same wait.
+ExecStartPre=/bin/sleep 30
+ExecStart=/bin/sh -c 'f="/var/lib/aiza-tree/nodes.json /srv/labnotes/members.md"; while :; do m=$(stat -c %%i.%%Y.%%s $f 2>/dev/null); /usr/local/sbin/aiza-discord-tree sync || exit $?; [ "$m" = "$(stat -c %%i.%%Y.%%s $f 2>/dev/null)" ] && exit 0; sleep 30; done'
 TimeoutStartSec=600
 Nice=10

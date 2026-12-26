@@ -123,8 +123,14 @@ class IssueSessionTest(unittest.TestCase):
         import subprocess
         sandhome = self.root / "sandhome"
         (sandhome / "demo-app-wt" / "i12").mkdir(parents=True)
-        calls = []
+        calls, initial = [], []
+        import threading
+        arrived = threading.Event()
+        def first(*args):
+            initial.append(args)
+            arrived.set()
         stubs = {
+            "_initial_chat_message": first,
             "SANDHOME": sandhome,
             "session_roots": lambda: [self.root / "sessions"],
             "save_meta": self.saved.get("save_meta", B.save_meta),
@@ -153,7 +159,10 @@ class IssueSessionTest(unittest.TestCase):
         cmd = respawn[respawn.index("--") + 1:]
         self.assertIn("AIZA_ISSUE=example-org/demo-app#12", cmd)
         self.assertIn("AIZA_AUTO=1", cmd)
-        self.assertIn("gh issue view 12 -R example-org/demo-app", cmd[-1])
+        self.assertTrue(meta["chat"])
+        self.assertTrue(arrived.wait(2))
+        self.assertEqual([args[:3] for args in initial], [(meta["id"], B.issue_prompt(meta["issue"], True), "AI座 Issue")])
+        self.assertNotIn(initial[0][1], cmd)
 
     def test_starts_a_ready_claude_issue_and_announces_it(self):
         gh = self.github(item(1, status="Triage"), item(2, worker="Human"),

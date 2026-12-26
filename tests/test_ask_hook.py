@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from test_shared_search import B
 
@@ -34,6 +35,35 @@ H = load_hook()
 QUESTION = {"questions": [{"question": "Tea or coffee?", "header": "Drink", "multiSelect": False,
                            "options": [{"label": "Tea", "description": "hot"}, {"label": "Coffee"}]}]}
 
+# The payloads' shapes as Claude Code sends them (recorded with
+# tests/ask_payload_probe.py; key names and types only).
+SHAPES = json.loads((ROOT / "tests" / "fixtures" / "claude_ask_payloads.json").read_text())
+
+
+def shaped(event, tool_input, **given):
+    """A payload with exactly the recorded keys of `event` ("pre"/"perm"):
+    tool_input as given, the other values made up (or from `given`)."""
+    shape = SHAPES[event]
+    made = {"str": "x", "bool": False, "int": 0}
+    out = {}
+    for k, t in shape.items():
+        if k == "tool_input":
+            out[k] = tool_input
+        elif k in given:
+            out[k] = given[k]
+        else:
+            out[k] = made.get(t, {}) if isinstance(t, str) else {kk: made.get(tt, "x") for kk, tt in t.items()}
+    out["hook_event_name"] = "PreToolUse" if event == "pre" else "PermissionRequest"
+    out["tool_name"] = "AskUserQuestion"
+    return out
+
+
+def perm_input(pre_input, answers):
+    """The PermissionRequest's tool_input after the PreToolUse allow: the
+    recorded keys, i.e. the questions plus the answers the hook gave."""
+    keys = set(SHAPES["perm"]["tool_input"])
+    return {k: v for k, v in dict(pre_input, answers=answers).items() if k in keys}
+
 def page_answer(sid, body):
     """ask_answer as the page calls it: with the hash of the card it was
     given (_ask_for_page), when aiza holds the card."""
@@ -42,6 +72,36 @@ def page_answer(sid, body):
         body = dict(body, card_hash=B._ask_hash(card))
     return B.ask_answer(sid, body)
 
+
+
+class AskDetailTest(unittest.TestCase):
+    """A card of kind "permission-detail" carries the whole request next to its cut summary (a Codex
+    edit's patch). A backend without that kind makes no card for it, so the hook denies (audit)."""
+    BASE = {"kind": "permission-detail", "tool": "apply_patch", "summary": "s"}
+
+    def test_detail_kept_whole_as_a_permission_card(self):
+        full = "x" * 5000
+        clean = B._ask_clean(dict(self.BASE, summary=full[:400], detail=full))
+        self.assertEqual((clean["kind"], clean["detail"], len(clean["summary"])), ("permission", full, 400))
+
+    def test_detail_too_long_not_text_or_missing_gets_no_card(self):
+        self.assertIsNone(B._ask_clean(dict(self.BASE, detail="x" * (B.ASK_DETAIL_MAX + 1))))
+        self.assertIsNone(B._ask_clean(dict(self.BASE, detail={"a": 1})))
+        self.assertIsNone(B._ask_clean(dict(self.BASE)))
+        self.assertIsNone(B._ask_clean(dict(self.BASE, detail="")))
+
+    def test_invisible_characters_in_detail_get_no_card(self):
+        for bad in ("a\u202eb", "a\x00b", "a\u2028b", "a\u200bb"):
+            self.assertIsNone(B._ask_clean(dict(self.BASE, detail=bad)))
+        self.assertIsNotNone(B._ask_clean(dict(self.BASE, detail="line\n\tindent")))
+
+    def test_detail_on_a_plain_permission_gets_no_card(self):
+        self.assertIsNone(B._ask_clean({"kind": "permission", "tool": "Bash", "summary": "ls", "detail": "all"}))
+
+    def test_without_detail_nothing_changes(self):
+        clean = B._ask_clean({"kind": "permission", "tool": "Bash", "summary": "ls"})
+        self.assertEqual(clean["kind"], "permission")
+        self.assertNotIn("detail", clean)
 
 
 class BackendAskTest(unittest.TestCase):
@@ -53,8 +113,10 @@ class BackendAskTest(unittest.TestCase):
         (self.root / self.sid / "meta.json").write_text(json.dumps({"id": self.sid, "claude_session_id": CONV}))
         self.pushes, self.tasks = [], []
         self.saved = {k: getattr(B, k) for k in ("session_dir", "send_push_notification", "set_task", "_ask_open",
-                                                 "ASK_ORDER_WAIT", "_task_push_later", "ASK_ANSWERS_DIR", "_ask_seen")}
+                                                 "ASK_ORDER_WAIT", "_task_push_later", "ASK_ANSWERS_DIR", "_ask_seen",
+                                                 "_ask_sent", "ASK_TAKE_WAIT")}
         B._ask_seen = {}
+        B._ask_sent = {}
         B.ASK_ANSWERS_DIR = self.root / "ask-answers"
         B.ASK_ORDER_WAIT = 0.2
         B.session_dir = lambda sid: self.root / sid
@@ -103,6 +165,62 @@ class BackendAskTest(unittest.TestCase):
         th.join()
         self.assertEqual([e["type"] for e in self.events()], ["agent_output", "tool", "ask"])
 
+    def test_helper_or_child_question_gets_a_deny_with_no_card_but_a_permission_card_stays(self):
+        saved = B.cardless_session
+        B.cardless_session = lambda sid: True
+        try:
+            self.ask()
+            self.assertEqual([e for e in self.events() if e["type"] == "ask"], [])
+            st = self.status()[-1]
+            self.assertEqual((st["status"], st["answer"]["behavior"], st["answer"]["cardless"]), ("answer", "deny", True))
+            self.assertIn("talkto", st["answer"]["message"])
+            self.ask("permission")
+        finally:
+            B.cardless_session = saved
+        self.assertEqual([e["kind"] for e in self.events() if e["type"] == "ask"], ["permission"])
+
+    def test_helper_is_cardless_only_under_a_lead_of_the_same_tier_or_above(self):
+        saved = B.spawn_parent_of, B.ties_of, B.spawn_kind_of
+        kinds = {"me": "devbox", "up": "root", "same": "mail", "down": "ssh", "host": None}
+        B.spawn_parent_of = lambda sid: None
+        B.spawn_kind_of = lambda sid: kinds.get(sid)
+        try:
+            for lead, want in (("up", True), ("same", True), ("host", True)):
+                B.ties_of = lambda sid, lead=lead: [{"session": lead, "role": "lead"}]
+                self.assertEqual(B.cardless_session("me"), want, lead)
+            B.ties_of = lambda sid: [{"session": "me", "role": "lead"}]
+            self.assertFalse(B.cardless_session("up"))     # a root chat made a devbox chat's 協力
+            self.assertFalse(B.cardless_session("host"))
+            B.ties_of = lambda sid: [{"session": "up", "role": "parent"}]
+            self.assertTrue(B.cardless_session("me"))
+            B.spawn_parent_of = lambda sid: {"parent": "x"}
+            B.ties_of = lambda sid: []
+            self.assertTrue(B.cardless_session("up"))     # a 子 stays one
+            self.assertNotIn("あなたは担当・親", B.tie_note("lead", "up", "me"))
+            self.assertIn("あなたは担当・親", B.tie_note("lead", "me", "up"))
+        finally:
+            B.spawn_parent_of, B.ties_of, B.spawn_kind_of = saved
+
+    def test_session_with_no_lead_or_parent_still_gets_its_card(self):
+        self.assertFalse(B.cardless_session(self.sid))
+        self.ask()
+        self.assertEqual([e["kind"] for e in self.events() if e["type"] == "ask"], ["question"])
+
+    def test_detail_card_is_not_allowed_by_a_page_that_did_not_show_it(self):
+        # an old tab shows the cut summary only: its allow is refused; a deny and a page that showed it are fine
+        self.ask("permission-detail", tool="apply_patch", terminal=False, can_session=False,
+                 summary="cut…", detail="the whole patch")
+        with self.assertRaises(ValueError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow"}})
+        with self.assertRaises(ValueError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow", "detail_shown": "yes"}})
+        self.assertEqual(page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow", "detail_shown": True}}), "許可")
+
+    def test_detail_card_deny_needs_no_mark(self):
+        self.ask("permission-detail", tool="apply_patch", terminal=False, can_session=False,
+                 summary="cut…", detail="the whole patch")
+        self.assertEqual(page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "deny"}}), "拒否")
+
     def test_parse_lines(self):
         lines = [json.dumps({"id": "ask-1", "ask": {"kind": "question"}}).encode(),
                  json.dumps({"ask_done": "ask-1", "how": "terminal"}).encode(),
@@ -128,6 +246,150 @@ class BackendAskTest(unittest.TestCase):
         with self.assertRaises(LookupError):
             page_answer(self.sid, {"ask_id": "ask-1", "answer": {"terminal": True}})
 
+    def test_answered_only_once_the_hook_has_handed_it_to_claude(self):
+        # the deployment notes (2026-11-29, the user):
+        # a hook that reports: 届いた・Claude 待ち until its ask_done "phone".
+        self.ask(reports=True)
+        text = page_answer(self.sid, {"ask_id": "ask-1", "answer": {"answers": {"Tea or coffee?": "Coffee"}}})
+        self.assertEqual(text, "Coffee")
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_sent"])
+        self.assertEqual(self.events()[-1]["text"], "Coffee")
+        # The first answer is already with the hook. Neither another browser
+        # nor a backend restart can replace it.
+        for restart in (False, True):
+            if restart:
+                self.restart()
+            with self.assertRaises(LookupError):
+                page_answer(self.sid, {"ask_id": "ask-1", "answer": {"answers": {"Tea or coffee?": "Tea"}}})
+        self.assertEqual(len(self.status()), 1)
+        self.assertTrue(B._asks_open(self.sid))          # talktos still wait
+        B._relay_talkto_items(self.sid, self.talkto, B._parse_talkto_lines(
+            [json.dumps({"ask_done": "ask-1", "how": "phone"}).encode()]))
+        done = self.events()[-1]
+        self.assertEqual((done["type"], done["how"], done["text"]), ("ask_done", "phone", "Coffee"))
+        B.ask_close(self.sid, "ask-1", "phone")          # once
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_sent", "ask_done"])
+
+    def test_an_answer_no_hook_takes_closes_the_card(self):
+        B.ASK_TAKE_WAIT = 0.2
+        self.ask(reports=True)
+        body = {"ask_id": "ask-1", "answer": {"answers": {"Tea or coffee?": "Coffee"}}}
+        page_answer(self.sid, body)
+        time.sleep(0.6)
+        last = self.events()[-1]
+        self.assertEqual((last["type"], last["how"]), ("ask_done", "unused"))
+        self.assertIsNone(B._ask_find(self.sid, "ask-1"))
+        self.assertIsNone(B._ask_sent_text(self.sid, "ask-1"))
+        with self.assertRaises(LookupError):
+            page_answer(self.sid, body)
+        self.assertEqual(len(self.status()), 1)
+
+    def test_stop_and_resume_keep_options_but_refuse_every_answer(self):
+        self.ask()
+        old = self.page()[0]
+        meta = B.load_meta(self.sid)
+        B._record_session_end(self.sid, meta)
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_orphan"])
+        resumed = dict(meta, stopped=False, alive=True, created_ts=time.time())
+        (self.root / self.sid / "meta.json").write_text(json.dumps(resumed))
+        self.restart()
+        shown = self.page()[0]
+        self.assertEqual(shown["questions"], old["questions"])
+        self.assertEqual(shown["orphan"], B.ASK_ORPHAN_NOTE)
+        self.assertNotIn("card_hash", shown)
+        self.assertFalse(B._asks_open(self.sid))
+        with patch.multiple(B, _wake_for_talkto=Mock(), _send_when_ready=Mock()):
+            for by in (None, "partner"):
+                for answer in ({"answers": {"Tea or coffee?": "Coffee"}},
+                               {"terminal": True}, {"dismiss": True}):
+                    with self.subTest(by=by, answer=answer), self.assertRaises(LookupError):
+                        B.ask_answer(self.sid, {"ask_id": "ask-1", "answer": answer,
+                                                "card_hash": old["card_hash"]}, by=by)
+            B._wake_for_talkto.assert_not_called()
+            B._send_when_ready.assert_not_called()
+        self.assertEqual(self.status(), [])
+
+    def test_a_legacy_open_card_in_a_stopped_session_is_disabled_on_attempt(self):
+        self.ask()
+        meta = B.load_meta(self.sid)
+        (self.root / self.sid / "meta.json").write_text(json.dumps(dict(meta, stopped=True)))
+        self.assertTrue(self.page()[0]["orphan"])
+        with self.assertRaises(LookupError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"answers": {"Tea or coffee?": "Coffee"}}})
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_orphan"])
+        self.assertEqual(self.status(), [])
+
+    def test_legacy_orphan_and_its_old_message_remain_inert_after_restart(self):
+        self.ask("permission")
+        old = self.page()[0]
+        with B._ask_lock:
+            B._ask_store_put(self.sid, "ask-1", orphan=True)
+        B.append_event(self.sid, {"type": "ask_orphan", "ask_id": "ask-1",
+                                  "text": "答えると、セッションを起こして答えを文として渡します"})
+        self.restart()
+        self.assertEqual(self.page()[0]["summary"], old["summary"])
+        self.assertEqual(self.page()[1]["text"], B.ASK_ORPHAN_NOTE)
+        with self.assertRaises(LookupError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow"},
+                                   "card_hash": old["card_hash"]})
+        self.assertEqual(self.status(), [])
+
+    def test_the_hooks_gone_closes_the_card_but_preserves_history(self):
+        self.ask()
+        B.ask_close(self.sid, "ask-1", "gone")
+        B.ask_close(self.sid, "ask-1", "phone")
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_orphan"])
+
+    def test_orphan_returns_410_for_owner_and_write_share(self):
+        import http.client
+        from http.server import ThreadingHTTPServer
+        import threading
+
+        self.ask()
+        old = self.page()[0]
+        B.ask_orphan(self.sid, old["ask_id"])
+        payload = json.dumps({"ask_id": old["ask_id"], "card_hash": old["card_hash"],
+                              "answer": {"answers": {"Tea or coffee?": "Coffee"}}})
+        with patch.multiple(B, _share_mode_of=lambda sid, user: "write",
+                            resolve_session_access=lambda sid, viewer: (B.load_meta(sid), None),
+                            _REQ=threading.local()), ThreadingHTTPServer(("127.0.0.1", 0), B.Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+            thread.start()
+            try:
+                for extra in ({}, {"X-Aiza-On-Behalf-Of": "partner1"}):
+                    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                    try:
+                        headers = {"Content-Type": "application/json", **extra}
+                        conn.request("POST", f"/sessions/{self.sid}/ask", payload, headers)
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 410, response.read())
+                    finally:
+                        conn.close()
+            finally:
+                server.shutdown()
+                thread.join(3)
+        self.assertEqual(self.status(), [])
+
+    def test_hook_timeout_is_distinct_from_stop(self):
+        self.ask()
+        B.ask_close(self.sid, "ask-1", "timeout")
+        self.assertEqual((self.events()[-1]["type"], self.events()[-1]["how"]), ("ask_done", "timeout"))
+        self.assertEqual(self.page()[0]["questions"], self.events()[0]["questions"])
+        with self.assertRaises(LookupError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"terminal": True}})
+        self.assertEqual(self.status(), [])
+
+    def test_the_hook_ended_by_the_terminal_after_the_page_answered_is_unused(self):
+        self.ask(reports=True)
+        page_answer(self.sid, {"ask_id": "ask-1", "answer": {"answers": {"Tea or coffee?": "Coffee"}}})
+        B.ask_close(self.sid, "ask-1", "terminal")
+        self.assertEqual(self.events()[-1]["how"], "unused")
+
+    def test_terminal_from_the_page_closes_at_once(self):
+        self.ask(reports=True)
+        page_answer(self.sid, {"ask_id": "ask-1", "answer": {"terminal": True}})
+        self.assertEqual([e["type"] for e in self.events()], ["ask", "ask_done"])
+
     def test_outside_the_sandbox_the_answer_needs_the_unlock_window(self):
         # A root session's hook drops an answer while its window is closed:
         # the page is told to unlock first, and nothing is answered meanwhile.
@@ -152,6 +414,17 @@ class BackendAskTest(unittest.TestCase):
         finally:
             B.require_unlock_if_outside_sandbox = orig
 
+    def test_email_answer_keeps_host_pin_out_of_status_and_ask_check(self):
+        self.ask("permission")
+        with patch.object(B, "spawn_kind_of", return_value="mail"), \
+             patch.object(B, "require_unlock_if_outside_sandbox", return_value="pin"), \
+             patch.object(B, "_window_still_authorized", return_value=True) as check:
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow"}})
+        check.assert_called_once_with("host", "pin")
+        self.assertEqual(self.status()[0]["answer"], {"behavior": "allow"})
+        record = json.loads((B.ASK_ANSWERS_DIR / f"{self.sid}.json").read_text())
+        self.assertEqual(record["ask-1"]["answer"], {"behavior": "allow"})
+
     def test_found_again_after_a_restart(self):
         # On the host: the card is found in events.jsonl and answered.
         meta = json.loads((self.root / self.sid / "meta.json").read_text())
@@ -159,14 +432,20 @@ class BackendAskTest(unittest.TestCase):
         B.load_meta = lambda sid: dict(meta, tmux_location="host")
         self.addCleanup(setattr, B, "load_meta", saved_meta)
         saved = B.require_unlock_if_outside_sandbox
-        B.require_unlock_if_outside_sandbox = lambda loc: None
+        B.require_unlock_if_outside_sandbox = lambda loc: "g1"
         self.addCleanup(setattr, B, "require_unlock_if_outside_sandbox", saved)
+        saved_authz = B._window_still_authorized
+        B._window_still_authorized = lambda tier, gen: tier == "host" and gen == "g1"
+        self.addCleanup(setattr, B, "_window_still_authorized", saved_authz)
         self.ask("permission")
         B._ask_open = {}
         B._ask_seen = {}
         self.assertEqual(page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow", "session": True}}),
-                         "このセッション中は許可")
-        self.assertEqual(self.status()[0]["answer"], {"behavior": "allow", "session": True})
+                         "このチャット中は許可")
+        self.assertEqual(self.status()[0]["answer"], {"behavior": "allow", "session": True,
+                                                       "unlock_generation": "g1",
+                                                       "_unlock_generation_required": True,
+                                                       "_unlock_generation_source": "browser"})
 
     def restart(self):
         B._ask_open = {}
@@ -182,7 +461,7 @@ class BackendAskTest(unittest.TestCase):
         rec = json.loads((B.ASK_ANSWERS_DIR / f"{self.sid}.json").read_text())
         self.assertEqual(rec["ask-1"], {"answer": {"behavior": "allow"}, "ask_hash": B._ask_hash(body)})
         kept = json.loads((B.ASK_ANSWERS_DIR / f"{self.sid}.open.json").read_text())
-        self.assertEqual(kept, {"ask-1": {"hash": B._ask_hash(body)}})     # over: only the id stays
+        self.assertEqual(kept, {"ask-1": {"hash": B._ask_hash(body), "closed": "phone"}})
         self.assertEqual(oct((B.ASK_ANSWERS_DIR / f"{self.sid}.open.json").stat().st_mode & 0o777), "0o600")
         # ...and the id is still refused after one more restart.
         self.restart()
@@ -197,7 +476,7 @@ class BackendAskTest(unittest.TestCase):
         return B.events_page(self.sid)[0]
 
     def test_the_page_shows_the_hosts_card_not_the_log(self):
-        # 漏洩対策 N1: events.jsonl is the box's to write. The page gets the
+        # 漏洩対策: events.jsonl is the box's to write. The page gets the
         # card aiza made, with its hash, while the card is open -- before a
         # restart and after it.
         body = self.ask("permission")
@@ -220,7 +499,7 @@ class BackendAskTest(unittest.TestCase):
         self.assertEqual(rec["ask-1"], {"answer": {"behavior": "allow"}, "ask_hash": B._ask_hash(body)})
 
     def test_a_field_added_in_the_log_changes_nothing(self):
-        # 漏洩対策 N1: a gate_out written into the box's card skips none of
+        # 漏洩対策: a gate_out written into the box's card skips none of
         # its checks (the kind and gate_out are the host's).
         self.ask("permission")
         self.rewrite_log('"kind": "permission"', '"kind": "permission", "gate_out": "o000000000001", "card_hash": "x"')
@@ -241,7 +520,7 @@ class BackendAskTest(unittest.TestCase):
         self.assertNotIn("card_hash", ev)
 
     def test_a_broken_record_makes_no_card(self):
-        # 漏洩対策 N3: never written over (it holds the ids to refuse).
+        # 漏洩対策: never written over (it holds the ids to refuse).
         B.ASK_ANSWERS_DIR.mkdir(parents=True)
         path = B.ASK_ANSWERS_DIR / f"{self.sid}.open.json"
         path.write_text("{broken")
@@ -250,16 +529,17 @@ class BackendAskTest(unittest.TestCase):
         self.assertEqual(path.read_text(), "{broken")
         self.assertEqual([e for e in self.events() if e["type"] == "ask"], [])
 
-    def test_a_containers_card_kept_nowhere_goes_to_the_terminal(self):
+    def test_a_containers_card_kept_nowhere_rejects_answers(self):
         # Made before the host kept cards, or the host's file lost.
         self.ask("permission")
         self.restart()
         (B.ASK_ANSWERS_DIR / f"{self.sid}.open.json").unlink()
-        self.assertEqual(page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow"}}), "端末で答える")
-        self.assertEqual(self.status()[0]["answer"], {"terminal": True})
+        with self.assertRaises(LookupError):
+            page_answer(self.sid, {"ask_id": "ask-1", "answer": {"behavior": "allow"}})
+        self.assertEqual(self.status(), [])
 
     def test_the_same_id_again_is_refused(self):
-        # 漏洩対策 K1: a line added (or one changed) under an id already seen
+        # 漏洩対策: a line added (or one changed) under an id already seen
         # makes no second card and never replaces the shown one.
         body = self.ask("permission")
         B.ask_hook(self.sid, self.talkto, "ask-1", dict(body, summary="ls"))
@@ -296,7 +576,7 @@ class BackendAskTest(unittest.TestCase):
         saved_meta, B.load_meta = B.load_meta, metas.get
         self.addCleanup(setattr, B, "load_meta", saved_meta)
         self.assertEqual(B.ask_check("devbox", q), {"ok": True, "answer": {"behavior": "allow"}})
-        # 漏洩対策 K1: only for the request the card was made from.
+        # 漏洩対策: only for the request the card was made from.
         for other in (H.ask_hash(dict(body, summary="ls")), None, ""):
             self.assertEqual(B.ask_check("devbox", dict(q, ask_hash=other)), {"ok": True, "answer": None})
         self.assertFalse(B.ask_check("mail", q)["ok"])                       # the Email box asks for a devbox session
@@ -398,6 +678,49 @@ class BackendAskTest(unittest.TestCase):
         self.assertEqual(self.events()[-1]["how"], "terminal")
         self.assertEqual(B._ask_open, {})
 
+    def test_codex_async_card_outlives_the_stop_and_the_next_input_closes_it(self):
+        """request_user_input_async: Codex's turn ends at once by design; its card (later) stays for the answer."""
+        saved = B.threading.Timer
+
+        class Timer:
+            def __init__(s, *a):
+                pass
+
+            def start(s):
+                pass
+        B.threading.Timer = Timer
+        try:
+            self.ask("question", later=True)
+            B.task_hook(self.sid, {"hook_event_name": "Stop", "session_id": CONV, "last_assistant_message": "async"})
+        finally:
+            B.threading.Timer = saved
+        self.assertEqual(list(B._ask_open[self.sid]), ["ask-1"])
+        self.assertTrue(B._ask_open[self.sid]["ask-1"]["later"])
+        self.assertEqual(B._ask_open_later(self.sid), ["ask-1"])
+        B._ask_close_later(self.sid)
+        self.assertEqual(self.events()[-1]["how"], "terminal")
+        self.assertEqual(B._ask_open, {})
+
+    def test_chat_send_closes_later_cards_only_after_it_was_sent(self):
+        self.ask("question", later=True)
+        saved = B.chat_write
+        try:
+            def refuse(sid, obj):
+                raise B.ChatNotSent("window closed")
+            B.chat_write = refuse
+            with self.assertRaises(RuntimeError):
+                B.chat_send(self.sid, "hi")
+            self.assertEqual(B._ask_open_later(self.sid), ["ask-1"])    # not sent: the card stays
+            B.chat_write = lambda sid, obj: None
+            B.chat_send(self.sid, "hi")
+        finally:
+            B.chat_write = saved
+        self.assertEqual(B._ask_open_later(self.sid), [])
+
+    def test_a_card_without_later_is_not_later(self):
+        self.ask("question")
+        self.assertEqual(B._ask_open_later(self.sid), [])
+
 
 class HookOutputTest(unittest.TestCase):
     def test_question_answers(self):
@@ -408,6 +731,17 @@ class HookOutputTest(unittest.TestCase):
         out = H.output("pre", payload, {"answers": {"Tea or coffee?": "Tea"}})
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["questions"], QUESTION["questions"])
+
+    def test_previews_kept_and_any_answer_goes_as_given(self):
+        # 2026-12-05: a card with previews, and a pick with its その他 words, both reach Claude as answers
+        inp = {"questions": [{"question": "形は", "header": "形", "multiSelect": False,
+                              "options": [{"label": f"案{k}", "description": "d", "preview": f"[{k}]"} for k in range(4)]}]}
+        self.assertEqual([o["preview"] for o in H.questions(inp)[0]["options"]], ["[0]", "[1]", "[2]", "[3]"])
+        for mode in ("perm", "pre"):
+            out = H.output(mode, {"tool_input": inp}, {"answers": {"形は": "案2 — 注: 色は青"}})["hookSpecificOutput"]
+            d = out.get("decision") or {"behavior": out["permissionDecision"], "updatedInput": out["updatedInput"]}
+            self.assertEqual((d["behavior"], d["updatedInput"]["answers"]), ("allow", {"形は": "案2 — 注: 色は青"}))
+            self.assertEqual(d["updatedInput"]["questions"], inp["questions"])
 
     def test_session_allow_never_changes_the_mode(self):
         payload = {"permission_suggestions": [
@@ -460,13 +794,15 @@ class HookRunTest(unittest.TestCase):
         import io
         for f in (self.talkto, self.dir / "talkto_status.jsonl"):   # a second run in one test starts afresh
             f.unlink(missing_ok=True)
+        if isinstance(answer, dict) and not container and answer.get("terminal") is not True:
+            answer = {"_unlock_generation_source": "browser", "unlock_generation": "current", **answer}
         saved = (H._th.read_payload, H._th.nested, H.signal.signal, H.root_window_open, os.environ.get("AIZA_TALKTO"),
                  H.in_container, H.backend_answer)
         H._th.read_payload = lambda: payload
         H._th.nested = lambda: False
         H.signal.signal = lambda *a: None
         self.windows = []
-        H.root_window_open = lambda _t, tiers=("root",): self.windows.append(tiers) or window
+        H.root_window_open = lambda _t, tiers=("root",), **_kw: self.windows.append(tiers) or window
         H.in_container = lambda: container
         self.checked = []
         self.hashes = []
@@ -479,7 +815,7 @@ class HookRunTest(unittest.TestCase):
         def go():
             with contextlib.redirect_stdout(buf):
                 H.main()
-        t = threading.Thread(target=go)
+        t = threading.Thread(target=go, daemon=True)      # the hook waits without a limit
         try:
             t.start()
             req = None
@@ -517,20 +853,38 @@ class HookRunTest(unittest.TestCase):
     def test_a_question_asked_again_after_the_page_answered_gets_that_answer(self):
         # 2026-11-27: Claude Code asked again (PermissionRequest) after the
         # PreToolUse allow with the answers; the second card's answer was lost.
-        pre = {"tool_name": "AskUserQuestion", "tool_input": QUESTION, "permission_mode": "bypassPermissions",
-               "session_id": CONV, "hook_event_name": "PreToolUse"}
-        self.run_hook("pre", pre, {"answers": {"Tea or coffee?": "Green tea, please"}})
-        perm = dict(pre, hook_event_name="PermissionRequest")
+        # 2026-11-29: the PermissionRequest's tool_input carries the answers
+        # (and no tool_use_id), so the payloads are the recorded shapes.
+        given = {"Tea or coffee?": "Green tea, please"}
+        pre = shaped("pre", QUESTION, permission_mode="bypassPermissions", session_id=CONV)
+        self.run_hook("pre", pre, {"answers": given})
+        perm = shaped("perm", perm_input(QUESTION, given), permission_mode="bypassPermissions", session_id=CONV)
+        self.assertNotEqual(perm["tool_input"], pre["tool_input"])
         req, out = self.run_hook("perm", perm, None, status="none")
         self.assertIsNone(req)                          # no second card
         res = json.loads(out)["hookSpecificOutput"]["decision"]
-        self.assertEqual(res["updatedInput"]["answers"], {"Tea or coffee?": "Green tea, please"})
+        self.assertEqual(res["updatedInput"]["answers"], given)
         # used once; another question is not given it
-        other = dict(perm, tool_input={"questions": [dict(QUESTION["questions"][0], question="Milk?")]})
+        milk = {"questions": [dict(QUESTION["questions"][0], question="Milk?")]}
+        other = shaped("perm", perm_input(milk, {"Milk?": "x"}), permission_mode="bypassPermissions", session_id=CONV)
         self.run_hook("pre", pre, {"answers": {"Tea or coffee?": "Tea"}})
         req, out = self.run_hook("perm", other, {"answers": {"Milk?": "Yes"}})
         self.assertIsNotNone(req)
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["decision"]["updatedInput"]["answers"], {"Milk?": "Yes"})
+        # nor another conversation's same question
+        self.run_hook("pre", pre, {"answers": given})
+        elsewhere = dict(perm, session_id="0e000000-0000-4000-8000-000000000001")
+        req, out = self.run_hook("perm", elsewhere, {"answers": {"Tea or coffee?": "Coffee"}})
+        self.assertIsNotNone(req)
+
+    def test_the_recorded_shapes_differ_where_the_key_must_not_look(self):
+        # What _given_key may use is what both payloads have unchanged:
+        # the conversation and the questions (not answers, not tool_use_id).
+        self.assertEqual(SHAPES["pre"]["tool_input"]["questions"], SHAPES["perm"]["tool_input"]["questions"])
+        self.assertIn("session_id", SHAPES["perm"])
+        given = {"Tea or coffee?": "Tea"}
+        self.assertEqual(H._given_key(shaped("pre", QUESTION, session_id=CONV)),
+                         H._given_key(shaped("perm", perm_input(QUESTION, given), session_id=CONV)))
 
     def test_pre_leaves_other_modes_to_permission_request(self):
         payload = {"tool_name": "AskUserQuestion", "tool_input": QUESTION, "permission_mode": "default"}
@@ -543,18 +897,95 @@ class HookRunTest(unittest.TestCase):
         req, out = self.run_hook("perm", payload, None, status="skip")
         self.assertEqual(out.strip(), "")
 
-    # Permission prompts in every session (2026-11-24, the user: devbox も
-    # カードを出す): an "allow" only where it can be trusted.
+    # Permission prompts in every session (2026-11-24, the user): an "allow" only where it can be trusted.
     BASH = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "auto"}
+
+    def test_protected_hook_requires_a_pinned_browser_generation(self):
+        import contextlib
+        import io
+        saved = H.root_window_open, H.in_container
+        H.root_window_open = lambda *a, **kw: kw.get("generation") == "live"
+        H.in_container = lambda: False
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                               {"behavior": "allow"}))
+            self.assertEqual(out.getvalue(), "")
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                               {"behavior": "deny", "_unlock_generation_source": "browser",
+                                                "unlock_generation": "old"}))
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                              {"behavior": "allow", "_unlock_generation_source": "browser",
+                                               "unlock_generation": "live"}))
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                               {"behavior": "allow", "_unlock_generation_source": "internal"}))
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                              {"behavior": "allow", "_unlock_generation_source": "internal",
+                                               "unlock_generation": "live"}))
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                               {"behavior": "allow", "_unlock_generation_source": "terminal"}))
+            self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["hookSpecificOutput"]["decision"]["behavior"], "allow")
+        finally:
+            H.root_window_open, H.in_container = saved
+
+    def test_cardless_question_deny_needs_no_unlock_but_a_permission_deny_does(self):
+        import contextlib
+        import io
+        saved = H.root_window_open, H.in_container
+        H.root_window_open = lambda *a, **kw: False
+        H.in_container = lambda: False
+        q = {"tool_name": "AskUserQuestion", "tool_input": QUESTION, "permission_mode": "default"}
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(H.emit_answer(str(self.talkto), "perm", q,
+                                              {"behavior": "deny", "message": "x", "cardless": True}, None, True))
+            d = json.loads(out.getvalue())["hookSpecificOutput"]["decision"]
+            self.assertEqual((d["behavior"], d["message"]), ("deny", H.CARDLESS_DENY))   # not the file's "x"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(H.emit_answer(str(self.talkto), "perm", self.BASH,
+                                               {"behavior": "deny", "message": "x", "cardless": True}))
+        finally:
+            H.root_window_open, H.in_container = saved
 
     @unittest.skipIf(os.geteuid() == 0, "as root, root's own window is checked")
     def test_on_the_host_an_allow_needs_the_hosts_unlock_window(self):
         req, out = self.run_hook("perm", self.BASH, {"behavior": "allow"})
         self.assertEqual((req["ask"]["kind"], req["ask"]["summary"]), ("permission", "ls"))
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["decision"], {"behavior": "allow"})
-        self.assertEqual(self.windows, [("host", "root")])
+        self.assertEqual(self.windows, [("host",)])
         req, out = self.run_hook("perm", self.BASH, {"behavior": "allow"}, window=False)
         self.assertEqual(out, "")                       # left to the terminal
+
+    @unittest.skipIf(os.geteuid() == 0, "host user hook")
+    def test_host_hook_rejects_forged_share_answer_row(self):
+        req, out = self.run_hook("perm", self.BASH, {
+            "behavior": "allow", "_unlock_generation_source": "share",
+            "unlock_generation": "current"}, window=False)
+        self.assertEqual(out, "")
+        self.assertEqual(self.reported(), [(req["id"], "unused")])
+
+    def reported(self):
+        lines = [json.loads(l) for l in self.talkto.read_text().splitlines()]
+        return [(l["ask_done"], l["how"]) for l in lines if "ask_done" in l]
+
+    @unittest.skipIf(os.geteuid() == 0, "as root, root's own window is checked")
+    def test_the_hook_says_whether_claude_was_given_the_answer(self):
+        # the deployment notes: "phone" once printed for Claude, "unused" when not.
+        req, out = self.run_hook("perm", self.BASH, {"behavior": "allow"})
+        self.assertIs(req["ask"]["reports"], True)
+        self.assertEqual(self.reported(), [(req["id"], "phone")])
+        req, out = self.run_hook("perm", self.BASH, {"behavior": "allow"}, window=False)
+        self.assertEqual(out, "")
+        self.assertEqual(self.reported(), [(req["id"], "unused")])
+        req, out = self.run_hook("perm", self.BASH, {"terminal": True})
+        self.assertEqual(self.reported(), [])            # 端末で答える: the backend closed it
 
     @unittest.skipIf(os.geteuid() == 0, "as root, root's own window is checked")
     def test_in_a_container_an_allow_is_what_the_backend_recorded(self):
@@ -600,6 +1031,7 @@ class OldNameTest(unittest.TestCase):
             talk = Path(d) / "talkto"
             talk.touch()
             env = dict(os.environ, AIZA_TALKTO=str(talk), AIZA_SESSION_ID="aaaaaaaaaaaa")
+            env.pop("AIZA_RULE_SYS", None)   # run from an AI座 session: the rule is in its system prompt and the hook stays quiet
             task = ROOT / "bin" / "aiza-task-hook"
             run = lambda path, arg: subprocess.run([sys.executable, str(path), arg], input=json.dumps(
                 {"session_id": "s", "hook_event_name": "SessionStart", "tool_name": "Bash", "tool_input": {}}),
@@ -636,6 +1068,15 @@ class ToolLineTest(unittest.TestCase):
         for (name, inp), want in cases:
             self.assertEqual(B._tool_line(name, inp), want)
 
+    def test_a_talkto_send_has_no_tool_line(self):
+        # its talkto_sent line says it whole; the tool's line only showed its head (2026-12-11)
+        for cmd in ['talkto --to 69d715c4aa5a --node n1 "$(cat <<\'EOF\'\n長い文\nEOF\n)"', "talkto 'x'",
+                    "/opt/sandbox-shared/tools/bin/talkto --to a b", "X=1 talkto --to a b"]:
+            self.assertIsNone(B._tool_line("Bash", {"command": cmd, "description": "Report to the lead"}), cmd)
+        self.assertEqual(B._tool_line("Bash", {"command": "talkto --list"}), "Bash: talkto --list")
+        self.assertEqual(B._tool_line("Bash", {"command": "talktool x"}), "Bash: talktool x")
+        self.assertEqual(B._tool_line("Bash", {"command": "echo talkto"}), "Bash: echo talkto")
+
     def test_secrets_masked_and_cut(self):
         line = B._tool_line("Bash", {"command": "curl -H 'Authorization: Bearer " + "a1B2" * 12 + "' https://x"})
         self.assertNotIn("a1B2a1B2", line)
@@ -662,15 +1103,16 @@ class AutoDeniedTest(unittest.TestCase):
 
     def setUp(self):
         self.pushed = []
-        self.saved = (B.send_push_notification, B.load_meta, B.task_user_turn, B._take_pending_user)
-        B.send_push_notification = lambda sid, msg: self.pushed.append((sid, msg)) or True
+        self.saved = (B.send_push_notification, B.load_meta, B.task_user_turn, B._take_pending_user, B.push_later)
+        B.send_push_notification = lambda sid, msg, **kw: self.pushed.append((sid, msg)) or True
+        B.push_later = lambda sid, msg, kind=None: self.pushed.append((sid, msg))   # it waits 10 minutes (B9)
         B.load_meta = lambda sid: {"label": "root作業"}
         B.task_user_turn = lambda sid, ts: None
         B._take_pending_user = lambda sid, text: []
         B._auto_denied_turn.clear()
 
     def tearDown(self):
-        (B.send_push_notification, B.load_meta, B.task_user_turn, B._take_pending_user) = self.saved
+        (B.send_push_notification, B.load_meta, B.task_user_turn, B._take_pending_user, B.push_later) = self.saved
 
     def use(self, tid, cmd):
         return {"type": "assistant", "message": {"content": [
@@ -690,8 +1132,8 @@ class AutoDeniedTest(unittest.TestCase):
                                   {"type": "tool", "text": "Bash: ssh x", "denied": "Remote Shell Writes"}])
         self.assertNotIn("continue", json.dumps(events))     # only the category, never the rest
         B._auto_denied_push("aaaaaaaaaaaa")
-        # 漏洩対策 K2: the count and the first reason only, never the command.
-        self.assertEqual(self.pushed, [("aaaaaaaaaaaa", "root作業: Auto モードで断られた操作 2 件(Destructive or Unwanted Actions)")])
+        # 漏洩対策: the count and the first reason only, never the command.
+        self.assertEqual(self.pushed, [("aaaaaaaaaaaa", "自動確認で止められた操作 2 件(Destructive or Unwanted Actions)")])
         B._auto_denied_push("aaaaaaaaaaaa")
         self.assertEqual(len(self.pushed), 1)
 
@@ -750,3 +1192,28 @@ class CodexShellResumeTest(unittest.TestCase):
         self.assertEqual(B._codex_conv_of("cccccccccc01"), "01a1d929-2b9a-78a0-9c4a-58bef5d620c3")
         p.write_text(json.dumps({"session_id": "../../x"}))
         self.assertIsNone(B._codex_conv_of("cccccccccc01"))
+
+
+class StatusTrimTest(unittest.TestCase):
+    """The backend rewrites talkto_status.jsonl with its newest lines past
+    64 KB; the page's answer then can start before where the hook began to
+    read. The hook reads the whole file (2026-12-01, lead's card: answered on
+    the page, never reached Claude)."""
+
+    setUp = HookRunTest.setUp
+    tearDown = HookRunTest.tearDown
+
+    def test_an_answer_moved_before_the_start_by_a_trim_is_found(self):
+        status = self.dir / "talkto_status.jsonl"
+        filler = [json.dumps({"id": f"x{i:04d}", "status": "ok", "msg": "m" * 600}) for i in range(110)]
+        status.write_text("\n".join(filler) + "\n")
+        status.chmod(0o600)
+        pos = H.status_size(str(self.talkto))
+        answer = json.dumps({"id": "ask-0123456789abcdef", "status": "answer", "answer": {"answers": {"q": "a" * 900}}})
+        # the backend's trim: the newest lines only, the answer last, the file still longer than `pos`
+        kept = filler[-109:] + [answer]
+        status.write_text("\n".join(kept) + "\n")
+        self.assertLess(status.read_text().index(answer), pos)
+        self.assertGreaterEqual(status.stat().st_size, pos)
+        got, _ = H.read_status(str(self.talkto), "ask-0123456789abcdef", pos)
+        self.assertEqual(got, {"answers": {"q": "a" * 900}})

@@ -41,7 +41,7 @@ def main(argv):
     elif argv[0] in ("-h", "--help", "-help", "help"):
         print(HELP, end="")
         return 0
-    elif argv[0] in ("use", "claim"):
+    elif argv[0] in ("use", "claim"):   # claim/release: the old names, the same (B#23)
         if len(argv) < 2:
             print('aiza-board: 機械の名前がありません(aiza-board use <機械> "<すること>")', file=sys.stderr)
             return 2

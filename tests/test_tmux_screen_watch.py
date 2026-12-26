@@ -69,10 +69,15 @@ class ScreenWatchTest(unittest.TestCase):
             "tmux_exec": lambda location, args: self.tmux_calls.append(args),
             "_start_screen_pipe": lambda *a: False,          # no pipe: capture every poll
             "_screen_log_path": lambda *a: None,
+            "chat_is": lambda sid: False,
             "push_ephemeral": lambda sid, ev: self.screens.append(ev["text"]),
             "delete_session": lambda sid: self.deleted.append(sid),
             "_latest_screen": {}, "_screen_backlog": {}, "_screen_waiting": {},
             "_claude_foreground": {}, "_codex_rollout_active": {},
+            # ids another test made as the host's (session_dir's _host_ids) are not looked for in other
+            # trees: an id of this test's that another test used (dddd00000001...) would find no meta, and
+            # its watcher end at once (the whole run's failure since 12/08)
+            "_host_ids": set(),
         }
         self.saved = {n: getattr(B, n) for n in stubs}
         for n, v in stubs.items():
@@ -213,17 +218,61 @@ class ScreenWatchTest(unittest.TestCase):
         self.ended()
         self.assertEqual(self.chat()[-1], ("session_ended", 7))
 
+    def mail_end_event(self):
+        path = self.root / self.sid / "events.jsonl"
+        return next(e for e in map(json.loads, path.read_text().splitlines()) if e["type"] == "session_ended")
+
+    def test_mail_pane_measured_zero_is_preserved_without_exposing_source_to_share(self):
+        self.start(preset="mail-tui", tmux_location="host")
+        self.pane.dead, self.pane.status = True, "0"
+        self.ended()
+        event = self.mail_end_event()
+        self.assertEqual((event["exit_status"], event["exit_status_source"]), (0, "tmux"))
+        self.assertEqual(B.event_for_viewer(self.sid, event, None), event)
+        self.assertEqual(B.event_for_viewer(self.sid, event, "viewer"),
+                         {k: v for k, v in event.items() if k != "exit_status_source"})
+
+    def test_mail_pane_unavailable_status_keeps_the_wait_and_fallback(self):
+        self.start(preset="mail-tui", tmux_location="host")
+        self.pane.dead = True
+        self.wait()
+        self.assertTrue(self.thread.is_alive())
+        self.clock.ahead += 3
+        self.ended()
+        event = self.mail_end_event()
+        self.assertEqual((event["exit_status"], event["exit_status_source"]), (0, "unavailable"))
+
+    def test_mail_pane_screen_status_does_not_claim_mismatched_tmux_status(self):
+        self.start(preset="mail-tui", tmux_location="host")
+        self.pane.status = "143"
+        self.pane.lines = ["Pane is dead (status 0)"]
+        self.pane.dead = True
+        self.ended()
+        event = self.mail_end_event()
+        self.assertEqual((event["exit_status"], event["exit_status_source"]), (0, "screen"))
+
     def test_a_finished_login_session_is_deleted(self):
         self.pane.lines = ["login"]
-        self.start(preset="claude-login")
+        self.start(created_ts=time.time() - 60, preset="claude-login")
         self.pane.lines = ["login", "Pane is dead (status 0)"]
         self.ended()
         self.assertEqual(self.deleted, [self.sid])
+
+    def test_a_login_over_at_once_stays_to_say_why(self):
+        self.pane.lines = ["login"]
+        self.start(created_ts=time.time() - 1, preset="claude-login")
+        self.pane.lines = ["login", "Pane is dead (status 0)"]
+        self.ended()
+        self.assertEqual(self.deleted, [])
 
     def test_the_tmux_session_gone_ends_it(self):
         self.pane.lines = ["x"]
         self.start()
         self.pane.alive = False
+        # gone only when tmux answers without it twice in a row, 5 s apart (one answer may be a busy server's)
+        self.clock.ahead += 6
+        time.sleep(1)
+        self.assertTrue(self.thread.is_alive())
         self.clock.ahead += 6
         self.ended()
         self.assertEqual(self.chat()[-1], ("session_ended", None))

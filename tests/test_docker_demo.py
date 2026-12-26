@@ -33,7 +33,8 @@ class DemoLoginTest(unittest.TestCase):
         G.SESSION_STORE_PATH, G.SESSION_STORE_LOCK_PATH = self.store, self.store.with_name(".lock")
         G.COOKIE_SECRET_FILE = str(self.secret)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -138,3 +139,87 @@ class SandboxStandInTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostIsSandboxTest(unittest.TestCase):
+    """The Docker version's backend (AIZA_HOST_IS_SANDBOX=1, docker/entrypoint.sh): "host" -- the
+    Email box's sessions, its Claude login -- is this same container, so no passkey window for it;
+    "root" still needs one, and without the setting "host" does too (2026-11-29)."""
+
+    def test_host_needs_no_window_only_in_the_docker_version(self):
+        from test_shared_search import B
+        saved = B.HOST_IS_SANDBOX
+        self.addCleanup(setattr, B, "HOST_IS_SANDBOX", saved)
+        B.HOST_IS_SANDBOX = False
+        self.assertTrue(B._location_requires_unlock("host"))
+        B.HOST_IS_SANDBOX = True
+        self.assertFalse(B._location_requires_unlock("host"))
+        self.assertTrue(B._location_requires_unlock("root"))
+        self.assertFalse(B._location_requires_unlock("container"))
+
+    def test_only_the_docker_entrypoint_sets_it(self):
+        root = Path(__file__).resolve().parent.parent
+        self.assertIn("AIZA_HOST_IS_SANDBOX=1", (root / "docker/entrypoint.sh").read_text())
+        for p in [root / "bin/aiza-backend", *(root / "systemd").glob("*")]:
+            if p.is_file():
+                self.assertNotIn("AIZA_HOST_IS_SANDBOX=1", p.read_text(errors="replace"), p)
+
+
+class MailWithoutRelayTest(unittest.TestCase):
+    """The Email box's Claude where its relay is not installed: the Docker version
+    starts it with a screen, through its own `sandbox`; anywhere else it is refused (2026-12-26: docker/test.sh's
+    Email session was a 400)."""
+
+    def setUp(self):
+        import test_kind_place as K
+        self.B = B = K.B
+        K.KindPlaceTest.setUp(self)
+        self.addCleanup(K.KindPlaceTest.tearDown, self)
+        (self.mail / "work").mkdir()
+        preset = {"command": ["sandbox", "--claude", "--fg", "box", "mail", str(self.mail)], "location": "host", "width": 100}
+        p = mock.patch.multiple(B, MAIL_PRESETS={"mail-tui"}, TMUX_PRESETS={**B.TMUX_PRESETS, "mail-tui": preset},
+                                PRESETS={**B.PRESETS, "mail-tui": preset}, HOST_IS_SANDBOX=True,
+                                BOX_CHAT="/nonexistent/relay", BOX_CHAT_FILTER="/nonexistent/filter",
+                                CHAT_RECORD=self.root / "records", _chat_rec=None,
+                                resolve_mail_workdir=lambda cwd: str(self.mail / cwd) if cwd else None,
+                                list_sessions=lambda on_behalf_of=None: [])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_with_a_screen_through_the_docker_versions_sandbox(self):
+        meta = self.B.create_session("mail-tui", "x", cwd="work")
+        self.assertFalse(meta.get("chat"))
+        self.assertFalse(self.B.chat_is(meta["id"]))
+        a = next(a for _, a in self.calls if a[0] == "respawn-pane")
+        cmd = a[a.index("--") + 1:]
+        self.assertNotIn("--chat", cmd)
+        # what the pane runs, with a `claude` that says where it is and what it was given
+        bin_ = self.root / "bin"
+        bin_.mkdir()
+        (bin_ / "sandbox").symlink_to(SANDBOX)
+        (bin_ / "claude").write_text('#!/bin/sh\necho "claude|$PWD|$HOME|$*"\n')
+        (bin_ / "claude").chmod(0o755)
+        r = subprocess.run(cmd[cmd.index("sandbox"):], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL,
+                           env={"HOME": str(self.root), "PATH": f"{bin_}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        name, cwd, home, args = r.stdout.strip().split("|")
+        self.assertEqual((name, os.path.realpath(cwd), os.path.realpath(home)),
+                         ("claude", os.path.realpath(self.mail / "work"), os.path.realpath(self.mail)))
+        self.assertIn(f"--session-id {meta['claude_session_id']}", args)
+
+    def test_one_that_asks_for_a_chat_is_told_there_is_none_here(self):
+        # an extension that asks for 会話だけ first starts with a screen on these words
+        self.B._ext_chat_next()
+        with self.assertRaisesRegex(ValueError, "まだこのホストに入っていません"):
+            self.B.create_session("mail-tui", "x", cwd="work")
+        self.assertFalse(self.B.create_session("mail-tui", "x", cwd="work").get("chat"))
+
+    def test_refused_anywhere_else(self):
+        with mock.patch.object(self.B, "HOST_IS_SANDBOX", False):
+            with self.assertRaisesRegex(ValueError, "会話だけの中継が使えません"):
+                self.B.create_session("mail-tui", "x", cwd="work")
+        self.assertEqual(self.calls, [])
+
+    def test_a_relay_that_is_there_is_used(self):
+        with mock.patch.multiple(self.B, BOX_CHAT=__file__, BOX_CHAT_FILTER=__file__):
+            self.assertEqual(self.B._new_chat_preset("mail-tui"), ("mail-tui", True))

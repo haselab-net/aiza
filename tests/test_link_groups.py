@@ -5,6 +5,7 @@
     python3 -m unittest discover -s tests -v
 """
 import json
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,7 +31,7 @@ class LinkGroupTest(unittest.TestCase):
         B.LINKS_PATH = self.root / "links.json"
         B.session_dir = lambda sid: self.root / sid
         self.sent = []
-        B.send_message = lambda sid, text, submit=True, from_user=None: self.sent.append((sid, text))
+        B.send_message = lambda sid, text, submit=True, from_user=None, **kw: self.sent.append((sid, text))
         self.events = []
         B.append_event = lambda sid, ev: self.events.append((sid, ev))
         for sid, label in ((A, "aizaE"), (B2, "root"), (C, "devbox"), (D, "other")):
@@ -63,8 +64,7 @@ class LinkGroupTest(unittest.TestCase):
         rec = B.create_link(C, A)  # C joins A's link
         self.assertEqual(rec["members"], [A, B2, C])
         self.assertIsNone(rec["expires_ts"])  # keeps the link's own limit
-        # only the newcomer gets a turn (2026-11-25, the user via aiza3: 加わるたびに
-        #全員にアナウンスのターンが入る); the others see it in the chat and with talkto --list
+        # only the newcomer gets a turn (2026-11-25, the user via aiza3); the others see it in the chat and with talkto --list
         self.assertEqual([sid for sid, _ in self.sent], [C])
         self.assertIn("`talkto`", self.sent[0][1])
         self.assertTrue(all(any(s == m and "加わりました" in ev["text"] for s, ev in self.events) for m in (A, B2, C)))
@@ -72,10 +72,10 @@ class LinkGroupTest(unittest.TestCase):
         status, msg = B._relay_to_partner(A, to_all("こんにちは"))
         self.assertEqual(status, "delivered")
         self.assertEqual(sorted(s for s, _ in self.sent), [B2, C])
-        self.assertTrue(all(t.startswith("[🔗「aizaE」から] ") for _, t in self.sent))
+        self.assertTrue(all(t.startswith("[🔗 連携「aizaE」から] ") for _, t in self.sent))
 
     def test_a_stopped_session_can_be_linked_not_an_archived_one(self):
-        # 2026-11-20, the user: 停止してるセッションも talkto のリンクに加えられるように
+        # 2026-11-20, the user
         self.meta(C, stopped=True)
         rec = B.create_link(A, C, forever=True)
         self.assertEqual(rec["members"], [A, C])
@@ -116,7 +116,7 @@ class LinkGroupTest(unittest.TestCase):
         self.assertNotIn(B2, [s for s, _ in self.sent])
         self.meta(B2, stopped=False)
         note = B.link_resumed_note(B2)
-        self.assertEqual(note, "[AI座 セッション連携] 他のAIと`talkto`コマンドで通信できます。送り先は`--to 名前`、全員へは`--all`。")
+        self.assertEqual(note, "[AI座 つながり] 🔗 連携: ほかのAIと`talkto`で話せます。送り先は`--to ID`(`talkto --list`の行の頭)、全員へは`--all`。")
         self.assertIsNone(B.link_resumed_note(B2))  # once only
         self.meta(C, stopped=True)
         B.create_link(D, A)  # a newcomer is no news for a member already told
@@ -124,7 +124,7 @@ class LinkGroupTest(unittest.TestCase):
         self.assertIsNone(B.link_resumed_note(C))
 
     def test_stopped_member_is_resumed(self):
-        # 2026-11-18, the user: "talk to 先が止まってるときは自動再開させる仕組みを入れたい"
+        # 2026-11-18, the user
         B.create_link(A, B2)
         self.meta(B2, stopped=True, claude_session_id="c0ffee", cwd="/w", label="root")
         made, sent_later = [], []
@@ -150,8 +150,8 @@ class LinkGroupTest(unittest.TestCase):
         self.assertEqual(len(sent_later), 1)
         sid, text, who = sent_later[0]
         self.assertEqual(sid, B2)
-        self.assertTrue(text.endswith("起きて"))
-        self.assertNotIn("[AI座 セッション連携]", text)  # it was told when linked
+        self.assertTrue(text.endswith("起きて\n" + B.CONTACT_NOTE))
+        self.assertNotIn("[AI座 つながり]", text)  # it was told when linked
         # one with nothing to resume (a shell where claude never ran) is left stopped, and says so
         self.meta(B2, stopped=True, preset="shell", claude_session_id=None)
         status, msg = B._relay_to_partner(A, to_all("x"))
@@ -159,7 +159,7 @@ class LinkGroupTest(unittest.TestCase):
         self.assertIn("再開できない", msg)
 
     def test_host_resume_skips_the_window_only_for_a_resume(self):
-        # 2026-11-18, the user: "相手が root や mailboxでも再開させたい" "再開は問題ありません"
+        # 2026-11-18, the user
         saved = B._unlockd_call
         B._unlockd_call = lambda verb, **kw: {"ok": False}
         try:
@@ -200,9 +200,11 @@ class LinkGroupTest(unittest.TestCase):
         finally:
             for n, v in saved.items():
                 setattr(B, n, v)
-        self.assertEqual(status, "unlock")
+        # root resumes it and types the text in (the deployment notes, 2026-11-29)
+        self.assertEqual(status, "delivered")
         self.assertIn("root に再開を頼みました", msg)
         self.assertEqual(sorted(p.name for p in (self.root / "wake").iterdir()), [B2])
+        self.assertIn("root へ", json.loads((self.root / "wake" / B2).read_text())["text"])
         self.assertEqual(self.sent, [])
 
     def test_leave_and_dissolve(self):
@@ -214,7 +216,7 @@ class LinkGroupTest(unittest.TestCase):
         self.assertEqual(B.list_links(), [])
 
     def test_two_links_merge(self):
-        # 2026-11-25, the user via aiza3: グループ同士をつなぎたいときがある
+        # 2026-11-25, the user via aiza3
         import time
         B.create_link(A, B2, duration_sec=3600)
         self.meta(D, stopped=True)
@@ -222,18 +224,29 @@ class LinkGroupTest(unittest.TestCase):
         self.sent.clear()
         rec = B.create_link(A, C)
         self.assertEqual(rec["members"], [A, B2, C, D])
-        self.assertAlmostEqual(rec["expires_ts"], time.time() + 7200, delta=5)   # the longer one
+        # each pair its own (2026-12-10): the ones there before keep theirs, the new ones the time chosen
+        exp = {k: p["expires_ts"] for k, p in rec["pairs"].items()}
+        self.assertAlmostEqual(exp[B._pkey(A, B2)], time.time() + 3600, delta=5)
+        self.assertAlmostEqual(exp[B._pkey(C, D)], time.time() + 7200, delta=5)
+        for x in (A, B2):
+            for y in (C, D):
+                self.assertAlmostEqual(exp[B._pkey(x, y)], time.time() + B.DEFAULT_LINK_DURATION, delta=5)
         self.assertEqual(rec["untold"], [D])
         self.assertEqual(len(B.list_links()), 1)
         self.assertEqual(self.sent, [])                               # no turn for anyone
-        self.assertTrue(all(any(s == m and "まとめました" in ev["text"] for s, ev in self.events) for m in (A, B2, C, D)))
+        self.assertTrue(all(any(s == m and "2つの連携をつなぎました" in ev["text"] for s, ev in self.events) for m in (A, B2, C, D)))
         with self.assertRaises(ValueError):
             B.create_link(B2, D)                                      # now the same link
 
-    def test_merge_with_a_forever_link_is_forever(self):
-        B.create_link(A, B2, duration_sec=3600)
+    def test_merge_with_a_forever_link_keeps_the_time_chosen(self):
+        """The user's case (2026-12-10): two links joined for 3 hours had no limit at all after."""
+        B.create_link(A, B2, forever=True)
         B.create_link(C, D, forever=True)
-        self.assertIsNone(B.create_link(B2, D)["expires_ts"])
+        rec = B.create_link(B2, D, duration_sec=3 * 3600)
+        self.assertIsNone(rec["pairs"][B._pkey(A, B2)]["expires_ts"])
+        self.assertIsNone(rec["pairs"][B._pkey(C, D)]["expires_ts"])
+        self.assertAlmostEqual(rec["pairs"][B._pkey(A, C)]["expires_ts"], time.time() + 3 * 3600, delta=5)
+        self.assertEqual(rec["pairs"][B._pkey(B2, D)]["made"], "merge")
 
     def test_list(self):
         self.assertEqual(B.link_list_from_session(A)[0], "no_link")
@@ -248,11 +261,15 @@ class LinkGroupTest(unittest.TestCase):
         self.assertEqual(status, "list")
         self.assertEqual(self.sent, [])                               # sends nothing
         lines = msg.splitlines()
-        self.assertIn("3人", lines[0])
-        self.assertIn("自動では切れません", lines[0])
-        self.assertEqual(lines[1:], ["「root」 Claude・root・動いている",
-                                     "「devbox」 Codex・devbox・止まっている(talkto で再開することがあります)",
-                                     "「other」 シェル・devbox・動いている"])
+        self.assertIn("3件", lines[0])
+        self.assertIn("ID を --to に渡す", lines[0])
+        # the deployment notes (2026-11-30): the ID first, the name only beside it
+        # each one's own time (2026-12-06): B2 and A have none; C and D joined with the default
+        for row in lines[1:]:
+            self.assertRegex(row, r"・接続 \d{4}-\d\d-\d\d \d\d:\d\d:\d\d JST$")
+        self.assertEqual([r.split("・接続 ")[0] for r in lines[1:]], [f"{B2}  「root」 Claude・root・動いている・🔗 連携",
+                                     f"{C}  「devbox」 Codex・devbox・止まっている(talkto で再開することがあります)・🔗 連携(あと3時間で切れる)",
+                                     f"{D}  「other」 シェル・devbox・動いている・🔗 連携(あと3時間で切れる)"])
         self.assertEqual(B._member_kind({"preset": "shell", "tmux_location": "ssh:winbox-a"}), "シェル・ssh 機 winbox-a")
         self.assertEqual(B._member_kind({"preset": "host-shell", "launch": "codex", "tmux_location": "host"}), "Codex・ホスト")
         # claude typed by hand in a root shell
@@ -265,6 +282,25 @@ class LinkGroupTest(unittest.TestCase):
         t = B.TalktoText("x")
         t.to = "nobody"
         self.assertIn("talkto --list", B._relay_to_partner(A, t)[1])
+        self.assertIn(f"{B2}(「root」)", B._relay_to_partner(A, t)[1])
+
+    def test_to_by_id_or_its_head(self):
+        # the deployment notes (2026-11-30): the name is the people's, and changes; the ID does not.
+        others = ["ab12cd000001", "ab12ce000002", "ff0000000003"]
+        names = {"ab12cd000001": "長い題のメール: 途中で切れた …", "ab12ce000002": "aiza", "ff0000000003": "ff0000"}
+        saved = B._label_of
+        B._label_of = lambda s: names.get(s, s)
+        try:
+            pick = lambda to: B._pick_target(others, to)
+            self.assertEqual(pick("ab12cd000001"), ["ab12cd000001"])     # the whole ID
+            self.assertEqual(pick("AB12CD"), ["ab12cd000001"])           # its head, 6 or more
+            self.assertIsNone(pick("ab12c"))                             # too short
+            self.assertIsNone(pick("ab12c0"))                            # nobody's
+            self.assertIsNone(pick("ab12"))
+            self.assertEqual(pick("aiza"), ["ab12ce000002"])             # the name, as before
+            self.assertEqual(pick("ff0000"), ["ff0000000003"])           # a name first, then a head
+        finally:
+            B._label_of = saved
 
     def test_old_record_and_replaced_id(self):
         B.LINKS_PATH.write_text(json.dumps({"x1": {"a": A, "b": B2, "created_ts": 1, "expires_ts": None}}))

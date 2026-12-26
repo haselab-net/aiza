@@ -20,6 +20,11 @@ icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F
 Add-Type -Name P -Namespace AizaKeepAwakeInstall -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
 [void][AizaKeepAwakeInstall.P]::SetThreadExecutionState([uint32]2147483649)
 Stop-ScheduledTask -TaskName 'aiza-keepawake' -ErrorAction SilentlyContinue
+# The copy from before the rename (aigw, until 2026-11-23): its task would
+# start the old script again beside this one.
+if (Get-ScheduledTask -TaskName 'aigw-keepawake' -ErrorAction SilentlyContinue) {
+  Unregister-ScheduledTask -TaskName 'aigw-keepawake' -Confirm:$false
+}
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | ? { $_.CommandLine -like '*keepawake.ps1*' } | % { Stop-Process -Id $_.ProcessId -Force }
 Copy-Item -Force "$HOME\aiza-keepawake.ps1" "$d\keepawake.ps1"
 $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File $d\keepawake.ps1"

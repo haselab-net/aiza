@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Takes the tutorial's pictures again, in Japanese, English and Chinese, from
+the real page and made-up data (tools/tutorial_shots_data.py).
+
+    tools/tutorial-shots                     # every picture, every language -> docs/tutorial/{img,en/img,zh/img}
+    tools/tutorial-shots --out /tmp/x 01-top 02-chat --lang en
+
+The page is static/, served by the page tests' stand-in backend
+(tests/page_harness.py) and driven in headless Chrome (tests/cdp_drive.mjs):
+nothing of a real server, account or machine is read. Needs Chrome, node and
+CJK fonts. A new picture is one entry of SHOTS."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tools")]
+sys.dont_write_bytecode = True
+import page_harness          # noqa: E402
+import tutorial_shots_data as data   # noqa: E402
+
+CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+NODE = shutil.which("node")
+NOW = 1796088600            # 2026-12-01 10:30 JST: the pictures' clock stands still here
+WIDTH, HEIGHT = 390, 844    # a phone
+AT_ONCE = 4                  # browsers side by side
+DIRS = {"ja": "img", "en": "en/img", "zh-CN": "zh/img"}
+
+
+
+def click(sel, text=None):
+    """A click on the first visible match of sel (that has the text: a key of static/i18n.js, or part of the words)."""
+    return {"eval": "window.__shotClick(%s, %s)" % (json.dumps(sel), json.dumps(text)), "keep": False}
+
+
+def chat(name):
+    return [{"eval": "{ const a = window.aizaExt.app; a.openSession(a.findSession('{%s}')); }" % name, "keep": False},
+            {"wait": 1200}]
+
+
+WAIT = {"wait": 600}
+
+# name -> {"path": the page, "steps": after it has loaded, "with": the made-up world's extra chats to list}.
+# "cowork": the chat of the other person is shared for co-work.
+# "file": a page of this repository, shown as it is, in place of all that. "docker": the world of the Docker demo.
+# In a step, "{fig}" and the like are the ids of the made-up chats.
+ROW_MENU = "[data-folder-id=research] > .row-more"
+SHOTS = {
+    "01-top": {},
+    "02-chat": {"steps": chat("fig")},
+    "03-screen": {"with": ["screen"], "steps": [*chat("screen"), click("#screen-btn"), WAIT]},
+    "06-ctrl": {"with": ["screen"], "steps": [*chat("screen"), click("#screen-btn"), WAIT,
+                                              click("#key-toolbar button", "Ctrl"), WAIT]},
+    "07-settings": {"path": "/settings#set=claude-login"},
+    "09-share": {"steps": [*chat("slides"), click("#share-btn"), WAIT, click("[data-act=share-open-btn], #share-open-btn"), WAIT]},
+    "10-shared": {"steps": [click("#shared-toggle-btn"), WAIT, click("#shared-list .folder-row"),
+                            click("#archive-toggle-btn"), WAIT]},
+    "11-folders": {"steps": [click("#list-arrange-btn"), WAIT]},
+    "12-folder-menu": {"steps": [click(ROW_MENU), WAIT]},
+    "13-place-menu": {"steps": [click("#top-place-row .row-more"), WAIT]},
+    "17-start": {"steps": [click(ROW_MENU), WAIT, click(".folder-menu .make-session-btn"), {"wait": 1200}]},
+    "18-turn": {"path": "/work/ball"},
+    "20-login": {"with": ["login"], "steps": chat("login")},
+    "21-docker-login": {"file": "docker/static/not_configured.html"},
+    "22-docker-list": {"docker": True, "with": ["shell"]},
+    "23-shell": {"docker": True, "with": ["shell"], "steps": chat("shell")},
+    "25-card": {"steps": chat("slides")},
+    "26-conversation-settings": {"steps": [*chat("fig"), click("#runtime-controls-btn"), {"wait": 1200}]},
+    # with its connections open (the first button of that name)
+    "27-chat-menu": {"steps": [*chat("slides"), click("#share-btn"), WAIT, click("#share-pane button", "share.add_tie"), WAIT]},
+    "28-branch-menu": {"steps": [click("[data-id=n0000000000a2] .tmore"), WAIT]},
+    "30-search": {"path": "/work/search"},
+    "31-mode": {"steps": [*chat("fig"), click(".cc-mode"), WAIT]},
+    "32-message-menu": {"steps": [*chat("fig"), click(".user .bubble-more"), WAIT]},
+    "33-fork-shared": {"cowork": True, "steps": [*chat("shared"), click(".bubble-more"), WAIT,
+                                                 click(".bubble-menu button", "chat.fork_from_here"), WAIT]},
+}
+
+# Before the page's own scripts: the browser's choices, a clock that stands still, no live stream.
+SETUP = """
+localStorage.setItem("aiza-lang", %(lang)s);
+localStorage.setItem("aiza-theme", %(theme)s);
+localStorage.setItem("aiza-folders-open", JSON.stringify(["research", "lab"]));
+{ const Real = window.Date, at = %(ms)d;
+  window.Date = class extends Real {
+    constructor(...a) { if (a.length) super(...a); else super(at); }
+    static now() { return at + Math.floor(performance.now()); }
+  }; }
+window.__popManual = true;      // the page's own dialogs stay open for the picture
+window.__shotClick = (sel, text) => {
+  const words = text && window.aizaI18n.t(text) !== text ? window.aizaI18n.t(text) : text;
+  const el = [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length && (!words || x.textContent.includes(words)));
+  if (!el) throw new Error("nothing to click: " + sel + " " + (words || ""));
+  el.click();
+};
+// the card about research records is not in every place's settings
+document.addEventListener("DOMContentLoaded", () => document.querySelector('[data-fold="research"]')?.remove());
+window.EventSource = class { constructor() {} addEventListener() {} close() {} };
+"""
+
+
+def shoot(name, lang, out, port):
+    shot = SHOTS[name]
+    path, steps = shot.get("path", "/work"), shot.get("steps", [])
+    world = data.world(lang, NOW)
+    if shot.get("docker"):
+        world = data.docker(world)
+    if shot.get("cowork"):
+        world = data.cowork(world)
+    world["gets"]["/sessions"]["sessions"] += [world["extra"][x] for x in shot.get("with", [])]
+    faults = {f"GET {world.get('at', {}).get(sid, '')}/sessions/{sid}/events/page": [{"every": True, "body": {"events": ev, "has_more": False}}]
+              for sid, ev in world["events"].items()}
+    server = page_harness.serve("", gets=world["gets"], folders=dict(world["folders"], tree_top=[]), faults=faults)
+    try:
+        url = (ROOT / shot["file"]).as_uri() if "file" in shot else f"http://127.0.0.1:{server.server_address[1]}{path}"
+        actions = [{"emulate": {"width": WIDTH, "height": HEIGHT, "mobile": True, "touch": True}},
+                   {"nav": True}, {"wait": 1500}]
+        for a in steps:
+            if "eval" in a:
+                for k, sid in world["ids"].items():
+                    a = dict(a, eval=a["eval"].replace("{%s}" % k, sid))
+            actions.append(a)
+        actions += [{"eval": "document.fonts.ready.then(() => true)", "keep": False}, {"wait": 500},
+                    {"shot": str(out)}, {"eval": "window.__jsErrors || []"}]
+        run = subprocess.run([NODE, str(ROOT / "tests" / "cdp_drive.mjs"), port, url], input=json.dumps(actions),
+                             capture_output=True, text=True, check=True, timeout=60)
+        result = json.loads(run.stdout)
+        if not result["ok"]:
+            raise RuntimeError(result["error"])
+        problems = [*result["out"][-1], *(f"no made-up answer for {r}" for r in sorted(server.state["unanswered"]))]
+        return problems
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def start_chrome(profile, lang):
+    chrome = subprocess.Popen([CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                               f"--user-data-dir={profile}", "--remote-debugging-port=0", "about:blank"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env=dict(os.environ, TZ="Asia/Tokyo", LANGUAGE=lang.replace("-", "_")))   # the times' form
+    port_file = Path(profile) / "DevToolsActivePort"
+    deadline = time.monotonic() + 30
+    while not port_file.is_file() or not port_file.read_text().strip():
+        if chrome.poll() is not None or time.monotonic() >= deadline:
+            chrome.kill()
+            raise RuntimeError("Chrome did not publish its DevTools port")
+        time.sleep(0.05)
+    return chrome, port_file.read_text().split()[0]
+
+
+def take(name, lang, out):
+    """One picture, with a browser of its own: nothing remembered from another. -> what went wrong, as words"""
+    profile = tempfile.mkdtemp(prefix="aiza-tutorial-shots-")
+    chrome = None
+    try:
+        chrome, port = start_chrome(profile, lang)
+        return shoot(name, lang, out, port)
+    except (RuntimeError, subprocess.SubprocessError) as e:
+        return [f"not taken: {e}"]
+    finally:
+        if chrome is not None:
+            chrome.terminate()
+            chrome.wait(timeout=10)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Take the tutorial's pictures from made-up data.")
+    ap.add_argument("shots", nargs="*", help="which pictures (default: all of " + ", ".join(SHOTS) + ")")
+    ap.add_argument("--lang", action="append", choices=data.LANGS, help="a language (default: all three)")
+    ap.add_argument("--out", type=Path, default=ROOT / "docs" / "tutorial", help="where img/, en/img/, zh/img/ go")
+    ap.add_argument("--theme", choices=("dark", "light"), default="dark")
+    args = ap.parse_args()
+    unknown = [n for n in args.shots if n not in SHOTS]
+    if unknown:
+        ap.error("no such picture: " + ", ".join(unknown))
+    if not (CHROME and NODE):
+        sys.exit("tutorial-shots: Chrome and node are needed")
+    page_harness.heavy_lock.take()      # wait for another heavy run before any browser starts
+    base_pre = page_harness.PRE_JS
+    bad = 0
+    for lang in args.lang or data.LANGS:
+        folder = args.out / DIRS[lang]
+        folder.mkdir(parents=True, exist_ok=True)
+        # what the page runs first is the same for one language's pictures, so those are taken side by side
+        page_harness.PRE_JS = base_pre + SETUP % {"lang": json.dumps(lang), "theme": json.dumps(args.theme), "ms": NOW * 1000}
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            jobs = [(name, (folder / f"{name}.png").resolve()) for name in args.shots or SHOTS]
+            for (name, out), problems in zip(jobs, pool.map(lambda job: take(job[0], lang, job[1]), jobs)):
+                print(out)
+                for p in problems:
+                    print(f"  {name} {lang}: {p}", file=sys.stderr)
+                bad += bool(problems)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

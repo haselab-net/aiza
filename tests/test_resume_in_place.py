@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_shared_search import B
 
@@ -50,7 +51,7 @@ class ResumeInPlaceTest(unittest.TestCase):
         d = self.root / sid
         (d / "outbox").mkdir(parents=True)
         events = [{"seq": 1, "ts": 1, "type": "user_message", "text": "hi"},
-                  {"seq": 2, "ts": 2, "type": "session_ended"}]
+                  {"seq": 2, "ts": 2, "type": "session_ended", "exit_status": 143}]
         (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
         (d / "meta.json").write_text(json.dumps({"id": sid, "stopped": True}))
         (d / B.ARCHIVE_ON_EXIT).write_text("")
@@ -67,6 +68,52 @@ class ResumeInPlaceTest(unittest.TestCase):
         self.assertEqual([e["seq"] for e in got], [1, 2])
         self.assertEqual(got[0]["type"], "user_message")
         self.assertEqual(got[1]["type"], "system")
+        self.assertNotIn("exit_status", got[1])
+
+    def test_mail_tui_reset_keeps_codes_and_fixed_provenance_on_historical_notes(self):
+        sid = "r00000000001"
+        (self.root / sid).mkdir()
+        path = self.root / sid / "events.jsonl"
+        events = [
+            {"seq": 1, "ts": 100, "type": "session_ended", "exit_status": 0, "exit_status_source": "tmux"},
+            {"seq": 2, "ts": 200, "type": "session_ended", "exit_status": 0, "exit_status_source": "unavailable"},
+            {"seq": 3, "ts": 300, "type": "session_ended", "exit_status": 0},
+            {"seq": 4, "ts": 400, "type": "session_ended", "exit_status": 143, "exit_status_source": "screen"},
+            {"seq": 5, "ts": 500, "type": "session_ended", "exit_status": 2, "exit_status_source": ["invalid"]},
+            {"seq": 6, "ts": 600, "type": "session_ended"},
+            {"seq": 7, "ts": 700, "type": "session_ended", "exit_status": True, "exit_status_source": "tmux"},
+        ]
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+        old = {"id": sid, "preset": "mail-tui", "tmux_location": "host"}
+        B._reset_for_resume(sid, old, pane_gone=True)
+        rows = [json.loads(l) for l in path.read_text().splitlines()]
+        self.assertEqual([(e["seq"], e["ts"], e["type"]) for e in rows],
+                         [(e["seq"], e["ts"], "system") for e in events])
+        self.assertEqual([e.get("exit_status") for e in rows], [0, 0, 0, 143, 2, None, None])
+        self.assertEqual([e.get("exit_status_source") for e in rows],
+                         ["tmux", "unavailable", "unknown", "screen", "unknown", None, None])
+        self.assertEqual([B.event_for_viewer(sid, e, None) for e in rows], rows)
+        shared = [B.event_for_viewer(sid, e, "viewer") for e in rows]
+        self.assertTrue(all(set(e) == {"seq", "ts", "type", "text"} for e in shared))
+        copy = self.root / "r00000000002"
+        copy.mkdir()
+        B._carry_over_history(sid, copy)
+        self.assertEqual([json.loads(l) for l in (copy / "events.jsonl").read_text().splitlines()], shared)
+        self.assertEqual(self.tmux_calls, [])
+        B._reset_for_resume(sid, old, pane_gone=True)
+        self.assertEqual([json.loads(l) for l in path.read_text().splitlines()], rows)
+
+    def test_reset_of_the_ended_pane_keeps_the_new_chat_offset_and_generation(self):
+        sid = "r00000000001"
+        (self.root / sid).mkdir()
+        old = {"id": sid, "tmux_name": sid, "tmux_location": "host"}
+        st = {"off": 500, "gen": 7, "pending": {}}
+        with patch.object(B, "_chat_mem", {sid: st}):
+            with B._chat_mem_lock:
+                st.update(off=0, gen=st["gen"] + 1)
+            B._reset_for_resume(sid, old, pane_gone=True)
+            self.assertEqual(B._chat_state(sid), {"off": 0, "gen": 8, "pending": {}})
+        self.assertEqual(self.tmux_calls, [])
 
     def test_ssh_pane_is_not_killed_from_here(self):
         sid = "r00000000001"
@@ -106,6 +153,17 @@ Which color do you like: red, green or blue?
 Enter to select · ↑/↓ to navigate · Esc to cancel
 
 """
+    # Claude Code 2.1.349 on: the footer in lower case (seen live 12/17)
+    QUESTION_349 = """\
+  Ask · A or B
+  A or B?
+  ❯ 1. A
+       Pick A
+    2. B
+       Pick B
+    3. Type something else
+  ↑/↓ to navigate · enter to select · esc to cancel
+"""
     PROMPT = """\
 ● I ran the command and it worked.
 ✻ Baked for 4s · done 4:48 AM
@@ -118,6 +176,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     def test_dialogs_are_waiting(self):
         self.assertTrue(B.screen_is_waiting(self.PERMISSION))
         self.assertTrue(B.screen_is_waiting(self.QUESTION))
+        self.assertTrue(B.screen_is_waiting(self.QUESTION_349))
 
     def test_input_prompt_is_not(self):
         self.assertFalse(B.screen_is_waiting(self.PROMPT))
@@ -148,3 +207,25 @@ class ReplayDedupeWindowTest(unittest.TestCase):
         replay = [{"type": "agent_output", "text": f"reply {i}"} for i in range(1500)]
         replay.append({"type": "agent_output", "text": "new"})
         self.assertEqual(B._drop_already_shown(replay, seen), [{"type": "agent_output", "text": "new"}])
+
+    def test_an_edits_diff_is_added_once(self):
+        """2026-12-11: each re-read from the top added the conversation's old edits' diffs again."""
+        d1 = {"type": "tool_diff", "tu": "toolu_aaaaaaaa", "file": "a.ps1", "add": 1, "del": 0}
+        with (self.dir / "events.jsonl").open("w") as f:
+            for ev in ({"type": "agent_output", "text": "old"}, d1, {"type": "agent_output", "text": "later"}):
+                f.write(json.dumps(ev) + "\n")
+        seen = B._recent_agent_texts("x")
+        d0 = {"type": "tool_diff", "tu": "toolu_bbbbbbbb", "file": "b.sh", "add": 2, "del": 0}
+        d2 = {"type": "tool_diff", "tu": "toolu_cccccccc", "file": "c.py", "add": 3, "del": 1}
+        replay = [d0, {"type": "agent_output", "text": "old"}, d1, {"type": "agent_output", "text": "later"}, d2,
+                  {"type": "agent_output", "text": "new"}]
+        # d1 is in the chat already; d0 is from before the last one already shown (an edit from before diffs were kept)
+        self.assertEqual(B._drop_already_shown(replay, seen), [d2, {"type": "agent_output", "text": "new"}])
+
+    def test_an_event_with_no_text_passes(self):
+        """2026-12-11: a tool_diff (no "text") raised KeyError and killed every shell's Claude watcher."""
+        seen = {("agent_output", "old"): 1}
+        diff = {"type": "tool_diff", "tu": "toolu_abcdef", "file": "a.py", "add": 1, "del": 0}
+        replay = [{"type": "agent_output", "text": "old"}, diff, {"type": "system", "text": None}, {"type": "agent_output", "text": "new"}]
+        self.assertEqual(B._drop_already_shown(replay, seen),
+                         [diff, {"type": "system", "text": None}, {"type": "agent_output", "text": "new"}])

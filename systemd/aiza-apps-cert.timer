@@ -1,0 +1,9 @@
+[Unit]
+Description=Every hour: a certificate for the names of people who joined
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

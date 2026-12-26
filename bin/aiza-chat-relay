@@ -1,0 +1,2028 @@
+#!/usr/bin/python3 -I
+"""aiza-chat-relay <user> <id> -- claude … -p … -- root's 会話だけ (the deployment notes 段4, 漏洩対策
+2026-12-09: the design 可 with R1–R3 and three additions). Typed into a root-shell pane of <user>'s root
+window (the root tmux server of aigw-root-tmux@<user>), it runs `claude -p` with stream-json in and out,
+holding both ends itself: claude's stdin is this relay's pipe only, and nothing of root's goes to the
+user's tree.
+
+  /run/aigw-root-chat/<user>/<id>/   root's, 0711 (each level made here, checked, never followed)
+    in.sock    lines for claude, from the user's aiza-backend
+    out.sock   send "<offset>\\n", get out.jsonl from there on, followed
+    out.jsonl  what claude wrote, filtered (below); root's 0600, served only through out.sock
+    err        claude's stderr (root's 0600)
+
+login     `aiza-chat-relay <user> <id> --login` (2026-12-18): root's claude/codex login
+           without a screen -- see LOGIN below. in.sock and out.sock only.
+
+files.sock  @ のファイル名の候補 (2026-12-15, 漏洩対策 and audit): one JSON line in
+           {"q", "top", "unlock_key", "generation"}, one out {"files": [...]}; see FILES below
+
+All sockets: 0600, the user's only while their root window is open (checked every 2 s with the unlock
+daemon, else root's), and a peer other than that user or root is refused (SO_PEERCRED).
+
+In: a white list. Each line is checked against the window first (R1): closed, the line is dropped.
+Browser answers must also carry the exact issuing generation; stale or generationless answers remain
+pending and are dropped. Kept lines are built anew here, never passed as they came:
+  user            {"message": {"content": "<text>"}}  (a string, capped)
+  control_response  for a can_use_tool request this relay saw and has not seen answered:
+                  allow -> updatedInput is this relay's own copy of the request's input (an
+                  AskUserQuestion's gets only "answers": question -> answer strings); deny -> its
+                  message, cut; "interrupt" a bool
+  control_request   interrupt; set_model with a plain model name
+Anything else (set_permission_mode, initialize with hooks, MCP lines, …) is dropped and logged. The
+initialize (no hooks) is this relay's own, sent first.
+
+Out (R3): only what aiza-backend shows -- the conversation's own text deltas, can_use_tool requests
+(the input's strings cut), the initialize answer's command names, an error to aiza's requests, cancels,
+the built-in commands' text answers, the compact notices, and result's is_error/stop_reason. Not:
+tool results, thinking, init, whole messages (the reply comes from the transcript, as today's root's).
+Claude's other control requests (hook callbacks, MCP) are answered "not supported" here.
+"""
+import fcntl
+import json
+import math
+import os
+import pwd
+import re
+import secrets
+import select
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from aiza_unlock_generation import valid_unlock_generation
+
+BASE = "/run/aigw-root-chat"
+CODEX_CHAT = "/opt/sandbox-shared/tools/bin/aiza-codex-chat"
+ROOT_CONTROL_ENV = "AIZA_ROOT_CODEX_CONTROL_FD"
+ROOT_CONTROL_LEASE = 1.0
+CLAUDE_MODES = ("default", "plan", "acceptEdits", "auto")
+CLAUDE_MODE_PREFIX = "aiza-root-claude-mode-"
+CLAUDE_MODE_WAIT = 4.0
+CLAUDE_MODE_SOCK = "mode.sock"
+CLAUDE_MODE_COMMANDS = ("claude", "/root/.local/bin/claude", "/usr/local/bin/claude")
+CLAUDE_MODE_OWNER_UID = 0
+CLAUDE_RUNTIME_PREFIX = "aiza-root-claude-runtime-"
+CLAUDE_COMPACT_WAIT = 30
+CODEX_RUNTIME_PREFIX = "aiza-root-runtime-"
+CLAUDE_RUNTIME_EFFORTS = ("low", "medium", "high")
+CLAUDE_RUNTIME_SETTERS = ("effort", "fast")
+CODEX_RUNTIME_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+WINDOW_SOCK_DIR = "/run/aigw-root-tmux"
+UNLOCKD = "/run/aiza-unlockd.sock"
+ID_RE = re.compile(r"^[0-9a-f]{12}$")
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+RID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._\[\]-]{1,60}$")
+THREAD_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+ROOT_CONTROL_FAILURES = {
+    "not_sent": "Codex control was not sent",
+    "rejected": "Codex control was rejected",
+    "sent_unconfirmed": "Codex control was sent but not confirmed",
+    "unknown": "Codex control outcome is unknown",
+}
+LINE_IN_MAX = 1 << 20           # one line from in.sock
+TEXT_MAX = 256 * 1024           # a user message's text
+LINE_OUT_MAX = 8 << 20          # one line from claude; longer ones are skipped
+STR_OUT_MAX = 4000              # a string in a can_use_tool input as shown
+MESSAGE_MAX = 500               # a deny's message
+ANSWER_MAX = 2000               # one answer to a question
+PENDING_MAX = 50
+CONN_MAX = 8                    # connections at once, per socket
+OUT_SOFT = 32 << 20             # out.jsonl (in /run): past this the text deltas are no longer kept,
+OUT_HARD = 64 << 20             # past this nothing (a request then denied: it could not be shown)
+WINDOW_EVERY = 2.0
+
+# ---- FILES: @ のファイル名の候補 (2026-12-15, 担当; 漏洩対策 4 conditions + audit) ---------------
+# Names only, of the chat's own folder: where this relay was started (the folder chosen when the session
+# was made), and only if that is strictly below /root (never / or /root itself), reached from "/" one
+# directory at a time without following a link and without crossing a mount. Walked by fd, never through a
+# terminal. Asked by the user's backend for one browser: that browser's root window (unlock_key +
+# generation, unlockd's authz, tier root) is checked before the walk and again before the answer. Never
+# logged; kept in memory 30 s per window generation, dropped as soon as the window closes.
+FILES_SOCK = "files.sock"
+FILES_ROOT = "/root"
+FILES_MAX_SEEN = 20000
+FILES_MAX_DEPTH = 8
+FILES_MAX_OUT = 40
+FILES_TIME = 3.0
+FILES_TTL = 30
+FILES_NAME_MAX = 255
+FILES_REL_MAX = 1024
+FILES_LINE_MAX = 2048
+FILES_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".cache", ".mypy_cache", ".pytest_cache",
+              ".next", "dist", "build", ".tox", ".gradle", "target"}
+# where keys live: even a name is a map of them (漏洩対策 condition 3)
+FILES_SECRET_NAMES = {".ssh", ".gnupg", ".aws", ".docker", ".netrc", ".pgpass", ".git-credentials", ".kube",
+                      ".password-store", ".azure", ".gcloud", ".vault-token", ".npmrc", ".pypirc",
+                      ".codex", "kubeconfig"}
+# a key's place that is a path, not one name (from FILES_ROOT; 監査)
+FILES_SECRET_PATHS = (".config/gh", ".config/gcloud", ".local/share/keyrings")
+FILES_SECRET_RE = re.compile(r"(secret|credential|passw|token|private|id_rsa|id_ed25519|id_ecdsa|id_dsa)"
+                             r"|\.(key|pem|p12|pfx|jks|keystore|asc|gpg|kdbx|kubeconfig)$|^\.env(\.|$)", re.I)
+FILES_BAD_CHAR_RE = re.compile(r"[\x00-\x1f\x7f\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+INIT = {"type": "control_request", "request_id": "aiza-init",
+        "request": {"subtype": "initialize", "hooks": None}}
+
+
+def log(msg):
+    print(f"aiza-chat-relay: {msg}", file=sys.stderr, flush=True)
+
+
+# ---- where it runs --------------------------------------------------------------------------------
+
+def args_ok(argv):
+    """(user, id, claude argv) or None: <user> a real user, <id> 12 hex, after them `--` and a command."""
+    if len(argv) < 4 or argv[2] != "--":
+        return None
+    user, sid, cmd = argv[0], argv[1], argv[3:]
+    if not USER_RE.match(user) or not ID_RE.match(sid):
+        return None
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        return None
+    if pw.pw_uid == 0:
+        return None
+    return user, sid, cmd, pw.pw_uid
+
+
+def root_codex_control_target(cmd):
+    return cmd == [CODEX_CHAT] or (len(cmd) == 3 and cmd[:2] == [CODEX_CHAT, "--resume"]
+                                   and THREAD_RE.fullmatch(cmd[2]) is not None)
+
+
+def root_claude_mode_target(cmd):
+    """Recognize the ordinary managed Claude stream-json launch form."""
+    if not cmd or cmd[0] not in CLAUDE_MODE_COMMANDS:
+        return False
+    fixed = {"--input-format": "stream-json", "--output-format": "stream-json",
+             "--permission-prompt-tool": "stdio"}
+    toggles = {"-p", "--verbose", "--include-partial-messages", "--replay-user-messages"}
+    # Other values are already selected by the root launch. Do not accept
+    # arbitrary flags, bypass flags, or a different setting file here.
+    seen = set()
+    args = iter(cmd[1:])
+    for flag in args:
+        if flag in seen:
+            return False
+        seen.add(flag)
+        if flag in toggles:
+            continue
+        value = next(args, None)
+        if value is None or value.startswith("-"):
+            return False
+        if flag in fixed:
+            if value != fixed[flag]:
+                return False
+        elif flag == "--permission-mode":
+            if value not in CLAUDE_MODES:
+                return False
+        elif flag in ("--resume", "--session-id"):
+            if THREAD_RE.fullmatch(value) is None:
+                return False
+        elif flag == "--settings":
+            if value != "/etc/claude-code/managed-settings.json":
+                return False
+        elif flag == "--append-system-prompt-file":
+            if not value.startswith("/"):
+                return False
+        else:
+            return False
+    return {"-p", "--permission-mode", *fixed} <= seen
+
+
+def folder_trusted(text, folder):
+    """Whether a .claude.json (`text`) has a yes to Claude's trust question for `folder` or one above it.
+    Anything not known is no. The backend's folder_trusted, for a path on this host."""
+    try:
+        projects = json.loads(text)["projects"].items()
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
+        return False
+    if not folder.startswith("/") or ".." in folder.split("/"):
+        return False
+    trusted = {k.rstrip("/") for k, v in projects
+               if k and isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True}
+    here = folder.rstrip("/")
+    while here not in trusted:
+        if not here:
+            return False
+        here = here.rpartition("/")[0]
+    return True
+
+
+def untrusted_flags(cmd, folder, env=None):
+    """What `cmd` gets besides, in a folder root's Claude has no yes for: `claude -p` never asks, so it
+    then reads root's own settings only. root's home folder itself needs no yes (only root writes there)."""
+    env = os.environ if env is None else env
+    if os.path.basename(cmd[0]) != "claude":
+        return []
+    home = env.get("HOME") or "/root"
+    try:
+        if folder and folder == os.path.realpath(home):
+            return []
+        with open(os.path.join(env.get("CLAUDE_CONFIG_DIR") or home, ".claude.json"), encoding="utf-8") as f:
+            if folder and folder_trusted(f.read(), folder):
+                return []
+    except (OSError, ValueError):
+        pass
+    return ["--setting-sources", "user"]
+
+
+def in_users_window(user, env=None):
+    """This process is in <user>'s root window: tmux's $TMUX names that window's socket (which is
+    root's and only root starts processes in its server), and we are root."""
+    env = os.environ if env is None else env
+    sock = (env.get("TMUX") or "").split(",", 1)[0]
+    return os.geteuid() == 0 and sock == f"{WINDOW_SOCK_DIR}/{user}/sock"
+
+
+def root_dir(parent_fd, name, mode=0o711):
+    """parent/name as root's own directory (made if missing), opened without following a link."""
+    try:
+        os.mkdir(name, mode, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        os.close(fd)
+        raise RuntimeError(f"{name}: not root's own directory")
+    os.fchmod(fd, mode)
+    return fd
+
+
+def session_dir(user, sid, base=BASE):
+    """The session's directory fd, made anew under base/<user>/<id>; its path."""
+    top = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parts = [p for p in base.split("/") if p]
+        fd = top
+        for i, p in enumerate(parts):
+            if i < len(parts) - 1:
+                nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            else:
+                nfd = root_dir(fd, p, 0o755)
+            if fd != top:
+                os.close(fd)
+            fd = nfd
+        ufd = root_dir(fd, user)
+        os.close(fd)
+        sfd = root_dir(ufd, sid)
+        os.close(ufd)
+    finally:
+        os.close(top)
+    for n in ("in.sock", "out.sock", FILES_SOCK, CLAUDE_MODE_SOCK, "out.jsonl", "err"):
+        try:
+            os.unlink(n, dir_fd=sfd)
+        except FileNotFoundError:
+            pass
+    return sfd, f"{base}/{user}/{sid}"
+
+
+def window_open(user, connect=None, *, generation=None):
+    """The root-owned unlock daemon says <user>'s root window is open now (as aiza-ask-hook asks)."""
+    if generation is not None and not valid_unlock_generation(generation):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(connect or UNLOCKD)
+            _, uid, _ = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != 0:
+                return False
+            req = {"verb": "status", "user": user, "tier": "root"}
+            if generation is not None:
+                req.update(verb="authz", tier="root", generation=generation)
+            s.sendall((json.dumps(req) + "\n").encode())
+            with s.makefile("rb") as f:
+                raw = f.readline(8193)
+        if len(raw) > 8192 or not raw.endswith(b"\n"):
+            return False
+        r = json.loads(raw)
+        until = r.get("expires_at") if isinstance(r, dict) else None
+        if not (isinstance(r, dict) and r.get("ok") is True and type(until) in (int, float)
+                and math.isfinite(until) and time.time() < until < 1e11):
+            return False
+        if generation is not None:
+            return r.get("generation") == generation
+        return r.get("unlocked") is True and r.get("tier") == "root"
+    except (OSError, ValueError, KeyError, OverflowError):
+        return False
+
+
+def files_secret(name, rel):
+    """A name not to offer: a key's place, or under one (.config/gh). `rel` is its folder's path from
+    FILES_ROOT, ending in "/" ("" at the top)."""
+    path = rel + name
+    return (name in FILES_SECRET_NAMES or FILES_SECRET_RE.search(name) is not None
+            or any(path == p or path.startswith(p + "/") for p in FILES_SECRET_PATHS))
+
+
+def files_top(path, root=FILES_ROOT):
+    """(fd, path) of the chat's folder: strictly below root, opened from "/" one level at a time with
+    O_NOFOLLOW, the same device all the way from root down (no mount crossed); else None."""
+    if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+        return None
+    parts = [p for p in path.split("/") if p]
+    rparts = [p for p in root.split("/") if p]
+    if (any(p in (".", "..") for p in parts) or len(parts) <= len(rparts) or parts[:len(rparts)] != rparts):
+        return None
+    # a conversation started in a key's place itself (/root/.ssh, /root/.config/gcloud, ...): no names at
+    # all (監査), each step from root checked as the walk checks a name
+    below = parts[len(rparts):]
+    if any(files_secret(p, "".join(q + "/" for q in below[:i])) or FILES_BAD_CHAR_RE.search(p)
+           for i, p in enumerate(below)):
+        return None
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    dev = None
+    try:
+        for i, p in enumerate(parts):
+            nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+            st = os.fstat(fd)
+            if i + 1 == len(rparts):
+                dev = st.st_dev
+            elif dev is not None and st.st_dev != dev:
+                raise OSError("a mount below " + root)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd, "/" + "/".join(parts)
+
+
+def files_base(top, root=FILES_ROOT):
+    """top's path from root, ending in "/" (files_secret's `rel` at top); "" if not below root."""
+    root = root.rstrip("/") + "/"
+    return top[len(root):].strip("/") + "/" if top.startswith(root) and top != root else ""
+
+
+def files_walk(top_fd, deadline, max_seen=FILES_MAX_SEEN, max_depth=FILES_MAX_DEPTH, base=""):
+    """[relative name, a folder ending in /] under top_fd: by fd only, links skipped, no mount crossed,
+    the key places and odd names left out; stops at max_seen entries seen or the deadline."""
+    out, seen = [], 0
+    dev = os.fstat(top_fd).st_dev
+    stack = [(os.dup(top_fd), "", 0)]
+    try:
+        while stack:
+            fd, rel, depth = stack.pop()
+            subs = []
+            try:
+                with os.scandir(fd) as it:
+                    for e in it:                      # read as it comes: a huge folder is never read whole
+                        seen += 1
+                        if seen > max_seen or time.monotonic() > deadline:
+                            break
+                        name = e.name
+                        if (len(name.encode("utf-8", "surrogateescape")) > FILES_NAME_MAX
+                                or FILES_BAD_CHAR_RE.search(name) or files_secret(name, base + rel)):
+                            continue
+                        try:
+                            if e.is_symlink():
+                                continue
+                            if e.is_dir(follow_symlinks=False):
+                                if name in FILES_SKIP:
+                                    continue
+                                path = rel + name + "/"
+                                if len(path) > FILES_REL_MAX:
+                                    continue
+                                out.append(path)
+                                if depth + 1 < max_depth:
+                                    subs.append((name, path))
+                            elif e.is_file(follow_symlinks=False):
+                                if len(rel + name) <= FILES_REL_MAX:
+                                    out.append(rel + name)
+                        except OSError:
+                            continue
+                for name, path in reversed(subs):
+                    if seen > max_seen or time.monotonic() > deadline:
+                        break
+                    try:
+                        cfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                    except OSError:
+                        continue
+                    if os.fstat(cfd).st_dev != dev:
+                        os.close(cfd)
+                        continue
+                    stack.append((cfd, path, depth + 1))
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+            if seen > max_seen or time.monotonic() > deadline:
+                break
+    finally:
+        for fd, _, _ in stack:
+            os.close(fd)
+    return out
+
+
+def files_match(files, q, limit=FILES_MAX_OUT):
+    """As the backend's own @ (at_files): no q, the top level; else names starting with q, then containing it."""
+    q = (q or "").lower()
+    if not q:
+        return sorted(f for f in files if f.count("/") <= (1 if f.endswith("/") else 0))[:limit]
+    base = [f for f in files if f.rstrip("/").rsplit("/", 1)[-1].lower().startswith(q)]
+    inside = [f for f in files if q in f.lower() and f not in base]
+    return (sorted(base, key=len) + sorted(inside, key=len))[:limit]
+
+
+def window_authz(user, key, generation, connect=None):
+    """unlockd says this browser's (unlock_key) window of this generation is open at the root tier."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(connect or UNLOCKD)
+            _, uid, _ = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != 0:
+                return False
+            s.sendall((json.dumps({"verb": "authz", "user": user, "tier": "root", "unlock_key": key,
+                                   "generation": generation}) + "\n").encode())
+            with s.makefile("rb") as f:
+                raw = f.readline(8193)
+        if len(raw) > 8192 or not raw.endswith(b"\n"):
+            return False
+        r = json.loads(raw)
+        return isinstance(r, dict) and r.get("ok") is True and r.get("authorized") is True
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+class Files:
+    """The @ answers of one relay: one walk at a time, a 30 s memory per window generation."""
+
+    def __init__(self, user, uid, top, authz=None):
+        self.user, self.uid, self.top = user, uid, top        # top: (fd, path) or None
+        self.authz = authz or window_authz
+        self.lock = threading.Lock()
+        self.cache = None                                    # (generation, time, [names])
+
+    def drop(self):
+        self.cache = None
+
+    def answer(self, req):
+        """The reply object for one request (never raises on a bad one)."""
+        if not isinstance(req, dict) or set(req) != {"q", "top", "unlock_key", "generation"}:
+            return {"error": "bad request"}
+        q, top, key, gen = req["q"], req["top"], req["unlock_key"], req["generation"]
+        if (not isinstance(q, str) or len(q) > 200 or FILES_BAD_CHAR_RE.search(q)
+                or not isinstance(key, str) or not 0 < len(key) <= 256
+                or not isinstance(gen, str) or not 0 < len(gen) <= 128 or not isinstance(top, str)):
+            return {"error": "bad request"}
+        if self.top is None or top != self.top[1]:
+            return {"files": []}                                # not the folder this chat was made in
+        if not self.authz(self.user, key, gen):
+            self.drop()
+            return {"files": [], "locked": True}
+        if not self.lock.acquire(blocking=False):
+            return {"files": [], "busy": True}
+        try:
+            now = time.monotonic()
+            hit = self.cache
+            if hit and hit[0] == gen and now - hit[1] < FILES_TTL:
+                files = hit[2]
+            else:
+                self.cache = None
+                files = files_walk(self.top[0], now + FILES_TIME, base=files_base(self.top[1]))
+                self.cache = (gen, now, files)
+            out = files_match(files, q)
+        finally:
+            self.lock.release()
+        if not self.authz(self.user, key, gen):                 # closed meanwhile: nothing goes out
+            self.drop()
+            return {"files": [], "locked": True}
+        return {"files": out}
+
+    def serve(self, conn):
+        with conn:
+            if peer_uid(conn) != self.uid:                       # the user's backend only
+                return
+            conn.settimeout(5)
+            try:
+                raw = next(read_lines(conn, FILES_LINE_MAX), b"")
+                req = json.loads(raw)
+            except (OSError, StopIteration, ValueError):
+                return
+            try:
+                conn.sendall((json.dumps(self.answer(req), ensure_ascii=True) + "\n").encode())
+            except OSError:
+                pass
+
+
+def peer_uid(conn):
+    return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+
+
+def peer_ok(conn, uid):
+    """Only that user (their backend) or root at the other end."""
+    return peer_uid(conn) in (uid, 0)
+
+
+# ---- the filters ----------------------------------------------------------------------------------
+
+CUT_MARK = "…(切りました。全部は出ていません)"
+
+
+def cut(v, n=STR_OUT_MAX, depth=0):
+    """A copy with every string cut to n and the nesting capped (what a card shows); where something
+    was cut, CUT_MARK says so -- an allow runs the whole of it (the relay's own copy)."""
+    if depth > 8:
+        return CUT_MARK
+    if isinstance(v, str):
+        return v if len(v) <= n else v[:n] + CUT_MARK
+    if isinstance(v, list):
+        return [cut(x, n, depth + 1) for x in v[:200]] + ([CUT_MARK] if len(v) > 200 else [])
+    if isinstance(v, dict):
+        out = {str(k)[:200]: cut(x, n, depth + 1) for k, x in list(v.items())[:200]}
+        if len(v) > 200:
+            out["…"] = CUT_MARK
+        return out
+    if isinstance(v, (int, float, bool)) or v is None:
+        return v
+    return None
+
+
+class Relay:
+    def __init__(self, user, uid, window=None, *, authorize=None, codex_child=False, claude_mode=False):
+        self.user, self.uid = user, uid
+        self.codex_child = codex_child
+        self.window = window or (lambda: window_open(user))
+        self.mode_lock = threading.Lock()
+        self.mode_generation = secrets.token_hex(24) if claude_mode else None
+        self.mode_initialized = False
+        self.mode_reliable = True
+        self.mode = None
+        self.mode_pending = None
+        self.runtime_pending = None
+        self.runtime_settings_uncertain = False
+        self.runtime_session = None
+        self.runtime_seen_result = False
+        self.runtime_turns = 0
+        self.runtime_compact = None       # (uuid, phase), only for the managed command
+        self.authorize = authorize or (lambda generation: window_open(user, generation=generation))
+        self.pending = {}           # request_id -> {"tool", "input"}
+        self.lock = threading.Lock()
+        self.to_claude = None       # a function writing one line (bytes) to claude's stdin
+        self.note = None            # a function writing one line (dict) of the relay's own to out.jsonl
+        self._w = (0.0, False)
+
+    def window_now(self):
+        """window(), asked at most once a second (the output's readers ask it before each send)."""
+        at, was = self._w
+        if time.monotonic() - at < 1.0:
+            return was
+        now = self.window()
+        self._w = (time.monotonic(), now)
+        return now
+
+    def mode_status(self):
+        with self.mode_lock:
+            available = (self.mode_generation is not None and self.mode_initialized
+                         and self.mode_reliable and self.mode_pending is None)
+            return {"available": available, "relay_generation": self.mode_generation,
+                    "mode": self.mode if self.mode_pending is None and self.mode_reliable else None,
+                    "modes": list(CLAUDE_MODES) if available else []}
+
+    def claude_mode_start(self, op, generation, expected, mode, write):
+        if not self.mode_lock.acquire(blocking=False):
+            return b"N"
+        try:
+            if (generation != self.mode_generation or generation is None or not self.mode_initialized
+                    or not self.mode_reliable or self.mode_pending is not None
+                    or self.runtime_compact is not None or expected != self.mode or mode not in CLAUDE_MODES):
+                return b"N"
+            rid = CLAUDE_MODE_PREFIX + op
+            expires = time.monotonic() + CLAUDE_MODE_WAIT
+            self.mode_pending = (rid, op, mode, expires)
+            data = {"type": "control_request", "request_id": rid,
+                    "request": {"subtype": "set_permission_mode", "mode": mode}}
+            try:
+                result = write((json.dumps(data, separators=(",", ":")) + "\n").encode("ascii"))
+            except OSError:
+                result = b"U"
+            if result != b"W":
+                self.mode_pending = None
+                if result == b"U":
+                    self.mode_reliable = False
+                return result
+            return b"W"
+        finally:
+            self.mode_lock.release()
+
+    def claude_runtime_start(self, op, generation, action, value, write):
+        if not self.mode_lock.acquire(blocking=False):
+            return b"N"
+        try:
+            now = time.monotonic()
+            self.claude_expire_runtime_setter(now)
+            if (generation is None or generation != self.mode_generation or not self.mode_initialized
+                    or not self.mode_reliable or self.mode_pending is not None
+                    or (self.runtime_pending is not None and self.runtime_pending[2] > now)
+                    or ((self.runtime_settings_uncertain or self.runtime_compact is not None)
+                        and action in (*CLAUDE_RUNTIME_SETTERS, "compact"))):
+                return b"N"
+            rid = CLAUDE_RUNTIME_PREFIX + op
+            if action == "compact":
+                if not self.claude_can_compact():
+                    return b"N"
+                command_id = str(uuid.UUID(hex=op))
+                frame = {"type": "user", "uuid": command_id, "session_id": "",
+                         "parent_tool_use_id": None, "message": {"role": "user", "content": "/compact"}}
+                self.runtime_compact = (command_id, 0)
+                self.runtime_turns += 1
+                expires = now + CLAUDE_COMPACT_WAIT
+            else:
+                request = {"settings": {"subtype": "get_settings"},
+                           "context": {"subtype": "get_context_usage"}}.get(action)
+                if action == "effort" and value in CLAUDE_RUNTIME_EFFORTS:
+                    request = {"subtype": "apply_flag_settings", "settings": {"effortLevel": value}}
+                if action == "fast" and type(value) is bool:
+                    request = {"subtype": "apply_flag_settings", "settings": {"fastMode": value}}
+                if request is None:
+                    return b"N"
+                frame = {"type": "control_request", "request_id": rid, "request": request}
+                expires = now + CLAUDE_MODE_WAIT
+            self.runtime_pending = (rid, action, expires)
+            try:
+                result = write((json.dumps(frame, separators=(",", ":")) + "\n").encode("ascii"))
+            except OSError:
+                result = b"U"
+            if result != b"W":
+                self.runtime_pending = None
+                if action in CLAUDE_RUNTIME_SETTERS and result != b"N":
+                    self.runtime_settings_uncertain = True
+                # A lost receipt does not cancel a command already in flight.
+                if action == "compact" and result == b"N":
+                    self.runtime_compact = None
+                    self.runtime_turns -= 1
+            return result
+        finally:
+            self.mode_lock.release()
+
+    def claude_expire_runtime_setter(self, now):
+        """Mark a setter's outcome unknown under mode_lock, once."""
+        pending = self.runtime_pending
+        if pending is None or pending[1] not in CLAUDE_RUNTIME_SETTERS or now < pending[2]:
+            return None
+        self.runtime_pending = None
+        self.runtime_settings_uncertain = True
+        return pending[0]
+
+    def schedule_claude_runtime_expiry(self, op):
+        rid = CLAUDE_RUNTIME_PREFIX + op
+        with self.mode_lock:
+            pending = self.runtime_pending
+            if pending is None or pending[0] != rid or pending[1] not in CLAUDE_RUNTIME_SETTERS:
+                return
+            remaining = max(0, pending[2] - time.monotonic())
+
+        def expire():
+            with self.mode_lock:
+                if self.runtime_pending is None or self.runtime_pending[0] != rid:
+                    return
+                expired = self.claude_expire_runtime_setter(time.monotonic())
+            if expired and self.note is not None:
+                self.note(self.claude_mode_reply(expired, "unknown"))
+
+        timer = threading.Timer(remaining, expire)
+        timer.daemon = True
+        try:
+            timer.start()
+        except RuntimeError:
+            # Admission and observation still check the monotonic deadline.
+            pass
+
+    def claude_runtime_response(self, response):
+        rid = response["request_id"]
+        with self.mode_lock:
+            now = time.monotonic()
+            expired = self.claude_expire_runtime_setter(now)
+            if expired == rid:
+                return self.claude_mode_reply(rid, "unknown")
+            pending = self.runtime_pending
+            if pending is None or pending[0] != rid or pending[1] == "compact":
+                return None
+            self.runtime_pending = None
+            _, action, expires = pending
+            if now >= expires:
+                return None
+            body = response.get("response")
+            subtype = response.get("subtype")
+            if subtype != "success":
+                if action in CLAUDE_RUNTIME_SETTERS and subtype != "error":
+                    self.runtime_settings_uncertain = True
+                return self.claude_mode_reply(rid, "rejected" if subtype == "error" else "unknown")
+            result = {"relay_generation": self.mode_generation, "action": action}
+            if action in CLAUDE_RUNTIME_SETTERS:
+                ack = set(response)
+                fields = {"subtype", "request_id"}
+                if not (ack == fields or ack == fields | {"response"} and body == {}):
+                    self.runtime_settings_uncertain = True
+                    return self.claude_mode_reply(rid, "unknown")
+            elif not isinstance(body, dict):
+                return self.claude_mode_reply(rid, "unknown")
+            elif action == "settings":
+                applied = body.get("applied")
+                effort = applied.get("effort") if isinstance(applied, dict) else None
+                effective = body.get("effective")
+                fast = effective.get("fastMode") if isinstance(effective, dict) else None
+                known = not self.runtime_settings_uncertain
+                result["effort"] = effort if known and effort in CLAUDE_RUNTIME_EFFORTS else None
+                result["fast"] = fast if known and type(fast) is bool else None
+                result["can_fast"] = (known and isinstance(effective, dict)
+                                      and ("fastMode" not in effective or type(fast) is bool))
+                result["can_compact"] = known and self.claude_can_compact()
+            elif action == "context":
+                result["context"] = runtime_context({"used": body.get("totalTokens"), "limit": body.get("maxTokens")})
+            return self.claude_mode_reply(rid, "confirmed", result)
+
+    def claude_can_compact(self):
+        # mode_lock held. Every ordinary user frame participates in the
+        # count, including input queued by a second browser or by wake-up.
+        return bool(self.runtime_session and self.runtime_seen_result and not self.runtime_turns
+                    and not self.pending and self.runtime_compact is None)
+
+    def claude_runtime_input(self, frame):
+        kind = frame.get("type")
+        if self.mode_generation is None or kind not in ("user", "control_request"):
+            return
+        if kind == "control_request" and frame["request"].get("subtype") != "interrupt":
+            return
+        with self.mode_lock:
+            if kind == "user":
+                self.runtime_turns += 1
+            if self.runtime_compact is not None:
+                self.runtime_compact = (self.runtime_compact[0], -1)
+
+    def claude_runtime_event(self, obj):
+        kind, subtype = obj.get("type"), obj.get("subtype")
+        if (self.mode_generation is None or kind not in ("user", "system", "result", "control_request")
+                or obj.get("parent_tool_use_id") is not None):
+            return
+        receipt = None
+        with self.mode_lock:
+            session = obj.get("session_id")
+            if kind == "system" and subtype == "init" and isinstance(session, str) and THREAD_RE.fullmatch(session):
+                if self.runtime_session != session:
+                    self.runtime_session = session
+                    self.runtime_seen_result = False
+                    if self.runtime_compact is not None:
+                        self.runtime_compact = (self.runtime_compact[0], -1)
+            if kind == "control_request" and self.runtime_compact is not None:
+                self.runtime_compact = (self.runtime_compact[0], -1)
+            if self.runtime_session is None or session != self.runtime_session:
+                return
+            if kind == "result":
+                self.runtime_seen_result = True
+                self.runtime_turns = max(0, self.runtime_turns - 1)
+            if self.runtime_compact is None:
+                return
+            command_id, phase = self.runtime_compact
+            if kind == "system" and subtype == "compact_boundary":
+                meta = obj.get("compact_metadata")
+                if phase == 0 and isinstance(meta, dict) and meta.get("trigger") == "manual":
+                    self.runtime_compact = (command_id, 1)
+                else:
+                    self.runtime_compact = (command_id, -1)
+            elif kind == "user" and obj.get("uuid") == command_id and obj.get("isReplay") is True:
+                self.runtime_compact = (command_id, 2 if phase == 1 else -1)
+            elif kind == "result":
+                self.runtime_compact = None
+                pending = self.runtime_pending
+                if pending is not None and pending[1] == "compact":
+                    self.runtime_pending = None
+                    rid, action, expires = pending
+                    if (phase == 2 and time.monotonic() < expires and subtype == "success"
+                            and obj.get("is_error") is False):
+                        receipt = self.claude_mode_reply(rid, "confirmed", {
+                            "relay_generation": self.mode_generation, "action": action})
+                    else:
+                        receipt = self.claude_mode_reply(rid, "unknown")
+        if receipt is not None and self.note is not None:
+            self.note(receipt)
+
+    def schedule_claude_mode_expiry(self, op):
+        rid = CLAUDE_MODE_PREFIX + op
+        with self.mode_lock:
+            pending = self.mode_pending
+            if pending is None or pending[0] != rid:
+                return
+            remaining = max(0, pending[3] - time.monotonic())
+        timer = threading.Timer(remaining, self.claude_mode_expired, (rid,))
+        timer.daemon = True
+        try:
+            timer.start()
+        except RuntimeError:
+            self.claude_mode_expired(rid)
+
+    def claude_mode_expired(self, rid):
+        with self.mode_lock:
+            if self.mode_pending is None or self.mode_pending[0] != rid:
+                return
+            self.mode_pending = None
+            self.mode_reliable = False
+        if self.note is not None:
+            self.note(self.claude_mode_reply(rid, "unknown"))
+
+    @staticmethod
+    def claude_mode_reply(rid, status, body=None):
+        reply = {"subtype": "success", "request_id": rid, "response": body} if status == "confirmed" else {
+            "subtype": "error", "request_id": rid, "status": status, "error": "Claude mode not confirmed"}
+        return {"type": "control_response", "response": reply}
+
+    def claude_mode_response(self, response):
+        rid = response["request_id"]
+        with self.mode_lock:
+            request = self.mode_pending
+            if request is None or request[0] != rid:
+                return None
+            _, op, selection, expires = request
+            self.mode_pending = None
+            if time.monotonic() >= expires:
+                self.mode_reliable = False
+                return self.claude_mode_reply(rid, "unknown")
+            kind = response.get("subtype")
+            if (kind == "success" and set(response) == {"subtype", "request_id", "response"}
+                    and response["response"] == {"mode": selection}):
+                self.mode = selection
+                return self.claude_mode_reply(rid, "confirmed", {
+                    "operation_id": op, "relay_generation": self.mode_generation, "mode": selection})
+            if (kind == "error" and isinstance(response.get("error"), str)
+                    and set(response) <= {"subtype", "request_id", "error", "error_code"}):
+                return self.claude_mode_reply(rid, "rejected")
+            self.mode_reliable = False
+            return self.claude_mode_reply(rid, "unknown")
+
+    # out: one line from claude -> the line to keep (dict) or None
+    def out(self, obj):
+        self.claude_runtime_event(obj)
+        kind = obj.get("type")
+        if kind == "stream_event":
+            if obj.get("parent_tool_use_id") is not None:
+                return None
+            ev = obj.get("event") if isinstance(obj.get("event"), dict) else {}
+            t = ev.get("type")
+            if t in ("message_start", "content_block_start"):
+                return {"type": "stream_event", "parent_tool_use_id": None, "event": {"type": t}}
+            d = ev.get("delta") if isinstance(ev.get("delta"), dict) else {}
+            if t == "content_block_delta" and d.get("type") == "text_delta" and isinstance(d.get("text"), str):
+                return {"type": "stream_event", "parent_tool_use_id": None,
+                        "event": {"type": t, "delta": {"type": "text_delta", "text": d["text"]}}}
+            return None
+        if kind == "control_request":
+            rid = obj.get("request_id")
+            req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
+            if not isinstance(rid, str) or not RID_RE.match(rid):
+                return None
+            if req.get("subtype") != "can_use_tool":
+                self.reply(rid, None, error="not supported here")
+                return None
+            tool, inp = req.get("tool_name"), req.get("input")
+            if not isinstance(tool, str) or not isinstance(inp, dict):
+                self.reply(rid, {"behavior": "deny", "message": "aiza could not show this request."})
+                return None
+            with self.lock:
+                full = len(self.pending) >= PENDING_MAX
+                if not full:
+                    self.pending[rid] = {"tool": tool, "input": inp}
+            if full:
+                self.reply(rid, {"behavior": "deny", "message": "Too many requests for aiza to show."})
+                return None
+            shown = {"subtype": "can_use_tool", "tool_name": tool[:200], "input": cut(inp)}
+            if isinstance(req.get("description"), str):
+                shown["description"] = req["description"][:STR_OUT_MAX]
+            return {"type": "control_request", "request_id": rid, "request": shown}
+        if kind == "control_cancel_request":
+            rid = obj.get("request_id")
+            if isinstance(rid, str) and RID_RE.match(rid):
+                with self.lock:
+                    self.pending.pop(rid, None)
+                return {"type": "control_cancel_request", "request_id": rid}
+            return None
+        if kind == "control_response":
+            r = obj.get("response") if isinstance(obj.get("response"), dict) else {}
+            rid = r.get("request_id")
+            if not isinstance(rid, str) or not rid.startswith("aiza-") or not RID_RE.match(rid):
+                return None
+            if rid.startswith(CLAUDE_RUNTIME_PREFIX):
+                return self.claude_runtime_response(r)
+            if rid.startswith(CODEX_RUNTIME_PREFIX):
+                return codex_runtime_response(r) if self.codex_child else None
+            if rid.startswith(CLAUDE_MODE_PREFIX):
+                return self.claude_mode_response(r)
+            keep = {"subtype": "error" if r.get("subtype") == "error" else "success", "request_id": rid}
+            if rid.startswith("aiza-root-control-"):
+                op = rid.removeprefix("aiza-root-control-")
+                if (not self.codex_child or re.fullmatch(r"[0-9a-f]{32}", op) is None
+                        or r.get("subtype") not in ("success", "error")):
+                    return None
+                if keep["subtype"] == "error":
+                    status = r.get("status")
+                    if not isinstance(status, str) or status not in ROOT_CONTROL_FAILURES:
+                        status = "unknown"
+                    keep["status"] = status
+                    keep["error"] = ROOT_CONTROL_FAILURES[status]
+                else:
+                    body = r.get("response")
+                    if (not isinstance(body, dict)
+                            or set(body) != {"operation_id", "thread", "control_generation", "field", "model", "mode"}
+                            or body["operation_id"] != op or body["field"] not in ("model", "mode")
+                            or not isinstance(body["thread"], str)
+                            or THREAD_RE.fullmatch(body["thread"]) is None
+                            or not isinstance(body["control_generation"], str)
+                            or re.fullmatch(r"[0-9a-f]{48}", body["control_generation"]) is None
+                            or (body["model"] is not None and (not isinstance(body["model"], str)
+                                                             or not MODEL_RE.fullmatch(body["model"])))
+                            or body["mode"] not in (None, "default", "plan")):
+                        return None
+                    keep["response"] = body
+            elif keep["subtype"] == "error":
+                keep["error"] = str(r.get("error") or "")[:200]
+            elif rid == "aiza-init" and isinstance(r.get("response"), dict):
+                cmds = []
+                for c in (r["response"].get("commands") or [])[:400]:
+                    if isinstance(c, dict) and isinstance(c.get("name"), str):
+                        cmds.append({"name": c["name"][:64], "description": str(c.get("description") or "")[:300]})
+                keep["response"] = {"commands": cmds}
+            elif rid.startswith("aiza-display-") and isinstance(r.get("response"), dict):
+                body = r["response"]
+                thread, control_generation = body.get("thread"), body.get("control_generation")
+                model, mode = body.get("model"), body.get("mode")
+                display_fields = {"thread", "control_generation", "model", "mode"}
+                control_fields = {"models", "modes", "control_api"}
+                fields = set(body)
+                if (fields not in (display_fields, display_fields | control_fields)
+                        or not isinstance(thread, str) or not re.fullmatch(r"[0-9a-f-]{36}", thread)
+                        or not isinstance(control_generation, str)
+                        or not re.fullmatch(r"[0-9a-f]{48}", control_generation)
+                        or (model is not None and (not isinstance(model, str) or not MODEL_RE.fullmatch(model)))
+                        or mode not in (None, "default", "plan")):
+                    return None
+                keep["response"] = {key: body[key] for key in display_fields}
+                if fields != display_fields:
+                    models = body["models"]
+                    if (not self.codex_child or body["control_api"] is not True
+                            or body["modes"] != ["default", "plan"] or not isinstance(models, list)
+                            or len(models) > 128 or not all(
+                                isinstance(item, str) and MODEL_RE.fullmatch(item) for item in models)
+                            or len(set(models)) != len(models)):
+                        return None
+                    keep["response"].update({key: body[key] for key in control_fields})
+
+            return {"type": "control_response", "response": keep}
+        if kind == "assistant" and obj.get("parent_tool_use_id") is None:
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            if msg.get("model") == "<synthetic>" and not obj.get("error"):
+                blocks = [{"type": "text", "text": b["text"][:8000]} for b in (msg.get("content") or [])[:20]
+                          if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+                if blocks:
+                    return {"type": "assistant", "parent_tool_use_id": None,
+                            "message": {"model": "<synthetic>", "content": blocks}}
+            return None
+        if kind == "system":
+            if obj.get("subtype") == "init" and self.mode_generation is not None:
+                with self.mode_lock:
+                    if not self.mode_initialized:
+                        mode = obj.get("permissionMode")
+                        self.mode_initialized = True
+                        if mode in CLAUDE_MODES:
+                            self.mode = mode
+                        elif "permissionMode" in obj and mode is not None:
+                            self.mode_reliable = False
+                return None
+            if obj.get("subtype") == "status" and obj.get("status") == "compacting":
+                return {"type": "system", "subtype": "status", "status": "compacting"}
+            if obj.get("subtype") == "compact_boundary":
+                m = obj.get("compact_metadata") if isinstance(obj.get("compact_metadata"), dict) else {}
+                return {"type": "system", "subtype": "compact_boundary", "compact_metadata": {
+                    k: m.get(k) for k in ("pre_tokens", "post_tokens") if type(m.get(k)) is int} | (
+                    {"trigger": "auto"} if m.get("trigger") == "auto" else {})}
+            return None
+        if kind == "result":
+            return {"type": "result", "is_error": obj.get("is_error") is True,
+                    "stop_reason": obj.get("stop_reason") if isinstance(obj.get("stop_reason"), str) else None}
+        return None
+
+    def forget(self, rid):
+        with self.lock:
+            self.pending.pop(rid, None)
+
+    def reply(self, rid, response, error=None):
+        if error is not None:
+            line = {"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": error}}
+        else:
+            line = {"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                                                             "response": response}}
+        if self.to_claude:
+            self.to_claude((json.dumps(line, ensure_ascii=False) + "\n").encode())
+
+    # in: one line from in.sock -> the line for claude (dict) or None (dropped)
+    def take(self, obj, from_root=False, from_backend=False):
+        """from_root: a talkto that root's aiza-resume-after-boot gives (the window closed: aiza-wake's
+        way, as a talkto into a root pane today) -- a user line only, nothing else goes past the window."""
+        kind = obj.get("type") if isinstance(obj, dict) else None
+        if kind == "control_response":
+            return self._answer(obj, trusted_backend=from_backend)
+        generation = obj.get("unlock_generation") if isinstance(obj, dict) else None
+        if not (from_root and kind == "user") and not (
+                self.authorize(generation) if generation is not None else self.window()):
+            log(f"dropped a {kind!r} line: the root window is closed")
+            return None
+        if kind == "user":
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            text = msg.get("content")
+            if not isinstance(text, str) or not text.strip() or len(text) > TEXT_MAX:
+                log("dropped a user line: not one string of text")
+                return None
+            return {"type": "user", "session_id": "", "parent_tool_use_id": None,
+                    "message": {"role": "user", "content": text}}
+        if kind == "control_request":
+            rid = obj.get("request_id")
+            req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
+            if not isinstance(rid, str) or not rid.startswith("aiza-") or not RID_RE.match(rid) or rid == "aiza-init":
+                return None
+            if req.get("subtype") == "interrupt":
+                return {"type": "control_request", "request_id": rid, "request": {"subtype": "interrupt"}}
+            if (req.get("subtype") == "read_codex_display"
+                    and rid.startswith("aiza-display-")
+                    and re.fullmatch(r"aiza-display-[0-9a-f]{32}", rid)):
+                return {"type": "control_request", "request_id": rid,
+                        "request": {"subtype": "read_codex_display"}}
+            if (not self.codex_child and req.get("subtype") == "set_model"
+                    and isinstance(req.get("model"), str) and MODEL_RE.match(req["model"])):
+                return {"type": "control_request", "request_id": rid,
+                        "request": {"subtype": "set_model", "model": req["model"]}}
+        log(f"dropped a {kind!r} line: not on the list")
+        return None
+
+    def _answer(self, obj, trusted_backend=False):
+        r = obj.get("response") if isinstance(obj.get("response"), dict) else {}
+        rid = r.get("request_id")
+        resp = r.get("response") if isinstance(r.get("response"), dict) else {}
+        with self.lock:
+            p = self.pending.get(rid) if isinstance(rid, str) else None
+        if p is None:
+            log("dropped an answer: no such open request")
+            return None
+        generation = obj.get("unlock_generation")
+        source = obj.get("unlock_generation_source")
+        if source == "browser":
+            if not (isinstance(generation, str) and generation and self.authorize(generation)):
+                log("dropped an answer: its issuing root window generation is no longer authorized")
+                return None
+        elif source in ("internal", "terminal"):
+            # These labels are emitted by the backend after its own request
+            # checks. A JSON string by itself is not proof of that path. The
+            # peer credential checked on in.sock is the backend boundary;
+            # these paths may only dismiss/hand a card back to the terminal,
+            # never grant the protected tool permission.
+            if (not trusted_backend or resp.get("behavior") != "deny"
+                    or resp.get("interrupt") is not True):
+                log("dropped an answer: internal/terminal source is not a trusted dismissal")
+                return None
+        else:
+            log("dropped an answer: no trusted root answer source")
+            return None
+        if resp.get("behavior") == "allow":
+            inp = json.loads(json.dumps(p["input"]))         # this relay's own copy, whatever came
+            if p["tool"] == "AskUserQuestion" and "answers" in (resp.get("updatedInput") or {}):
+                ans = self._answers(p["input"], resp["updatedInput"]["answers"])
+                if ans is None:
+                    log("dropped an answer: its answers are not the question's")
+                    return None
+                inp["answers"] = ans
+            out = {"behavior": "allow", "updatedInput": inp}
+        elif resp.get("behavior") == "deny":
+            msg = resp.get("message") if isinstance(resp.get("message"), str) else "The user denied this."
+            out = {"behavior": "deny", "message": msg[:MESSAGE_MAX]}
+            if resp.get("interrupt") is True:
+                out["interrupt"] = True
+        else:
+            log("dropped an answer: neither allow nor deny")
+            return None
+        with self.lock:
+            if self.pending.pop(rid, None) is None:
+                return None                         # answered meanwhile
+        return {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": out}}
+
+    @staticmethod
+    def _answers(inp, given):
+        """{question text: answer string} for the request's own questions only, each answer capped."""
+        qs = inp.get("questions") if isinstance(inp, dict) else None
+        if not isinstance(given, dict) or not isinstance(qs, list):
+            return None
+        names = {q.get("question") for q in qs if isinstance(q, dict) and isinstance(q.get("question"), str)}
+        out = {}
+        for k, v in given.items():
+            if k not in names or not isinstance(v, str) or len(v) > ANSWER_MAX:
+                return None
+            out[k] = v
+        return out
+
+
+# ---- running --------------------------------------------------------------------------------------
+
+def stream_out(conn, rfd, off, relay, gated, ended, cv):
+    """out.jsonl from off on to conn, following it, until claude ended and all is sent, the reader
+    went, or -- gated (the user's reader) -- the root window is closed (checked before each send)."""
+    try:
+        while True:
+            if gated and not relay.window_now():
+                return                          # closed: cut; the backend comes back once it is open
+            data = os.pread(rfd, 1 << 20, off)
+            if data:
+                conn.sendall(data)
+                off += len(data)
+                continue
+            if ended():
+                return
+            with cv:
+                cv.wait(1)
+            r, _, _ = select.select([conn], [], [], 0)
+            if r and not conn.recv(1, socket.MSG_PEEK):
+                return                          # the reader went
+    except OSError:
+        return
+
+
+def read_lines(conn, cap):
+    """Whole lines from a socket, each at most cap; an over-long one ends the connection."""
+    buf = b""
+    while True:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if len(line) <= cap:
+                yield line
+        if len(buf) > cap:
+            return
+
+
+def lend_codex_control(conn, dispatcher, proc, *, lease_seconds=ROOT_CONTROL_LEASE):
+    """Lend one revocable packet socket from the wrapper's private channel."""
+    if proc.poll() is not None:
+        return
+    until = time.monotonic_ns() + int(lease_seconds * 1_000_000_000)
+    deadline = struct.pack("!Q", until)
+    sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with sender, receiver:
+        try:
+            sender.setblocking(False)
+            registration = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", receiver.fileno()))]
+            if dispatcher.sendmsg([deadline], registration, socket.MSG_DONTWAIT) != len(deadline):
+                return
+            receiver.close()
+            loan = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", sender.fileno()))]
+            remaining = (until - time.monotonic_ns()) / 1_000_000_000
+            if remaining <= 0:
+                return
+            conn.settimeout(remaining)
+            if conn.sendmsg([b"L" + deadline], loan) != 1 + len(deadline):
+                return
+            remaining = (until - time.monotonic_ns()) / 1_000_000_000
+            if remaining > 0:
+                conn.settimeout(remaining)
+                conn.recv(1)
+        except OSError:
+            pass
+        finally:
+            # shutdown changes the socket itself, including the duplicate
+            # still held by a slow or stopped unlockd.
+            try:
+                sender.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+
+def runtime_context(value):
+    if (isinstance(value, dict) and set(value) == {"used", "limit"}
+            and type(value["used"]) is int and 0 <= value["used"] <= 10**9
+            and type(value["limit"]) is int and 0 < value["limit"] <= 10**9):
+        return value
+    return None
+
+
+def codex_runtime_response(response):
+    rid = response["request_id"]
+    if re.fullmatch(CODEX_RUNTIME_PREFIX + "[0-9a-f]{32}", rid) is None:
+        return None
+    subtype = response.get("subtype")
+    clean = {"subtype": subtype, "request_id": rid}
+    if subtype == "error":
+        status = response.get("status")
+        if not isinstance(status, str) or status not in ROOT_CONTROL_FAILURES:
+            status = "unknown"
+        clean.update(status=status, error=ROOT_CONTROL_FAILURES[status])
+    elif subtype == "success" and isinstance(response.get("response"), dict) \
+            and response["response"].get("action") == "side":
+        # /btw (the deployment notes): Codex's own side conversation, one answer, bounded
+        body = response["response"]
+        if (set(body) != {"thread", "control_generation", "action", "answer"}
+                or not isinstance(body["thread"], str) or THREAD_RE.fullmatch(body["thread"]) is None
+                or not isinstance(body["control_generation"], str)
+                or re.fullmatch("[0-9a-f]{48}", body["control_generation"]) is None
+                or not isinstance(body["answer"], str) or not 0 < len(body["answer"]) <= 8000):
+            return None
+        clean["response"] = body
+    elif subtype == "success":
+        body = response.get("response")
+        if (not isinstance(body, dict) or set(body) != {
+                "thread", "control_generation", "action", "effort", "efforts",
+                "fast", "can_fast", "can_compact", "context"}
+                or not isinstance(body["thread"], str) or THREAD_RE.fullmatch(body["thread"]) is None
+                or not isinstance(body["control_generation"], str)
+                or re.fullmatch("[0-9a-f]{48}", body["control_generation"]) is None
+                or body["action"] not in ("read", "effort", "fast", "compact")
+                or body["effort"] not in (None, *CODEX_RUNTIME_EFFORTS)
+                or not isinstance(body["efforts"], list) or len(body["efforts"]) > len(CODEX_RUNTIME_EFFORTS)
+                or not all(e in CODEX_RUNTIME_EFFORTS for e in body["efforts"])
+                or len(set(body["efforts"])) != len(body["efforts"])
+                or (body["fast"] is not None and type(body["fast"]) is not bool)
+                or type(body["can_fast"]) is not bool or type(body["can_compact"]) is not bool
+                or (body["context"] is not None and runtime_context(body["context"]) is None)):
+            return None
+        clean["response"] = body
+    else:
+        return None
+    return {"type": "control_response", "response": clean}
+
+
+def receive_claude_mode(conn, relay, sid, write):
+    """One root-only prepared command, with unlockd's revocable write fence."""
+    with conn:
+        if peer_uid(conn) != 0:
+            return
+        conn.settimeout(1)
+        fds = []
+        fence = None
+        try:
+            packet, controls, flags, _ = conn.recvmsg(1024, socket.CMSG_SPACE(4), socket.MSG_CMSG_CLOEXEC)
+            for level, kind, data in controls:
+                if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                    for (fd,) in struct.iter_unpack("i", data[:len(data) // 4 * 4]):
+                        fds.append(fd)
+            if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                return
+            req = json.loads(packet)
+            if not isinstance(req, dict) or req.get("sid") != sid:
+                return
+            if req == {"verb": "status", "sid": sid} and not fds:
+                conn.send(json.dumps(relay.mode_status()).encode("ascii"))
+                return
+            fields = {"verb", "sid", "relay_generation", "operation_id", "until_ns", "expires_at"}
+            runtime = req.get("verb") == "runtime"
+            extra = {"action", "value"} if runtime else {"expected_mode", "mode"}
+            if (len(fds) != 1 or set(req) != fields | extra
+                    or req["verb"] not in ("commit", "runtime")
+                    or not isinstance(req["operation_id"], str) or re.fullmatch("[0-9a-f]{32}", req["operation_id"]) is None
+                    or not isinstance(req["relay_generation"], str)
+                    or re.fullmatch("[0-9a-f]{48}", req["relay_generation"]) is None
+                    or type(req["until_ns"]) is not int or type(req["expires_at"]) is not int):
+                return
+            if runtime:
+                a, v = req["action"], req["value"]
+                if not (a in ("settings", "context", "compact") and v is None
+                        or a == "effort" and v in CLAUDE_RUNTIME_EFFORTS or a == "fast" and type(v) is bool):
+                    return
+            elif req["expected_mode"] not in (None, *CLAUDE_MODES) or req["mode"] not in CLAUDE_MODES:
+                return
+            fence = os.open(f"/proc/self/fd/{fds[0]}", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+            a, b = os.fstat(fence), os.fstat(fds[0])
+            if (not stat.S_ISREG(a.st_mode) or a.st_uid != CLAUDE_MODE_OWNER_UID or a.st_nlink != 0 or a.st_size != 1
+                    or (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)):
+                return
+            fcntl.flock(fence, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.pread(fence, 1, 0) != b"P":
+                return
+
+            setter = runtime and req["action"] in CLAUDE_RUNTIME_SETTERS
+            settled = False
+
+            def write_before_expiry(wire):
+                nonlocal settled
+                if time.monotonic_ns() >= req["until_ns"] or time.time() >= req["expires_at"]:
+                    return b"N"
+                # Record uncertainty before touching the pipe. If the relay
+                # dies during the write, unlockd cannot report "not sent".
+                if os.pwrite(fence, b"I", 0) != 1:
+                    return b"N"
+                result = write(wire, req["until_ns"], req["expires_at"])
+                if setter:
+                    # Settle while the relay still holds mode_lock, so the
+                    # next setter cannot pass an unrecorded physical write.
+                    try:
+                        settled = os.pwrite(fence, result, 0) == 1
+                    except OSError:
+                        pass
+                    if not settled:
+                        return b"U"
+                return result
+
+            try:
+                if runtime:
+                    result = relay.claude_runtime_start(req["operation_id"], req["relay_generation"],
+                                                       req["action"], req["value"], write_before_expiry)
+                else:
+                    result = relay.claude_mode_start(req["operation_id"], req["relay_generation"],
+                                                    req["expected_mode"], req["mode"], write_before_expiry)
+            except Exception:
+                result = b"U"
+            try:
+                if not settled and os.pwrite(fence, result, 0) != 1:
+                    result = b"U"
+            finally:
+                os.close(fence)
+                fence = None
+                if setter:
+                    relay.schedule_claude_runtime_expiry(req["operation_id"])
+                elif not runtime:
+                    relay.schedule_claude_mode_expiry(req["operation_id"])
+            conn.send(result)
+        except (OSError, ValueError, RecursionError):
+            pass
+        finally:
+            if fence is not None:
+                os.close(fence)
+            for fd in fds:
+                os.close(fd)
+
+
+# ---- LOGIN: root's login without a screen (2026-12-18, the user) -----------
+# `aiza-chat-relay <user> <id> --login`, typed into <user>'s root window as the relay of a chat is. Only
+# the user's own backend (SO_PEERCRED: that uid, not root) may send to in.sock, and only while the root
+# window is open (asked for each line):
+#   {"type": "login_start", "tool": "claude"|"codex"}   once: the relay runs that tool's fixed command
+#        (LOGIN_TOOLS, HOME=/root, a clean environment) on a pty of its own, echo off. Nothing of the
+#        line chooses the command, its arguments or its environment.
+#   {"type": "login_line", "text": "<one line>"}       the code: LOGIN_LINE_RE (no control characters, no
+#        newline, at most LOGIN_LINE_MAX), written to the pty with one CR, while the login runs.
+# out.jsonl gets {"type": "login_output", "text"} (what the pty printed, without ANSI/OSC, every place a
+# line typed in -- or a part of it split at "#" -- shows up masked: a tool that draws its own input field,
+# "Paste code here > <what was typed>", echoes it whatever the pty's echo) and, at the end, {"type": "login_end", "ok": <exit status 0>}. Neither the code,
+# the URL nor any pty byte goes to this relay's log (its stderr) -- only that a login started or ended.
+# The window closing stops the login (its process group). No start within LOGIN_START_WAIT, or a login
+# longer than LOGIN_MAX, ends it too. One login per relay; the relay ends with it.
+LOGIN_ARG = "--login"
+LOGIN_TOOLS = {"claude": ("/root/.local/bin/claude", "auth", "login"),
+               "codex": ("/usr/local/bin/codex", "login", "--device-auth")}
+LOGIN_ENV = {"HOME": "/root", "USER": "root", "LOGNAME": "root", "TERM": "xterm-256color",
+             "LANG": "C.UTF-8", "PATH": "/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+LOGIN_CWD = "/root"
+LOGIN_LINE_MAX = 512
+LOGIN_LINE_RE = re.compile(r"[^\x00-\x1f\x7f-\x9f\u2028\u2029]{1,%d}" % LOGIN_LINE_MAX)
+LOGIN_START_WAIT = 120
+LOGIN_MAX = 900
+LOGIN_QUIET = 0.4
+LOGIN_TEXT_MAX = 8000           # one login_output's text
+LOGIN_OUT_MAX = 1 << 20         # all of them
+LOGIN_KILL_WAIT = 2.0
+LOGIN_MASK = "●●●●"
+LOGIN_MASK_MIN = 4              # a part of a typed line (split at "#") shorter than this is not looked for
+LOGIN_ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-B]|\x1b[=>]")
+
+
+def login_args_ok(argv):
+    """(user, id, uid) for `<user> <id> --login`, else None."""
+    if len(argv) != 3 or argv[2] != LOGIN_ARG:
+        return None
+    got = args_ok([argv[0], argv[1], "--", "login"])
+    return (got[0], got[1], got[3]) if got else None
+
+
+def login_text(raw):
+    s = LOGIN_ANSI_RE.sub("", raw.decode("utf-8", "replace"))
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def login_spawn(argv):
+    """argv (one of LOGIN_TOOLS) on a new pty as root: (pid, master fd). The child has its own session."""
+    import pty
+    import termios
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            try:
+                a = termios.tcgetattr(0)
+                a[3] &= ~(termios.ECHO | termios.ECHONL)       # the code typed in is not printed back
+                termios.tcsetattr(0, termios.TCSANOW, a)
+            except termios.error:
+                pass
+            os.chdir(LOGIN_CWD)
+            os.execve(argv[0], list(argv), dict(LOGIN_ENV))
+        finally:
+            os._exit(127)
+    try:
+        import termios as _t
+        fcntl.ioctl(fd, _t.TIOCSWINSZ, struct.pack("HHHH", 50, 2000, 0, 0))   # the long URL on one line
+    except OSError:
+        pass
+    return pid, fd
+
+
+class Login:
+    """One login: what comes in on in.sock, the pty's output to out.jsonl (note), its end."""
+
+    def __init__(self, window, note, spawn=None, kill=None):
+        self.window = window
+        self.note = note
+        self.spawn = spawn or login_spawn
+        self.kill = kill or (lambda pid, sig: os.killpg(pid, sig))
+        self.lock = threading.Lock()
+        self.started = False
+        self.cancelled = False
+        self.pid = None
+        self.fd = None
+        self.typed = set()
+        self.said = set()
+        self.out_size = 0
+        self.ended = threading.Event()
+
+    def take(self, obj, from_user):
+        """A line from in.sock. True if acted on; nothing of it is logged."""
+        if not from_user or not isinstance(obj, dict) or not self.window():
+            return False
+        kind = obj.get("type")
+        if kind == "login_start" and set(obj) == {"type", "tool"} and obj.get("tool") in LOGIN_TOOLS:
+            with self.lock:
+                if self.started or self.cancelled or self.ended.is_set():
+                    log("login: one at a time; another start refused")
+                    return False
+                self.started = True
+            try:
+                pid, fd = self.spawn(LOGIN_TOOLS[obj["tool"]])
+            except OSError:
+                log(f"login: {obj['tool']} could not be started")
+                self.finish(None)
+                return False
+            with self.lock:
+                self.pid, self.fd = pid, fd
+            log(f"login: {obj['tool']} started")
+            threading.Thread(target=self.watch, args=(pid, fd), daemon=True).start()
+            if self.cancelled or not self.window():
+                self.stop("cancelled during start")
+                return False
+            return True
+        if (kind == "login_line" and set(obj) == {"type", "text"} and isinstance(obj.get("text"), str)
+                and LOGIN_LINE_RE.fullmatch(obj["text"])):
+            with self.lock:
+                fd = None if self.ended.is_set() or self.cancelled else self.fd
+                if fd is None or not self.window():
+                    return False
+                self.typed.add(obj["text"].strip())
+                data = obj["text"].encode() + b"\r"
+                try:
+                    return os.write(fd, data) == len(data)
+                except OSError:
+                    return False
+        log("login: a line was dropped")
+        return False
+
+    def masks(self):
+        """What was typed in, and its parts split at "#", longest first."""
+        with self.lock:
+            typed = set(self.typed)
+        found = set()
+        for t in typed:
+            for part in [t] + t.split("#"):
+                part = part.strip()
+                if len(part) >= LOGIN_MASK_MIN:
+                    found.add(part)
+        return sorted(found, key=len, reverse=True)
+
+    def lines(self, raw):
+        """The pty's bytes as new lines to show: no escapes, what was typed masked, none said before."""
+        masks = self.masks()
+        fresh = []
+        for line in login_text(raw).split("\n"):
+            for m in masks:
+                line = line.replace(m, LOGIN_MASK)
+            line = line.rstrip()
+            if line.strip() and line.strip() != LOGIN_MASK and line not in self.said:
+                self.said.add(line)
+                fresh.append(line)
+        return fresh
+
+    def has_typed_head(self, raw):
+        """raw, masked, still holds the head (LOGIN_MASK_MIN characters) of something typed in."""
+        masks = self.masks()
+        text = login_text(raw)
+        for m in masks:
+            text = text.replace(m, LOGIN_MASK)
+        return any(m[:LOGIN_MASK_MIN] in text for m in masks)
+
+    def flush(self, buf):
+        """At a quiet moment: the whole lines of buf said; the unfinished last one kept (a tool drawing
+        its input field may go on with it), and said as well -- as a prompt waiting for input -- only if
+        it holds no head of what was typed. Returns what is kept."""
+        pos = max(buf.rfind(b"\n"), buf.rfind(b"\r"))
+        if pos >= 0:
+            self.say(buf[:pos + 1])
+            buf = buf[pos + 1:]
+        if buf and not self.has_typed_head(buf):
+            self.say(buf)
+        return buf
+
+    def say(self, raw, final=False):
+        with self.lock:
+            if self.typed or self.cancelled:
+                return
+        if final and raw and not raw.endswith((b"\n", b"\r")):
+            pos = max(raw.rfind(b"\n"), raw.rfind(b"\r"))
+            if self.has_typed_head(raw[pos + 1:]):
+                raw = raw[:pos + 1]             # an unfinished line with the head of the code: not shown
+        fresh = self.lines(raw)
+        if not fresh:
+            return
+        text = "\n".join(fresh)[:LOGIN_TEXT_MAX]
+        if self.out_size + len(text) > LOGIN_OUT_MAX:
+            return
+        self.out_size += len(text)
+        self.note({"type": "login_output", "text": text})
+
+    def watch(self, pid, fd, quiet=LOGIN_QUIET):
+        buf = b""
+        while True:
+            try:
+                r, _, _ = select.select([fd], [], [], quiet)
+            except (OSError, ValueError):
+                break
+            if not r:
+                buf = self.flush(buf)
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:                     # EIO: the child's side is closed
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > (1 << 20):
+                buf = self.flush(buf)
+                if len(buf) > (1 << 20):
+                    buf = b""                   # one endless line: not shown
+        self.say(buf, final=True)
+        rc = None
+        try:
+            _, status = os.waitpid(pid, 0)
+            rc = os.waitstatus_to_exitcode(status)
+        except OSError:
+            pass
+        with self.lock:
+            self.fd = None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.finish(rc)
+
+    def finish(self, rc):
+        with self.lock:
+            if self.ended.is_set():
+                return
+            self.fd = None
+            try:
+                self.note({"type": "login_end", "ok": rc == 0 and not self.cancelled})
+            finally:
+                self.ended.set()
+        log(f"login: ended ({'ok' if rc == 0 else 'not ok'})")
+
+    def stop(self, why):
+        """The login's process group, TERM then KILL; the watcher then finishes it."""
+        with self.lock:
+            self.cancelled = True
+            pid = self.pid if not self.ended.is_set() else None
+        if pid is None:
+            if not self.started:
+                self.finish(None)
+            return
+        log(f"login: stopped ({why})")
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                self.kill(pid, sig)
+            except OSError:
+                return
+            if self.ended.wait(LOGIN_KILL_WAIT):
+                return
+
+
+def main_login(user, sid, uid):
+    if not in_users_window(user):
+        log(f"not in {user}'s root window; refused")
+        return 2
+    sfd, path = session_dir(user, sid)
+    old = os.umask(0o077)
+    out_fd = os.memfd_create("login-output", os.MFD_CLOEXEC)
+    socks = {}
+    for n in ("in.sock", "out.sock"):
+        sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sk.bind(f"{path}/{n}")
+        os.chmod(f"{path}/{n}", 0o600, follow_symlinks=False)
+        sk.listen(8)
+        socks[n] = sk
+    os.umask(old)
+    out_cv = threading.Condition(threading.Lock())
+
+    def note(obj):
+        os.write(out_fd, (json.dumps(obj, ensure_ascii=False) + "\n").encode())
+        with out_cv:
+            out_cv.notify_all()
+    relay = Relay(user, uid)                    # its window_now() for the readers
+    binding = {}
+    binding_lock = threading.Lock()
+
+    def authorized():
+        return bool(binding and window_authz(user, binding["unlock_key"], binding["generation"]))
+
+    login = Login(authorized, note)
+
+    def grant():
+        last = None
+        began = time.monotonic()
+        while not login.ended.is_set():
+            now = authorized() if binding else relay.window()
+            if not now and login.started:
+                login.stop("the root window closed")
+            if now != last:
+                for n in socks:
+                    try:
+                        os.chown(f"{path}/{n}", uid if now else 0, 0, follow_symlinks=False)
+                    except OSError:
+                        pass
+                last = now
+            waited = time.monotonic() - began
+            if not login.started and waited > LOGIN_START_WAIT:
+                login.stop("not started")
+            elif login.started and waited > LOGIN_MAX:
+                login.stop("too long")
+            time.sleep(WINDOW_EVERY)
+
+    def serve_in(conn):
+        with conn:
+            from_user = peer_uid(conn) == uid
+            if not from_user:
+                return
+            for raw in read_lines(conn, LINE_IN_MAX):
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    continue
+                ok = False
+                if isinstance(obj, dict):
+                    pins = {k: obj.get(k) for k in ("unlock_key", "generation", "launch")}
+                    with binding_lock:
+                        valid = (isinstance(pins["launch"], str) and re.fullmatch(r"[0-9a-f]{48}", pins["launch"])
+                                 and isinstance(pins["unlock_key"], str) and valid_unlock_generation(pins["generation"])
+                                 and window_authz(user, pins["unlock_key"], pins["generation"]))
+                        if valid and not binding and obj.get("type") in ("login_start", "login_stop"):
+                            binding.update(pins)
+                        if valid and pins == binding:
+                            payload = {k: v for k, v in obj.items() if k not in pins}
+                            if payload == {"type": "login_stop"}:
+                                login.stop("requested")
+                                ok = login.ended.is_set()
+                            else:
+                                ok = login.take(payload, from_user)
+                conn.sendall((json.dumps({"ok": bool(ok)}) + "\n").encode())
+
+    def serve_out(conn):
+        with conn:
+            if not peer_ok(conn, uid):
+                return
+            conn.settimeout(10)
+            try:
+                req = json.loads(next(read_lines(conn, 8192), b""))
+                if not isinstance(req, dict) or req != binding or not authorized():
+                    return
+            except (OSError, ValueError, StopIteration):
+                return
+            conn.settimeout(None)
+            offset = 0
+            partial = False
+            while authorized():
+                # Snapshot before pread. EOF observed before finish() published
+                # the last frame cannot terminate this reader.
+                finished = login.ended.is_set()
+                chunk = os.pread(out_fd, 65536, offset)
+                if chunk:
+                    if not authorized():
+                        break
+                    conn.sendall(chunk)
+                    offset += len(chunk)
+                    partial = not chunk.endswith(b"\n")
+                elif finished:
+                    return
+                else:
+                    with out_cv:
+                        out_cv.wait(0.1)
+            # Only a previously authenticated stream gets this fixed cleanup
+            # acknowledgement. Never drain PTY output after revocation.
+            login.stop("login window closed")
+            if login.ended.is_set():
+                # Invalidate even a complete JSON value missing only the LF.
+                # Never finish an output record after the window closed.
+                if partial:
+                    conn.sendall(b"!\n")
+                conn.sendall(b'{"type":"login_end","ok":false}\n')
+
+    def accept(sk, fn):
+        slots = threading.BoundedSemaphore(CONN_MAX)
+
+        def run(c):
+            try:
+                fn(c)
+            finally:
+                slots.release()
+        while True:
+            try:
+                c, _ = sk.accept()
+            except OSError:
+                return
+            if not slots.acquire(blocking=False):
+                c.close()
+                continue
+            threading.Thread(target=run, args=(c,), daemon=True).start()
+
+    threading.Thread(target=grant, daemon=True).start()
+    threading.Thread(target=accept, args=(socks["in.sock"], serve_in), daemon=True).start()
+    threading.Thread(target=accept, args=(socks["out.sock"], serve_out), daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *a: login.stop("stopped"))
+    signal.signal(signal.SIGHUP, lambda *a: login.stop("stopped"))
+    login.ended.wait()
+    with out_cv:
+        out_cv.notify_all()
+    time.sleep(1)                               # a reader takes the last lines
+    for sk in socks.values():
+        sk.close()
+    for n in ("in.sock", "out.sock"):
+        try:
+            os.unlink(n, dir_fd=sfd)
+        except OSError:
+            pass
+    os.close(out_fd)
+    return 0
+
+
+def main(argv):
+    login_got = login_args_ok(argv)
+    if login_got is not None:
+        return main_login(*login_got)
+    got = args_ok(argv)
+    if got is None:
+        log("usage: aiza-chat-relay <user> <12-hex id> -- claude …")
+        return 2
+    user, sid, cmd, uid = got
+    if not in_users_window(user):
+        log(f"not in {user}'s root window; refused")
+        return 2
+    try:
+        top = files_top(os.getcwd())
+    except OSError:
+        top = None
+    files = Files(user, uid, top)
+    sfd, path = session_dir(user, sid)
+    relay = Relay(user, uid, codex_child=cmd[0] == CODEX_CHAT, claude_mode=root_claude_mode_target(cmd))
+    can_lend = root_codex_control_target(cmd)
+    try:
+        untrusted = untrusted_flags(cmd, os.getcwd())
+    except OSError:                         # the folder is gone
+        untrusted = untrusted_flags(cmd, None)
+    cmd = cmd + untrusted                   # after claude_mode was decided from the launch itself
+    old = os.umask(0o077)
+    out_fd = os.open("out.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o600, dir_fd=sfd)
+    err_fd = os.open("err", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o600, dir_fd=sfd)
+    socks = {}
+    for n in ("in.sock", "out.sock", FILES_SOCK):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(f"{path}/{n}")            # root's directories all the way: the name cannot be moved under us
+        os.chmod(f"{path}/{n}", 0o600, follow_symlinks=False)
+        s.listen(8)
+        socks[n] = s
+    mode_sock = None
+    if relay.mode_generation is not None:
+        mode_sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        mode_sock.bind(f"{path}/{CLAUDE_MODE_SOCK}")
+        os.chmod(f"{path}/{CLAUDE_MODE_SOCK}", 0o600, follow_symlinks=False)
+        mode_sock.listen(8)
+    os.umask(old)
+    out_lock = threading.Lock()
+    out_cv = threading.Condition(out_lock)
+
+    env = dict(os.environ, AIZA_CHAT="1")
+    env.pop(ROOT_CONTROL_ENV, None)
+    dispatcher = None
+    if can_lend:
+        dispatcher, control_input = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with control_input:
+            env[ROOT_CONTROL_ENV] = str(control_input.fileno())
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=err_fd, env=env, pass_fds=(control_input.fileno(),))
+            except BaseException:
+                dispatcher.close()
+                raise
+    else:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err_fd, env=env)
+    in_lock = threading.Lock()
+
+    def to_claude(data):
+        with in_lock:
+            try:
+                proc.stdin.write(data)
+                proc.stdin.flush()
+            except (BrokenPipeError, ValueError, OSError):
+                pass
+    def write_claude_mode(data, until, expires):
+        if not in_lock.acquire(blocking=False):
+            return b"N"
+        try:
+            if proc.poll() is not None:
+                return b"N"
+            ordinary = proc.stdin.fileno()
+            fd = os.open(f"/proc/self/fd/{ordinary}", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                if (len(data) > os.fpathconf(fd, "PC_PIPE_BUF") or time.monotonic_ns() >= until
+                        or time.time() >= expires):
+                    return b"N"
+                return b"W" if os.write(fd, data) == len(data) else b"U"
+            finally:
+                os.close(fd)
+        except (BlockingIOError, BrokenPipeError):
+            return b"N"
+        except (OSError, ValueError):
+            return b"U"
+        finally:
+            in_lock.release()
+
+    relay.to_claude = to_claude
+
+    def note(obj):
+        """A line of the relay's own into out.jsonl (claude's lines are built anew in relay.out, which
+        never gives this type)."""
+        os.write(out_fd, (json.dumps(obj, ensure_ascii=False) + "\n").encode())
+        with out_cv:
+            out_cv.notify_all()
+    relay.note = note
+    if untrusted:
+        note({"type": "aiza_untrusted_folder"})
+    to_claude((json.dumps(INIT) + "\n").encode())
+
+    def grant():
+        """The sockets are the user's only while their window is open."""
+        last = None
+        while proc.poll() is None:
+            now = relay.window()
+            if not now:
+                files.drop()                    # the window closed: the names go with it
+            if now != last:
+                for n in socks:
+                    try:
+                        os.chown(f"{path}/{n}", uid if now else 0, 0, follow_symlinks=False)
+                    except OSError:
+                        pass
+                last = now
+            time.sleep(WINDOW_EVERY)
+
+    def serve_in(conn):
+        with conn:
+            if not peer_ok(conn, uid):
+                return
+            peer = peer_uid(conn)
+            from_root = peer == 0
+            from_backend = peer == uid
+            for raw in read_lines(conn, LINE_IN_MAX):
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "aiza_root_codex_control_lease":
+                    if (from_root and dispatcher is not None
+                            and obj == {"type": "aiza_root_codex_control_lease", "sid": sid}):
+                        lend_codex_control(conn, dispatcher, proc)
+                    return
+                line = relay.take(obj, from_root=from_root, from_backend=from_backend)
+                if line is not None:
+                    relay.claude_runtime_input(line)
+                    to_claude((json.dumps(line, ensure_ascii=False) + "\n").encode())
+
+    def serve_out(conn):
+        """"<offset>\\n" in; out.jsonl from there, then each new line, until either end goes."""
+        with conn:
+            if not peer_ok(conn, uid):
+                return
+            # the user's reader only while the window is open, checked before each send (root's always)
+            gated = peer_uid(conn) != 0
+            conn.settimeout(10)
+            try:
+                first = next(read_lines(conn, 32), b"")
+            except (OSError, StopIteration):
+                return
+            if not first.isdigit():
+                return
+            off = int(first)
+            conn.settimeout(None)
+            rfd = os.open("out.jsonl", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=sfd)
+            try:
+                stream_out(conn, rfd, off, relay, gated, lambda: proc.poll() is not None, out_cv)
+            finally:
+                os.close(rfd)
+
+    def accept(s, fn):
+        slots = threading.BoundedSemaphore(CONN_MAX)
+
+        def run(c):
+            try:
+                fn(c)
+            finally:
+                slots.release()
+        while True:
+            try:
+                c, _ = s.accept()
+            except OSError:
+                return
+            if not slots.acquire(blocking=False):
+                c.close()                       # too many at once
+                continue
+            threading.Thread(target=run, args=(c,), daemon=True).start()
+
+    threading.Thread(target=grant, daemon=True).start()
+    threading.Thread(target=accept, args=(socks["in.sock"], serve_in), daemon=True).start()
+    threading.Thread(target=accept, args=(socks["out.sock"], serve_out), daemon=True).start()
+    threading.Thread(target=accept, args=(socks[FILES_SOCK], files.serve), daemon=True).start()
+    if mode_sock is not None:
+        def serve_mode(conn):
+            receive_claude_mode(conn, relay, sid, write_claude_mode)
+        threading.Thread(target=accept, args=(mode_sock, serve_mode), daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *a: proc.terminate())
+    signal.signal(signal.SIGHUP, lambda *a: proc.terminate())
+
+    out_soft = out_full = False
+    while True:
+        raw = proc.stdout.readline(LINE_OUT_MAX + 1)
+        if not raw:
+            break
+        if not raw.endswith(b"\n"):
+            while raw and not raw.endswith(b"\n"):          # over-long: skipped to its end
+                raw = proc.stdout.readline(LINE_OUT_MAX + 1)
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        keep = relay.out(obj)
+        if keep is None:
+            continue
+        size = os.fstat(out_fd).st_size
+        if size >= OUT_SOFT and keep.get("type") == "stream_event":
+            continue                            # big already: the text comes from the transcript only
+        if size >= OUT_HARD:
+            if keep.get("type") == "control_request":
+                # nobody can be shown it any more: not allowed
+                relay.forget(keep["request_id"])
+                relay.reply(keep["request_id"], {"behavior": "deny", "message": "aiza cannot show more; not allowed."})
+            if not out_full:
+                out_full = True
+                log("out.jsonl is full; nothing more is kept")
+            continue
+        if size >= OUT_SOFT and not out_soft:
+            out_soft = True
+            os.write(out_fd, (json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {
+                "model": "<synthetic>", "content": [{"type": "text", "text":
+                    "(aiza: 出力が大きくなったので、途中の文はもう流しません。返事は会話の記録から出ます)"}]}},
+                ensure_ascii=False) + "\n").encode())
+        os.write(out_fd, (json.dumps(keep, ensure_ascii=False) + "\n").encode())
+        with out_cv:
+            out_cv.notify_all()
+    rc = proc.wait()
+    if dispatcher is not None:
+        dispatcher.close()
+    with out_cv:
+        out_cv.notify_all()
+    for n, s in socks.items():
+        s.close()
+    if mode_sock is not None:
+        mode_sock.close()
+    time.sleep(1)                       # a reader takes the last lines
+    for n in ("in.sock", "out.sock", FILES_SOCK, CLAUDE_MODE_SOCK, "out.jsonl"):
+        try:
+            os.unlink(n, dir_fd=sfd)
+        except OSError:
+            pass
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

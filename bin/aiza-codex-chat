@@ -1,0 +1,1502 @@
+#!/usr/bin/python3 -I
+"""Codex without a screen (会話だけ) for aiza: `codex app-server` behind the same stream-json lines as
+`claude -p --input-format stream-json --output-format stream-json`, so a pane's chat.in / chat.out, the
+backend's chat tailer and the page take it as they take Claude's.
+
+In (stdin, one JSON object a line, only what aiza builds):
+  {"type": "user", "message": {"content": text}}           -> turn/start, or into the running turn
+  {"type": "control_request", "request": {"subtype": ...}}  -> initialize / interrupt / set_model
+  {"type": "control_response", "response": {...}}           -> the answer to one of our can_use_tool asks
+Out (stdout):
+  {"type": "system", "subtype": "init", "session_id": thread id}
+  stream_event content_block_start / content_block_delta (text_delta)  -- the answer as it is written
+  {"type": "control_request", "request": {"subtype": "can_use_tool", ...}}  -- a request Codex's own
+        PermissionRequest hook left undecided; answered only through the request id made here
+  {"type": "control_cancel_request"}  -- such a request settled otherwise (an interrupt)
+  {"type": "result"}  -- a turn ended
+The conversation itself (settled messages, the status card) still comes from Codex's hooks and its
+rollout, as for the TUI. Each pane runs its own app-server (never the shared daemon: its environment
+would be another session's).
+"""
+import json
+import importlib.util
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+
+CODEX = "/usr/local/bin/codex"     # the shared Codex; fixed (no flag picks what runs: the hook checks its exe)
+SANDBOX = "workspace-write"        # without --bypass: Codex's own sandbox, never widened by its config
+APPROVAL = "on-request"            # ... and its confirmations asked, whatever its config says
+DIFF_WHOLE = 19000                # a file change's whole diff goes to its card only up to this (aiza-backend ASK_DETAIL_MAX is 20000)
+
+
+def plain_line(text):
+    """A path or word that stays on one line and hides nothing: no newline, no control, format or
+    line/paragraph-separator character (they can fake a header line or reorder what is read)."""
+    return isinstance(text, str) and bool(text) and not any(
+        unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in text)
+
+
+def whole_change(changes, grant_root=None):
+    """The whole of a file change as one text for a card to show, or None when it cannot be shown whole
+    (a change without a text diff, a path or kind that is not one plain line). A header line starts at
+    column 0 and every line of a diff is indented by "| ", so a diff cannot imitate a header."""
+    parts = []
+    if grant_root is not None:
+        if not plain_line(grant_root):
+            return None
+        parts.append(f"*** 次のフォルダ全体への書き込みを許す: {grant_root}")
+    for c in changes:
+        raw = c.get("kind") if isinstance(c, dict) else None
+        kind = raw.get("type") if isinstance(raw, dict) else raw
+        move = raw.get("move_path") if isinstance(raw, dict) else None
+        if (not isinstance(c, dict) or not isinstance(c.get("diff"), str) or not plain_line(c.get("path"))
+                or not isinstance(kind, str) or not re.fullmatch(r"[a-zA-Z_]{1,24}", kind)
+                or (move is not None and not plain_line(move))):
+            return None
+        head = f"*** {kind} {c['path']}" + (f" -> {move}" if move is not None else "")
+        parts.append(head + "".join("\n| " + line for line in c["diff"].split("\n")))
+    return "\n".join(parts) if parts else None
+
+
+DIFF_HEAD = 1500                   # a file change's diff shown on its card, from the top
+STARTTIME_FIELD = 21          # /proc/<pid>/stat, after the command name: field 22 counted from 1
+RELAY_ENV = "AIZA_CODEX_CHAT_RELAY"
+APPROVALS = {
+    "item/commandExecution/requestApproval": "v2",
+    "item/fileChange/requestApproval": "v2",
+    "item/permissions/requestApproval": "perm",
+    "execCommandApproval": "v1",
+    "applyPatchApproval": "v1",
+}
+USER_INPUT = "item/tool/requestUserInput"   # Codex asking the user to pick among options (experimental)
+INPUT_FEATURE = "features.default_mode_request_user_input=true"   # also outside Plan mode; set by -c, never in config
+INPUT_MAX_QUESTIONS, INPUT_MAX_OPTIONS = 6, 12
+WITHDRAW_RE = re.compile(r"^[ \t]*\[\[aiza:withdraw\]\][ \t]*$", re.M)   # a whole line of the message, never a part of one
+WITHDRAW_NOTE = ("選択肢の質問は request_user_input(または request_user_input_async)で出します。"
+                 "request_user_input_async で出した質問をやめるときは、応答の最後に [[aiza:withdraw]] だけの行を書いてください"
+                 "(その質問のカードが取り下げられます)。新しい非同期の質問を出すと、前の質問は自動で取り下げられます。")
+LATER_MARK = "aiza:later"          # the backend keeps such a card open after the turn ends (the user answers next)
+INPUT_HEADER = "Codex 質問/Question/问题"   # a fixed word (ja/en/zh): Codex's own header never reaches a notice
+LINE_MAX = 1 << 20
+MODEL_RE = re.compile(r"^[A-Za-z0-9._\[\]-]{1,60}$")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+ROOT_CONTROL_FD_ENV = "AIZA_ROOT_CODEX_CONTROL_FD"
+ROOT_CONTROL_HELPER = "/opt/sandbox-shared/tools/lib/codex_root_control_input.py"
+
+
+def load_root_control_helper():
+    """Load the host-installed, non-writable receiver only from its fixed path."""
+    try:
+        st = os.stat(ROOT_CONTROL_HELPER, follow_symlinks=False)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, 65534)
+                or st.st_mode & 0o022):
+            return None
+        spec = importlib.util.spec_from_file_location("aiza_codex_root_control_input", ROOT_CONTROL_HELPER)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except (OSError, ImportError, AttributeError, SyntaxError, ValueError):
+        return None
+
+
+def root_reviewer():
+    # Only root's own preference may override a resumed thread. Do not
+    # take it from a project, the request, or an inherited CODEX_HOME.
+    if os.geteuid() != 0:
+        return None
+    import tomllib
+    try:
+        with open("/root/.codex/config.toml", "rb") as f:
+            return "auto_review" if tomllib.load(f).get("approvals_reviewer") == "auto_review" else "user"
+    except (OSError, ValueError):
+        return "user"
+
+
+def starttime(pid):
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        raw = f.read()
+    return int(raw[raw.rindex(b")") + 2:].split()[STARTTIME_FIELD - 2])
+
+
+def die_with_parent():
+    """The app-server goes when this relay does, even on a kill -9 (its stdin alone would keep it only
+    until it next read)."""
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)     # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+def permissions_text(perm, reason):
+    """What a permissions request asks for, in words for its card."""
+    words = []
+    perm = perm if isinstance(perm, dict) else {}
+    fs = perm.get("fileSystem") if isinstance(perm.get("fileSystem"), dict) else {}
+    for k, v in fs.items():
+        if isinstance(v, list) and v:
+            words.append(f"ファイル({k}): " + ", ".join(str(x.get("path") if isinstance(x, dict) else x)[:200]
+                                                    for x in v[:10]))
+    net = perm.get("network")
+    if net:
+        words.append("ネットワーク: " + json.dumps(net, ensure_ascii=False)[:300])
+    head = str(reason or "追加の権限")[:500]
+    return head + ("(" + "; ".join(words) + ")" if words else "")
+
+
+class Relay:
+    def __init__(self, argv, out=None):
+        self.out = out or sys.stdout
+        self.out_lock = threading.Lock()
+        self.n = 0
+        self.calls = {}               # our request id -> [event, reply]
+        self.calls_lock = threading.Lock()
+        self.asks = {}                # our can_use_tool request id -> (app-server request id, kind, params)
+        self.by_server_id = {}        # app-server request id -> our request id
+        self.asks_lock = threading.Lock()
+        self.thread = None
+        self.turn = None              # the running turn's id
+        self.turn_lock = threading.Lock()
+        self.selection_lock = threading.Lock()
+        self.turn_request_generation = 0
+        self.model = None
+        self.default_model = None
+        self.display_model = None
+        self.display_mode = None
+        self.root_mode_unconfirmed = False
+        self.models = []
+        self.model_capabilities = {}
+        self.service_tier = None
+        self.runtime_control_lock = threading.Lock()
+        self.root_runtime_operations = set()
+        self.runtime_settings_uncertain = False
+        self.compact_unconfirmed = False
+        self.pending_model = None
+        self.pending_model_request = None
+        self.mode = None
+        self.effort = None
+        self.limit_reset = None
+        self.usage_lock = threading.Lock()
+        self.usage_fetch_lock = threading.Lock()
+        self.usage_epoch = 0
+        self.usage_account = None
+        self.usage_windows = {}
+        self.usage_context = self.usage_stop = None
+        self.usage_ready = False
+        self.usage_turn = None
+        self.token_usage = None
+        self.usage_run = secrets.token_hex(16)
+        self.control_generation = secrets.token_hex(24)
+        self.root_setting_lock = threading.Lock()
+        self.root_settings_poisoned = False
+        self.root_control_receiver = None
+        self.root_control_api = False
+        self.root_mode_refresh_pending = False
+        self.root_mode_refresh_retry_at = 0.0
+        self.root_mode_observation_generation = 0
+        self.resume, self.bypass = None, False
+        self.items = {}               # item id -> a file change's paths and diff head (its card's words)
+        self.replay_user_messages = False
+        a = list(argv)
+        while a:
+            x = a.pop(0)
+            if x == "--resume" and a:
+                self.resume = a.pop(0)
+            elif x == "--model" and a:
+                self.model = a.pop(0)
+            elif x == "--replay-user-messages":
+                self.replay_user_messages = True
+            elif x == "--bypass":
+                self.bypass = True
+        self.proc = None
+        self.told_updated = False
+
+    # ---- out ----
+    def emit(self, obj):
+        with self.out_lock:
+            self.out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            self.out.flush()
+
+    def note(self, text):
+        """A line the page shows as aiza's own (the backend takes a synthetic assistant line so)."""
+        self.emit({"type": "assistant", "parent_tool_use_id": None,
+                   "message": {"model": "<synthetic>", "role": "assistant",
+                               "content": [{"type": "text", "text": text}]}})
+
+    # ---- app-server ----
+    def send(self, obj):
+        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.flush()
+
+    def call_raw(self, method, params, timeout=120):
+        with self.calls_lock:
+            self.n += 1
+            rid = self.n
+            slot = [threading.Event(), None]
+            self.calls[rid] = slot
+        self.send({"id": rid, "method": method, "params": params})
+        if not slot[0].wait(timeout):
+            with self.calls_lock:
+                self.calls.pop(rid, None)
+            raise TimeoutError(method)
+        return slot[1]
+
+    def call(self, method, params, timeout=120):
+        r = self.call_raw(method, params, timeout)
+        if "error" in r:
+            raise RuntimeError(str((r["error"] or {}).get("message") or r["error"])[:300])
+        return r.get("result") or {}
+
+    def call_async(self, method, params, on_error=None):
+        def run():
+            try:
+                self.call(method, params)
+            except Exception as e:      # noqa: BLE001 -- told, never fatal
+                if on_error:
+                    on_error(e)
+        threading.Thread(target=run, daemon=True).start()
+
+    def start(self):
+        # The root-only control FD is consumed before the app-server inherits
+        # this environment. If the trusted helper is absent, root controls
+        # stay disabled and the ordinary chat path remains usable.
+        if os.environ.get(ROOT_CONTROL_FD_ENV) is not None:
+            helper = None if self.bypass else load_root_control_helper()
+            starter = getattr(helper, "start_root_control_receiver", None) if helper else None
+            if callable(starter):
+                try:
+                    self.root_control_receiver = starter(
+                        lambda obj: self.control(obj, from_root_control=True))
+                except Exception:  # noqa: BLE001 -- no receiver means no control capability
+                    self.root_control_receiver = None
+            else:
+                # Do not forward a privileged channel to app-server even if
+                # this host lacks the helper needed to validate it.
+                os.environ.pop(ROOT_CONTROL_FD_ENV, None)
+            self.root_control_api = self.root_control_receiver is not None and not self.bypass
+        env = dict(os.environ)
+        env[RELAY_ENV] = f"{os.getpid()}:{starttime(os.getpid())}"
+        self.proc = subprocess.Popen([CODEX, "app-server", "-c", INPUT_FEATURE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     text=True, bufsize=1, env=env, preexec_fn=die_with_parent)
+        threading.Thread(target=self.read_server, daemon=True).start()
+        self.call("initialize", {"clientInfo": {"name": "aiza", "title": "aiza", "version": "1"},
+                                  "capabilities": {"experimentalApi": True}})
+        self.send({"method": "initialized", "params": {}})
+        params = {"cwd": os.getcwd()}
+        if self.bypass:
+            params.update(approvalPolicy="never", sandbox="danger-full-access")
+        else:
+            # said here, not left to config.toml (an approval_policy=never there must not drop root's cards)
+            params.update(approvalPolicy=APPROVAL, sandbox=SANDBOX)
+            # thread/resume otherwise restores the previous turn's reviewer.
+            reviewer = root_reviewer()
+            if reviewer:
+                params["approvalsReviewer"] = reviewer
+        params["developerInstructions"] = WITHDRAW_NOTE      # how to take an async question back
+        # Reuse the launch policy without overriding the selected model.
+        self.root_resume_policy = dict(params) if not self.bypass else None
+        if self.model:
+            params["model"] = self.model
+        if self.resume:
+            r = self.call("thread/resume", dict(params, threadId=self.resume))
+        else:
+            r = self.call("thread/start", params)
+        self.thread = (r.get("thread") or {}).get("id")
+        self.model = r.get("model") if isinstance(r.get("model"), str) else None
+        self.service_tier = r.get("serviceTier") if isinstance(r.get("serviceTier"), str) else None
+        self.default_model = self.model
+        mode = (r.get("collaborationMode") or {}).get("mode")
+        self.mode = mode if mode in ("default", "plan") else None
+        self.display_model = self.model
+        self.display_mode = self.mode
+        self.root_control_api = self.root_control_receiver is not None and not self.bypass
+        # A fresh thread may omit collaborationMode and never send a
+        # settings notification. Retry after its first matching turn.
+        self.root_mode_unconfirmed = self.root_control_api and self.mode is None
+        effort = r.get("reasoningEffort")
+        self.effort = effort if effort in EFFORTS else None
+        if not self.thread:
+            raise RuntimeError("Codex returned no thread id")
+        if self.resume is not None and self.thread != self.resume:
+            # No init and no stdin reader until the selected conversation matches.
+            raise RuntimeError("Codex resumed a different conversation")
+        self.emit({"type": "system", "subtype": "init", "session_id": self.thread,
+                   "model": self.model, "permissionMode": self.mode, "usage_run": self.usage_run})
+        self.refresh_usage_async()
+        try:
+            result = self.call("model/list", {"limit": 40, "includeHidden": False}, timeout=8)
+            rows = result.get("data", [])
+            self.models = [{"value": m.get("model"),
+                            "displayName": str(m.get("displayName") or m.get("model"))[:80]}
+                           for m in result.get("data", [])[:40] if isinstance(m, dict)
+                           and isinstance(m.get("model"), str)]
+            self.model_capabilities = {
+                m["model"]: {key: m.get(key) for key in ("supportedReasoningEfforts", "serviceTiers",
+                                                           "additionalSpeedTiers")}
+                for m in rows[:40] if isinstance(m, dict) and isinstance(m.get("model"), str)}
+        except (RuntimeError, TimeoutError):
+            self.models = []
+            self.model_capabilities = {}
+
+    def read_server(self):
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("duplicate app-server field")
+            return fields
+
+        for line in self.proc.stdout:
+            try:
+                m = json.loads(line, object_pairs_hook=unique_fields)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(m, dict):
+                continue
+            if "method" not in m and "id" in m:
+                # Our request IDs are always integers. True and 1.0 alias 1 in a dict.
+                if type(m["id"]) is not int:
+                    continue
+                with self.calls_lock:
+                    slot = self.calls.pop(m["id"], None)
+                if slot:
+                    slot[1] = m
+                    slot[0].set()
+                continue
+            try:
+                if "id" in m:
+                    self.server_request(m)
+                else:
+                    self.notification(m)
+            except Exception as e:      # noqa: BLE001 -- one odd message must not end the chat
+                print(f"aiza-codex-chat: {type(e).__name__}", file=sys.stderr)
+        # app-server ended: so does this
+        with self.calls_lock:
+            for slot in self.calls.values():
+                slot[1] = {"error": {"message": "codex app-server ended"}}
+                slot[0].set()
+
+    def emit_usage(self, request_id=None):
+        """Called with usage_lock. Account identifiers never leave the relay."""
+        self.emit({"type": "aiza_codex_usage", "session_id": self.thread, "usage_run": self.usage_run,
+                   "request_id": request_id, "windows": list(self.usage_windows.values()),
+                   "context": self.usage_context, "limit": self.usage_stop,
+                   "model": self.model, "turn_id": self.usage_turn, "token_usage": self.token_usage})
+
+    def clear_usage(self):
+        self.usage_epoch += 1
+        self.usage_ready = False
+        self.usage_account = None
+        self.usage_windows.clear()
+        self.usage_context = self.usage_stop = self.limit_reset = None
+        self.token_usage = None
+
+    def read_usage(self, request_id=None):
+        with self.usage_fetch_lock:
+            self._read_usage(request_id)
+
+    def _read_usage(self, request_id):
+        with self.usage_lock:
+            epoch = self.usage_epoch
+            previous = dict(self.usage_windows)
+        try:
+            response = self.call("account/rateLimits/read", {}, timeout=8)
+        except (RuntimeError, TimeoutError, OSError):
+            response = None
+        with self.usage_lock:
+            if epoch != self.usage_epoch:
+                if request_id is not None:
+                    self.emit_usage(request_id)
+                return
+            snapshot = None
+            if isinstance(response, dict):
+                buckets = response.get("rateLimitsByLimitId")
+                snapshot = buckets.get("codex") if isinstance(buckets, dict) else None
+                if not isinstance(snapshot, dict):
+                    snapshot = response.get("rateLimits")
+            if not isinstance(snapshot, dict) or snapshot.get("limitId") != "codex":
+                self.clear_usage()
+            else:
+                account = response.get("accountId")
+                account = account if isinstance(account, str) and 0 < len(account) <= 256 else None
+                if not account or account != self.usage_account:
+                    self.clear_usage()
+                newer = {name: row for name, row in self.usage_windows.items()
+                         if row is not previous.get(name)}
+                self.usage_account = account
+                self.usage_ready = True
+                self.usage_windows.clear()
+                self.update_usage_windows(snapshot)
+                self.usage_windows.update(newer)
+            self.emit_usage(request_id)
+
+    def refresh_usage_async(self, request_id=None):
+        threading.Thread(target=self.read_usage, args=(request_id,), daemon=True).start()
+
+    def update_usage_windows(self, snapshot, observe_limit=False):
+        if not isinstance(snapshot, dict) or snapshot.get("limitId") != "codex":
+            return
+        exhausted = []
+        now = time.time()
+        for name in ("primary", "secondary"):
+            window = snapshot.get(name)
+            if not isinstance(window, dict):
+                continue
+            used, duration = window.get("usedPercent"), window.get("windowDurationMins")
+            if type(used) not in (int, float) or not 0 <= used <= 1000:
+                continue
+            end = window.get("resetsAt")
+            end = end if type(end) is int and now < end <= now + 90 * 86400 else None
+            if used >= 100:
+                exhausted.append(end)
+            if type(duration) is int and 0 < duration <= 90 * 1440:
+                self.usage_windows[name] = {"used": used, "minutes": duration}
+        if (observe_limit and self.usage_turn and snapshot.get("rateLimitReachedType") == "rate_limit_reached"
+                and exhausted and all(exhausted)):
+            self.limit_reset = max(exhausted)
+
+    def usage_notification(self, method, params):
+        with self.usage_lock:
+            if method == "account/updated":
+                self.clear_usage()
+                self.emit_usage()
+            elif self.usage_ready and method == "account/rateLimits/updated":
+                self.limit_reset = None
+                self.update_usage_windows(params.get("rateLimits"), observe_limit=True)
+                self.emit_usage()
+            # Local providers can report context without account rate limits.
+            elif (method == "thread/tokenUsage/updated" and self.thread and params.get("threadId") == self.thread
+                  and self.usage_turn and params.get("turnId") == self.usage_turn):
+                usage = params.get("tokenUsage")
+                if not isinstance(usage, dict):
+                    return
+                last = usage.get("last")
+                used = last.get("totalTokens") if isinstance(last, dict) else None
+                size = usage.get("modelContextWindow")
+                if isinstance(last, dict):
+                    names = {"input_tokens": "inputTokens", "cached_input_tokens": "cachedInputTokens",
+                             "output_tokens": "outputTokens", "reasoning_output_tokens": "reasoningOutputTokens"}
+                    counts = {dst: last[src] for dst, src in names.items()
+                              if type(last.get(src)) is int and 0 <= last[src] < 10**13}
+                    if len(counts) == len(names):
+                        self.token_usage = counts
+                if type(used) is int and type(size) is int and 0 <= used <= 10**9 and 0 < size <= 10**9:
+                    self.usage_context = {"used": used, "size": size}
+                    if self.usage_ready:
+                        self.emit_usage()
+        if method == "account/updated" and self.thread and params.get("authMode"):
+            self.refresh_usage_async()
+
+    def notification(self, m):
+        meth, p = m.get("method"), m.get("params") or {}
+        if meth == "thread/settings/updated":
+            thread_id = p.get("threadId")
+            settings = p.get("threadSettings")
+            if isinstance(thread_id, str) and isinstance(settings, dict):
+                with self.selection_lock:
+                    if thread_id == self.thread:
+                        if "model" in settings:
+                            candidate = settings.get("model")
+                            self.display_model = candidate if isinstance(candidate, str) and MODEL_RE.fullmatch(candidate) else None
+                        if "collaborationMode" in settings and self.root_control_api:
+                            # Notifications have no request id and may be
+                            # delayed A/B/A values. Treat them as a reason to
+                            # read again, never as the current mode itself.
+                            self.root_mode_unconfirmed = True
+                            self.display_mode = None
+                            self.root_mode_observation_generation += 1
+                        elif "collaborationMode" in settings:
+                            mode = settings.get("collaborationMode")
+                            mode = mode.get("mode") if isinstance(mode, dict) else None
+                            self.display_mode = mode if mode in ("default", "plan") else None
+        elif meth in ("account/rateLimits/updated", "account/updated", "thread/tokenUsage/updated"):
+            self.usage_notification(meth, p)
+        elif meth == "error" and self.thread and p.get("threadId") == self.thread:
+            error = p.get("error")
+            if isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized":
+                with self.usage_lock:
+                    self.clear_usage()
+                    self.emit_usage()
+        elif meth == "turn/started":
+            if p.get("threadId") not in (None, self.thread):
+                return
+            with self.turn_lock:
+                self.turn = (p.get("turn") or {}).get("id")
+                self.usage_turn = self.turn if self.thread and p.get("threadId") == self.thread else None
+            with self.usage_lock:
+                self.limit_reset = None
+            self.check_updated()
+        elif meth == "turn/completed":
+            t = p.get("turn") or {}
+            with self.turn_lock:
+                matched = (self.thread and p.get("threadId") == self.thread
+                           and self.usage_turn and self.usage_turn == t.get("id"))
+                if self.turn == t.get("id") and p.get("threadId") in (None, self.thread):
+                    self.turn = self.usage_turn = None
+            if matched:
+                error = t.get("error")
+                reason = error.get("codexErrorInfo") if isinstance(error, dict) else None
+                with self.usage_lock:
+                    if reason == "unauthorized":
+                        self.clear_usage()
+                    elif self.usage_ready and t.get("status") == "failed" and reason == "usageLimitExceeded":
+                        self.usage_stop = {"reset": self.limit_reset}
+                    else:
+                        self.usage_stop = None
+                    self.emit_usage()
+            ok = t.get("status") == "completed"
+            self.emit({"type": "result", "subtype": "success" if ok else "error_during_execution",
+                       "is_error": not ok, "session_id": self.thread})
+            if matched and self.root_control_api and self.root_mode_unconfirmed:
+                # A completed turn is the next useful readback boundary.
+                # Do not make polled display GETs issue thread/resume calls.
+                with self.selection_lock:
+                    self.root_mode_refresh_retry_at = 0.0
+                self.refresh_root_settings_async()
+        elif meth == "item/started" and (p.get("item") or {}).get("type") == "fileChange":
+            it = p["item"]
+            ch = [c for c in it.get("changes") or [] if isinstance(c, dict) and isinstance(c.get("path"), str)]
+            if isinstance(it.get("id"), str):
+                diff = "".join(str(c.get("diff") or "") for c in ch)
+                # The whole change, each file under its own header, for the card's "全文を見る": only
+                # when every change is a plain text diff and the whole fits (else none -- the backend
+                # then refuses the approval; a card never shows half).
+                full = whole_change(ch) if len(ch) == len(it.get("changes") or []) else None
+                self.items[it["id"]] = {"paths": [c["path"] for c in ch][:20],
+                                        "diff": diff[:DIFF_HEAD] + ("\n…(続きあり)" if len(diff) > DIFF_HEAD else ""),
+                                        "full": full if full is not None and len(full) <= DIFF_WHOLE else None}
+                while len(self.items) > 64:
+                    self.items.pop(next(iter(self.items)))
+        elif meth == "item/started" and (p.get("item") or {}).get("type") == "agentMessage":
+            self.emit({"type": "stream_event", "parent_tool_use_id": None,
+                       "event": {"type": "content_block_start", "content_block": {"type": "text", "text": ""}}})
+        elif meth == "item/agentMessage/delta" and isinstance(p.get("delta"), str):
+            self.emit({"type": "stream_event", "parent_tool_use_id": None,
+                       "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": p["delta"]}}})
+        elif meth == "item/completed" and (p.get("item") or {}).get("type") == "agentMessage":
+            it = p["item"]
+            if isinstance(it.get("text"), str) and WITHDRAW_RE.search(it["text"]):
+                self.withdraw_async()
+            if it.get("questions"):
+                self.async_questions_card(it["questions"])
+        elif meth == "serverRequest/resolved":
+            with self.asks_lock:
+                rid = self.by_server_id.pop(p.get("requestId"), None)
+                if rid:
+                    self.asks.pop(rid, None)
+            if rid:
+                self.emit({"type": "control_cancel_request", "request_id": rid})
+        elif meth == "error":
+            err = p.get("error") or {}
+            if not p.get("willRetry"):
+                self.note("Codex: " + str(err.get("message") or "error")[:500])
+
+    def check_updated(self):
+        """Codex updated under a running app-server: the hook no longer takes it (its exe is not the
+        shared Codex's any more), so the record and status stop -- said once, with what to do."""
+        if self.told_updated or not self.proc:
+            return
+        try:
+            stale = os.readlink(f"/proc/{self.proc.pid}/exe") != os.path.realpath(CODEX)
+        except OSError:
+            return
+        if stale:
+            self.told_updated = True
+            self.note("Codex が更新されました。始め直してください(☰ の ↻、または止めて再開)。")
+
+    def server_request(self, m):
+        meth, p, sid = m.get("method"), m.get("params") or {}, m.get("id")
+        if meth == USER_INPUT:
+            self.user_input_request(sid, p)
+            return
+        kind = APPROVALS.get(meth)
+        if kind is None:
+            # questions, elicitations, tool calls, logins: not something this chat can show
+            self.send({"id": sid, "error": {"code": -32601, "message": "not supported by aiza's chat"}})
+            return
+        if meth in ("item/commandExecution/requestApproval", "execCommandApproval"):
+            cmd = p.get("command")
+            if isinstance(cmd, list):
+                cmd = " ".join(str(x) for x in cmd)
+            tool, inp = "Bash", {"command": str(cmd or ""), "description": str(p.get("reason") or "")}
+        elif meth == "item/permissions/requestApproval":
+            tool, inp = "Permissions", {"description": permissions_text(p.get("permissions"), p.get("reason")),
+                                        "permissions": p.get("permissions")}
+        else:
+            it = self.items.get(p.get("itemId")) or {}
+            paths = it.get("paths") or ([p["grantRoot"]] if isinstance(p.get("grantRoot"), str) else [])
+            if meth == "applyPatchApproval" and isinstance(p.get("fileChanges"), dict):
+                paths = [str(k) for k in p["fileChanges"]][:20]
+            tool, inp = "Edit", {"description": str(p.get("reason") or "ファイルを変えます")}
+            if paths:
+                inp["file_path"] = paths[0]
+                inp["files"] = paths
+            if it.get("diff"):
+                inp["diff_head"] = it["diff"]
+            root = p.get("grantRoot") if isinstance(p.get("grantRoot"), str) else None
+            if root is not None:
+                # a grant of a whole folder is part of what is approved: at the head of the text and on the card
+                inp["grant_root"] = root
+            full = it.get("full")
+            if root is not None:
+                grant = whole_change([], root)
+                full = None if grant is None or (it and not full) else (grant + ("\n" + full if full else ""))   # a change known but not whole: none
+            if full and len(full) <= DIFF_WHOLE:
+                inp["diff"] = full              # no "diff" = the whole change is not known: the backend denies
+        rid = "cx-" + secrets.token_hex(12)
+        with self.asks_lock:
+            self.asks[rid] = (sid, kind, p)
+            self.by_server_id[sid] = rid
+        self.emit({"type": "control_request", "request_id": rid,
+                   "request": {"subtype": "can_use_tool", "tool_name": tool, "input": inp,
+                               "description": inp.get("description") or ""}})
+
+    def withdraw_async(self):
+        """The model took its async question back (or asked a new one): the cards this relay made for
+        them close. Only this relay's own cx- requests of kind async -- never a sync question or an approval."""
+        with self.asks_lock:
+            gone = [r for r, v in self.asks.items() if r.startswith("cx-") and v[1] == "async"]
+            for r in gone:
+                self.asks.pop(r, None)
+        for r in gone:
+            self.emit({"type": "control_cancel_request", "request_id": r})
+
+    def async_questions_card(self, qs):
+        """request_user_input_async: the model's tool answers {"accepted":true} at once and the questions
+        ride on its message (agentMessage.questions: title + options), no server request. The card is the
+        same; its answer goes back as the user's next message, not as a response. Questions without options
+        stay in the message text for the user to answer in the chat."""
+        shown, seen = [], set()
+        for q in qs[:INPUT_MAX_QUESTIONS] if isinstance(qs, list) else []:
+            opts = q.get("options") if isinstance(q, dict) else None
+            if (not isinstance(q.get("title"), str) or not isinstance(opts, list)
+                    or not 0 < len(opts) <= INPUT_MAX_OPTIONS or not all(isinstance(o, str) and o.strip() for o in opts)):
+                continue
+            text = q["title"].strip()[:400] or "?"
+            n = 1
+            while text in seen:
+                n += 1
+                text = f"{text[:390].rstrip()} ({n})"
+            seen.add(text)
+            shown.append({"question": text, "header": INPUT_HEADER, "multiSelect": False,
+                          "options": [{"label": o.strip()[:200], "description": ""} for o in opts]})
+        if not shown:
+            return
+        self.withdraw_async()           # a new async question takes the previous one back
+        rid = "cx-" + secrets.token_hex(12)
+        with self.asks_lock:
+            self.asks[rid] = (None, "async", [q["question"] for q in shown])
+            evicted = []
+            while len(self.asks) > 64:      # one nobody answers goes in time -- and its card closes with it
+                key = next(iter(self.asks))
+                got = self.asks.pop(key)
+                if got[1] == "async":
+                    evicted.append(key)
+                else:
+                    self.by_server_id.pop(got[0], None)
+        for key in evicted:
+            self.emit({"type": "control_cancel_request", "request_id": key})
+        self.emit({"type": "control_request", "request_id": rid,
+                   "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                               "input": {"questions": shown}, "description": LATER_MARK}})
+
+    def user_input_request(self, sid, p):
+        """Codex's options question as a card (AskUserQuestion's shape). What the card cannot show -- a
+        secret, a question without options, too many -- is refused to Codex, never shown half."""
+        qs = p.get("questions")
+        shown, ids, seen = [], {}, set()
+        ok = isinstance(qs, list) and 0 < len(qs) <= INPUT_MAX_QUESTIONS
+        for q in qs if ok else []:
+            opts = q.get("options") if isinstance(q, dict) else None
+            if (not isinstance(q.get("id"), str) or not isinstance(q.get("question"), str) or q.get("isSecret")
+                    or not isinstance(opts, list) or not 0 < len(opts) <= INPUT_MAX_OPTIONS
+                    or not all(isinstance(o, dict) and isinstance(o.get("label"), str) for o in opts)):
+                ok = False
+                break
+            # the card strips and cuts a question at 400; what is sent is already that, and unique,
+            # so the card's answer key is exactly this text
+            text = q["question"].strip()[:400] or "?"
+            n = 1
+            while text in seen:
+                n += 1
+                text = f"{text[:390].rstrip()} ({n})"
+            seen.add(text)
+            ids[text] = q["id"]
+            shown.append({"question": text, "header": INPUT_HEADER, "multiSelect": False,
+                          "options": [{"label": o["label"], "description": str(o.get("description") or "")}
+                                      for o in opts]})
+        if not ok:
+            self.send({"id": sid, "error": {"code": -32602, "message": "aiza's chat cannot show this question"}})
+            return
+        rid = "cx-" + secrets.token_hex(12)
+        with self.asks_lock:
+            self.asks[rid] = (sid, "input", ids)
+            self.by_server_id[sid] = rid
+        self.emit({"type": "control_request", "request_id": rid,
+                   "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                               "input": {"questions": shown}, "description": ""}})
+
+    def answer(self, rid, resp):
+        """The backend's answer to one of our asks, and only ours: any other request id is dropped."""
+        with self.asks_lock:
+            got = self.asks.pop(rid, None)
+            if got:
+                self.by_server_id.pop(got[0], None)
+        if not got:
+            return
+        sid, kind, p = got
+        allow = isinstance(resp, dict) and resp.get("behavior") == "allow"
+        stop = isinstance(resp, dict) and bool(resp.get("interrupt"))
+        if kind == "async":
+            given = ((resp.get("updatedInput") or {}).get("answers") if allow else None)
+            if isinstance(given, dict):
+                lines = [f"{q}: {given[q].strip()}" for q in p if isinstance(given.get(q), str) and given[q].strip()]
+                if lines:
+                    # the answer is the user's next message (the model asked in its message and went on)
+                    self.user({"type": "user", "message": {"role": "user", "content": "\n".join(lines)}})
+            return
+        if kind == "input":
+            given = ((resp.get("updatedInput") or {}).get("answers") if allow else None)
+            note = resp.get("to_text") if isinstance(resp, dict) and not allow else None
+            if isinstance(note, str) and note and p:
+                # Nobody answered for 15 minutes: Codex gives the model empty answers for an error, with no
+                # reason, so the reason goes where it reads one (it says itself that it is not the user's answer).
+                self.send({"id": sid, "result": {"answers": {
+                    qid: {"answers": [note if i == 0 else "(答えなし。1つ目に書いた AI座 の知らせのとおり)"]}
+                    for i, qid in enumerate(p.values())}}})
+                return
+            if not isinstance(given, dict) or not given:
+                self.send({"id": sid, "error": {"code": -32000, "message": "the user did not answer"}})
+                return
+            if set(given) != set(p) or not all(isinstance(a, str) and a.strip() for a in given.values()):
+                self.send({"id": sid, "error": {"code": -32000, "message": "the answers did not match the questions"}})
+                return
+            self.send({"id": sid, "result": {"answers": {p[q]: {"answers": [given[q]]} for q in p}}})
+            return
+        if kind == "v2":
+            result = {"decision": "accept" if allow else "cancel" if stop else "decline"}
+        elif kind == "v1":
+            result = {"decision": "approved" if allow else "abort" if stop else "denied"}
+        else:
+            result = {"permissions": p.get("permissions") if allow else {}}
+        self.send({"id": sid, "result": result})
+
+    # ---- in ----
+    def user(self, obj):
+        content = (obj.get("message") or {}).get("content")
+        if isinstance(content, list):
+            content = "\n".join(b.get("text") for b in content
+                                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+        if not isinstance(content, str) or not content.strip():
+            return
+        # Let the Email filter match the echo against chat.sent, as for Claude.
+        self.emit(dict(obj, isReplay=True) if self.replay_user_messages else obj)
+        inp = [{"type": "text", "text": content}]
+        with self.turn_lock:
+            running = self.turn
+        if running:
+            # into the running turn; if it ended meanwhile, a turn of its own
+            self.call_async("turn/steer", {"threadId": self.thread, "expectedTurnId": running, "input": inp},
+                            on_error=lambda e: self.start_turn(inp))
+        else:
+            self.start_turn(inp)
+
+    def start_turn(self, inp):
+        with self.turn_lock:
+            self.turn_request_generation += 1
+            generation = self.turn_request_generation
+        root_serialized = os.geteuid() == 0
+
+        def snapshot_params():
+            with self.selection_lock:
+                request_id = self.pending_model_request
+                selected = self.pending_model if request_id else self.model
+                mode, effort = self.mode, self.effort
+                runtime_uncertain = self.runtime_settings_uncertain
+                thread_id = self.thread
+            params = {"threadId": thread_id, "input": inp}
+            if selected:
+                params["model"] = selected
+            if effort in EFFORTS and not runtime_uncertain:
+                params["effort"] = effort
+            # Explicitly carry the wrapper's current service tier to future turns;
+            # None clears a previous priority override after fast is turned off.
+            if not runtime_uncertain:
+                params["serviceTier"] = self.service_tier
+            if mode in ("default", "plan") and not runtime_uncertain:
+                params["collaborationMode"] = {"mode": mode, "settings": {
+                    "model": selected, "reasoning_effort": effort, "developer_instructions": None}}
+            return request_id, selected, mode, params
+
+        def run():
+            try:
+                # Serialize all runtime setting changes with turn/start.
+                # Nonroot chats retain the previous app-server wait bound.
+                with self.root_setting_lock:
+                    request_id, selected, mode, params = snapshot_params()
+                    result = self.call("turn/start", params, timeout=8 if root_serialized else 120)
+                    turn_id = (result.get("turn") or {}).get("id")
+                    with self.turn_lock:
+                        if generation == self.turn_request_generation and isinstance(turn_id, str):
+                            self.turn = turn_id
+            except Exception as e:  # noqa: BLE001 -- a rejected turn leaves the selected model unchanged
+                if root_serialized:
+                    self.root_settings_poisoned = True
+                self.note(f"Codex が受け付けませんでした: {e}")
+                if "request_id" in locals() and request_id:
+                    self.finish_model_request(request_id, selected, mode, None,
+                                              "Codex がモデル変更を受け付けませんでした", generation)
+                return
+            if request_id:
+                self.finish_model_request(request_id, selected, mode, turn_id,
+                                          None if isinstance(turn_id, str) and turn_id else
+                                          "Codex が turn を確認できませんでした", generation)
+        threading.Thread(target=run, daemon=True).start()
+
+    def finish_model_request(self, request_id, selected, mode, turn_id, error=None, turn_generation=None):
+        """Only the turn started with this request's immutable model snapshot can commit it."""
+        response = None
+        if turn_generation is not None:
+            with self.turn_lock:
+                if turn_generation != self.turn_request_generation:
+                    return
+        with self.selection_lock:
+            if self.pending_model_request != request_id or self.pending_model != selected:
+                return
+            if error:
+                response = {"subtype": "error", "request_id": request_id, "error": error}
+            else:
+                self.model = selected
+                response = {"subtype": "success", "request_id": request_id,
+                            "response": {"model": selected, "default_model": self.default_model,
+                                         "mode": mode, "turn_id": turn_id}}
+            self.pending_model = self.pending_model_request = None
+        self.emit({"type": "control_response", "response": response})
+
+    def runtime_fork(self, rid, req):
+        """Copy only a prefix of the current thread, inside its own Devbox."""
+        try:
+            thread = self.thread
+            if (os.geteuid() == 0 or not thread or req.get("thread") != thread
+                    or set(req) != {"subtype", "thread", "item"}
+                    or not isinstance(req["item"], str) or not 0 < len(req["item"]) <= 256):
+                raise ValueError()
+            with self.turn_lock:
+                if self.turn is not None:
+                    raise RuntimeError()
+            source = self.call("thread/read", {"threadId": thread, "includeTurns": True}, timeout=8)["thread"]
+            turns = source["turns"]
+            matches = [i for i, turn in enumerate(turns) for item in turn["items"]
+                       if item["type"] == "userMessage" and item["id"] == req["item"]]
+            if (source["id"] != thread or len(matches) != 1 or self.thread != thread
+                    or self.turn is not None or not turns[matches[0]].get("id")):
+                raise ValueError()
+            at = matches[0]
+            child = self.call("thread/fork", {"threadId": thread, "beforeTurnId": turns[at]["id"]},
+                              timeout=12)["thread"]
+            if (child["id"] == thread or child.get("forkedFromId") != thread or self.thread != thread
+                    or [t["id"] for t in child["turns"]] != [t["id"] for t in turns[:at]]):
+                raise ValueError()
+            body = {"subtype": "success", "request_id": rid, "response": {
+                "parent": thread, "thread": child["id"], "item": req["item"]}}
+        except (KeyError, TypeError, IndexError, ValueError, AttributeError, RuntimeError, OSError):
+            body = {"subtype": "error", "request_id": rid, "error": "fork unavailable"}
+        self.emit({"type": "control_response", "response": body})
+
+    def control(self, obj, *, from_root_control=False):
+        rid = obj.get("request_id")
+        req = obj.get("request") or {}
+        sub = req.get("subtype") if isinstance(req, dict) else None
+        if sub == "runtime_fork" and isinstance(rid, str) and re.fullmatch(r"aiza-runtime-[0-9a-f]{32}", rid):
+            self.runtime_fork(rid, req)
+            return
+        ok = True
+        defer = False
+        error_status = None
+        if os.geteuid() == 0 and sub in ("set_model", "set_codex_mode"):
+            # Root's generic chat stdin is not a settings-control channel.
+            # This also keeps older root relays display-only when the
+            # dedicated revocable receiver is unavailable.
+            self.emit({"type": "control_response", "response": {
+                "subtype": "error", "request_id": rid, "error": "not supported here"}})
+            return
+        if (sub == "read_codex_usage" and isinstance(rid, str) and rid.startswith("aiza-usage-")
+                and len(rid) == 43):
+            self.refresh_usage_async(rid)
+            return
+        if (sub == "read_codex_display" and isinstance(rid, str) and len(rid) == 45
+                and rid.startswith("aiza-display-") and all(c in "0123456789abcdef" for c in rid[13:])):
+            with self.selection_lock:
+                body = {"thread": self.thread, "control_generation": self.control_generation,
+                        "model": self.display_model, "mode": self.display_mode}
+                if getattr(self, "root_control_api", False) and self.thread and not self.root_settings_poisoned:
+                    models = list(dict.fromkeys(m["value"] for m in self.models
+                                                if isinstance(m, dict) and isinstance(m.get("value"), str)
+                                                and MODEL_RE.fullmatch(m["value"])))[:128]
+                    body.update({"models": models,
+                                 "modes": ["default", "plan"], "control_api": True})
+        elif sub == "set_root_codex_control" and from_root_control:
+            self.root_codex_control(rid, req)
+            return
+        elif sub == "set_root_codex_control":
+            # The normal chat stdin is controlled by the worktree owner. Only
+            # the root relay's dedicated control channel may change settings.
+            self._root_control_reply(rid, "not_sent")
+            return
+        elif sub == "root_codex_runtime":
+            if from_root_control:
+                self.root_runtime_control(rid, req)
+            else:
+                self._root_runtime_reply(rid, "not_sent")
+            return
+        elif sub == "runtime_controls":
+            if (os.geteuid() == 0 or not isinstance(rid, str)
+                    or set(req) != {"subtype", "action", "value"}):
+                ok, body = False, None
+            else:
+                status, body = self.runtime_control(req.get("action"), req.get("value"), root=False)
+                ok = status == "ok"
+                if status != "ok":
+                    error_status = status
+                    body = None
+                else:
+                    body = {"action": req["action"], **body}
+        elif sub == "initialize":
+            with self.selection_lock:
+                body = {"commands": [], "models": self.models, "model": self.model,
+                        "default_model": self.default_model, "mode": self.mode,
+                        "modes": ["default", "plan"] if self.mode in ("default", "plan") else [],
+                        "model_change": "available" if self.models else "unavailable"}
+        elif sub == "interrupt":
+            body = {}
+            with self.turn_lock:
+                running = self.turn
+            if running:
+                self.call_async("turn/interrupt", {"threadId": self.thread, "turnId": running})
+        elif (sub == "set_model" and isinstance(req.get("model"), str) and self.models
+              and req["model"] in ({m["value"] for m in self.models}
+                                   | ({"default"} if self.default_model else set()))):
+            with self.selection_lock:
+                if self.pending_model_request or not isinstance(rid, str):
+                    ok, body = False, None
+                else:
+                    self.pending_model = self.default_model if req["model"] == "default" else req["model"]
+                    self.pending_model_request = rid
+                    defer, body = True, None
+        elif sub == "set_codex_mode" and self.mode in ("default", "plan") and req.get("mode") in ("default", "plan"):
+            with self.selection_lock:
+                self.mode = req["mode"]
+                body = {"model": self.model, "default_model": self.default_model, "mode": self.mode,
+                        "model_change": "available" if self.models else "unavailable"}
+        else:
+            ok, body = False, None
+        if isinstance(rid, str) and not defer:
+            response = ({"subtype": "success", "request_id": rid, "response": body} if ok
+                        else {"subtype": "error", "request_id": rid, "error": "not supported here"})
+            if not ok and sub == "runtime_controls":
+                response["status"] = error_status or "not_sent"
+            self.emit({"type": "control_response", "response": response})
+
+    def _runtime_capabilities(self):
+        with self.selection_lock:
+            model = self.model or self.display_model
+            entry = (self.model_capabilities.get(model) if isinstance(self.model_capabilities, dict) else None)
+            if not isinstance(entry, dict):
+                entry = next((m for m in self.models if isinstance(m, dict) and m.get("value") == model), None)
+            effort_rows = entry.get("supportedReasoningEfforts") if isinstance(entry, dict) else None
+            efforts = []
+            if isinstance(effort_rows, list):
+                for row in effort_rows:
+                    value = row.get("reasoningEffort") if isinstance(row, dict) else None
+                    if value in EFFORTS and value not in efforts:
+                        efforts.append(value)
+            service_tiers = entry.get("serviceTiers") if isinstance(entry, dict) else None
+            tier_ids = {x.get("id") for x in service_tiers if isinstance(x, dict)
+                        and isinstance(x.get("id"), str)} if isinstance(service_tiers, list) else set()
+            legacy_tiers = entry.get("additionalSpeedTiers") if isinstance(entry, dict) else None
+            if isinstance(legacy_tiers, list):
+                tier_ids.update(x for x in legacy_tiers if isinstance(x, str))
+            can_fast = "priority" in tier_ids
+            with self.turn_lock:
+                idle = self.turn is None
+            context = None
+            with self.usage_lock:
+                usage_context = dict(self.usage_context) if isinstance(self.usage_context, dict) else None
+            if isinstance(usage_context, dict):
+                used, limit = usage_context.get("used"), usage_context.get("size")
+                if (type(used) is int and type(limit) is int
+                        and 0 <= used <= 10**9 and 0 < limit <= 10**9):
+                    context = {"used": used, "limit": limit}
+            current_effort = (self.effort if not self.runtime_settings_uncertain
+                              and self.effort in efforts else None)
+            if self.runtime_settings_uncertain:
+                fast = None
+            elif self.service_tier == "priority":
+                fast = True
+            elif self.service_tier is None or self.service_tier in tier_ids:
+                fast = False
+            else:
+                fast = None
+            return {"effort": current_effort, "efforts": efforts, "fast": fast,
+                    "can_fast": can_fast, "can_compact": bool(self.thread and idle and not self.compact_unconfirmed),
+                    "context": context}
+
+    def runtime_control(self, action, value, *, root, expected_thread=None, expected_generation=None):
+        """Run the narrow stage-1/2 runtime controls; never change approval or sandbox policy."""
+        if ((root and self.bypass) or not isinstance(self.thread, str) or not self.thread
+                or action not in ("read", "effort", "fast", "compact")):
+            return "not_sent", None
+        with self.runtime_control_lock:
+            with self.root_setting_lock:
+                with self.selection_lock:
+                    if (expected_thread is not None and
+                            (self.thread != expected_thread or self.control_generation != expected_generation)):
+                        return "not_sent", None
+                    if root and self.root_settings_poisoned:
+                        return "unknown", None
+                caps = self._runtime_capabilities()
+                if action == "read":
+                    if value is not None:
+                        return "not_sent", None
+                    return "ok", caps
+                if action in ("effort", "fast") and self.runtime_settings_uncertain:
+                    return "unknown", None
+                return self._runtime_control_locked(action, value, caps, root=root)
+
+    def _runtime_control_locked(self, action, value, caps, *, root):
+        with self.turn_lock:
+            if self.turn is not None:
+                return "not_sent", None
+        if action == "effort":
+            if value is not None and (not isinstance(value, str) or value not in caps["efforts"]):
+                return "not_sent", None
+            params = {"threadId": self.thread, "effort": value}
+        elif action == "fast":
+            if type(value) is not bool or (value and not caps["can_fast"]):
+                return "not_sent", None
+            params = {"threadId": self.thread, "serviceTier": "priority" if value else None}
+        elif action == "compact":
+            if value is not None or not caps["can_compact"]:
+                return "not_sent", None
+            try:
+                raw = self.call_raw("thread/compact/start", {"threadId": self.thread}, timeout=30)
+            except Exception:
+                self.compact_unconfirmed = True
+                return "unknown", None
+            if (isinstance(raw, dict) and set(raw) == {"id", "result"}
+                    and type(raw.get("id")) is int and raw.get("result") == {}):
+                return "ok", self._runtime_capabilities()
+            if (isinstance(raw, dict) and set(raw) == {"id", "error"}
+                    and type(raw.get("id")) is int and isinstance(raw.get("error"), dict)
+                    and set(raw["error"]) == {"code", "message"}
+                    and type(raw["error"].get("code")) is int
+                    and isinstance(raw["error"].get("message"), str)):
+                return "rejected", None
+            self.compact_unconfirmed = True
+            return "unknown", None
+        else:
+            return "not_sent", None
+        try:
+            raw = self.call_raw("thread/settings/update", params, timeout=8)
+        except Exception:
+            self.runtime_settings_uncertain = True
+            if root:
+                self.root_settings_poisoned = True
+            return "unknown", None
+        if (isinstance(raw, dict) and set(raw) == {"id", "result"}
+                and type(raw.get("id")) is int and raw.get("result") == {}):
+            with self.selection_lock:
+                if action == "effort":
+                    self.effort = value if value in EFFORTS else None
+                else:
+                    self.service_tier = "priority" if value else None
+                self.runtime_settings_uncertain = False
+            return "ok", self._runtime_capabilities()
+        if (isinstance(raw, dict) and set(raw) == {"id", "error"}
+                and type(raw.get("id")) is int and isinstance(raw.get("error"), dict)
+                and set(raw["error"]) == {"code", "message"}
+                and type(raw["error"].get("code")) is int
+                and isinstance(raw["error"].get("message"), str)):
+            return "rejected", None
+        self.runtime_settings_uncertain = True
+        if root:
+            self.root_settings_poisoned = True
+        return "unknown", None
+
+    def _root_runtime_reply(self, rid, status, body=None):
+        if status == "ok" and isinstance(body, dict):
+            response = {"subtype": "success", "request_id": rid, "response": body}
+        else:
+            response = {"subtype": "error", "request_id": rid, "status": status,
+                        "error": "Codex runtime setting was not confirmed"}
+        self.emit({"type": "control_response", "response": response})
+
+    def root_runtime_control(self, rid, req):
+        prefix = "aiza-root-runtime-"
+        op = rid[len(prefix):] if isinstance(rid, str) and rid.startswith(prefix) else ""
+        if (os.geteuid() != 0 or not self.root_control_api or self.root_control_receiver is None or self.bypass
+                or not re.fullmatch(r"[0-9a-f]{32}", op)
+                or set(req) != {"subtype", "thread", "control_generation", "action", "value"}
+                or req.get("thread") != self.thread
+                or req.get("control_generation") != self.control_generation):
+            self._root_runtime_reply(rid, "not_sent")
+            return
+        with self.selection_lock:
+            if op in self.root_runtime_operations:
+                self._root_runtime_reply(rid, "not_sent")
+                return
+            self.root_runtime_operations.add(op)
+            if len(self.root_runtime_operations) > 4096:
+                self.root_settings_poisoned = True
+                self._root_runtime_reply(rid, "unknown")
+                return
+        if req.get("action") == "side":
+            with self.selection_lock:
+                running = getattr(self, "side_running", 0)
+                if running >= self.SIDE_RUNNING_MAX:
+                    busy = True
+                else:
+                    busy = False
+                    self.side_running = running + 1
+            if busy:
+                self._root_runtime_reply(rid, "not_sent")
+                return
+
+            def side():
+                try:
+                    self.root_side_question(rid, req)
+                finally:
+                    with self.selection_lock:
+                        self.side_running = max(0, getattr(self, "side_running", 1) - 1)
+            threading.Thread(target=side, daemon=True).start()
+            return
+        status, body = self.runtime_control(req.get("action"), req.get("value"), root=True,
+                                            expected_thread=req["thread"],
+                                            expected_generation=req["control_generation"])
+        if status == "ok":
+            body = {"thread": self.thread, "control_generation": self.control_generation,
+                    "action": req["action"], **body}
+        self._root_runtime_reply(rid, status, body)
+
+# Every tool off in the side conversation (漏洩対策, 2026-12-14: -s read-only alone still lets commands
+    # inside the sandbox, MCP, apps, the browser, web search and hooks run without asking -- for root, secrets
+    # and AF_UNIX sockets). The user's config and rules are not read (their MCP servers, hooks, profiles), the
+    # remaining tools are turned off by name (codex 0.177's `codex features list`), web search is disabled.
+    # The same list is in aiza-backend (BTW_CODEX_*) and tests keep the two equal.
+    SIDE_CODEX_OFF = ("shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "apps", "browser_use",
+                     "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser",
+                     "in_app_local_automation", "hooks", "plugins", "remote_plugin", "image_generation", "view_image",
+                     "multi_agent", "goals", "code_mode_host", "tool_suggest", "skill_mcp_dependency_install",
+                     "sleep_tool", "mcp_connection_sharing", "external_agent_memory_import", "daemon_auto_start",
+                     "incremental_exec_tools", "statsig_gates")
+    SIDE_CODEX_LOCKDOWN = ["--ignore-user-config", "--ignore-rules", "-c", "mcp_servers={}", "-c", 'web_search="disabled"',
+                          "-c", "features.apps=false",
+                          *[x for f in SIDE_CODEX_OFF for x in ("--disable", f)]]
+    # Only what Codex needs to run (漏洩対策)
+    SIDE_CODEX_ENV = ("HOME", "CODEX_HOME", "PATH", "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "TMPDIR")
+    SIDE_RUNNING_MAX = 2       # 漏洩対策
+    SIDE_TIMEOUT = 150
+    SIDE_OUT_MAX = 256 * 1024
+    SIDE_FRAME = ("[ついでの質問(/btw)— これは本筋から写した使い捨ての会話です。ファイルを変えない、コマンドを走らせない、"
+                  "目標や送信の予約をしない。ここまでの文脈を踏まえて短く(数行で)答えるだけにしてください]\n")
+
+    def root_side_question(self, rid, req):
+        """/btw (the deployment notes): one question to an ephemeral fork of this thread -- read-only, no rollout
+        written, the thread itself untouched; only the last agent_message goes back."""
+        value = req.get("value")
+        with self.selection_lock:
+            thread, generation = self.thread, self.control_generation
+        if (not isinstance(value, str) or not 0 < len(value) <= 1000 or not thread
+                or req.get("thread") != thread or req.get("control_generation") != generation):
+            self._root_runtime_reply(rid, "not_sent")
+            return
+        answer = None
+        try:
+            env = {k: os.environ[k] for k in self.SIDE_CODEX_ENV if k in os.environ}
+            proc = subprocess.Popen([CODEX, "exec", "--skip-git-repo-check", "-s", "read-only", "fork", "--ephemeral",
+                                     "--json", *self.SIDE_CODEX_LOCKDOWN, thread, "-"], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+            timer = threading.Timer(self.SIDE_TIMEOUT, proc.kill)
+            timer.start()
+            try:
+                try:
+                    proc.stdin.write((self.SIDE_FRAME + value).encode("utf-8"))
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                out = proc.stdout.read(self.SIDE_OUT_MAX + 1)
+                if len(out) > self.SIDE_OUT_MAX:
+                    proc.kill()
+                    out = b""
+                proc.wait(timeout=5)
+            finally:
+                timer.cancel()
+            for line in out.decode("utf-8", errors="replace").splitlines():
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                it = o.get("item") if isinstance(o, dict) else None
+                if (o.get("type") == "item.completed" and isinstance(it, dict) and it.get("type") == "agent_message"
+                        and isinstance(it.get("text"), str) and it["text"].strip()):
+                    answer = it["text"].strip()[:8000]
+        except (OSError, subprocess.TimeoutExpired):
+            answer = None
+        if answer is None:
+            self._root_runtime_reply(rid, "unknown")
+            return
+        self._root_runtime_reply(rid, "ok", {"thread": thread, "control_generation": generation,
+                                             "action": "side", "answer": answer})
+
+    def _root_control_reply(self, rid, status, body=None):
+        if status == "confirmed" and isinstance(body, dict):
+            response = {"subtype": "success", "request_id": rid, "response": body}
+        else:
+            response = {"subtype": "error", "request_id": rid, "status": status,
+                        "error": "Codex setting was not confirmed"}
+        self.emit({"type": "control_response", "response": response})
+
+    def root_codex_control(self, rid, req):
+        prefix = "aiza-root-control-"
+        op = rid[len(prefix):] if isinstance(rid, str) and rid.startswith(prefix) else ""
+        if (not self.root_control_api or self.root_control_receiver is None or self.bypass
+                or not re.fullmatch(r"[0-9a-f]{32}", op)
+                or set(req) != {"subtype", "thread", "control_generation", "field", "value"}
+                or req.get("thread") != self.thread or req.get("control_generation") != self.control_generation):
+            self._root_control_reply(rid, "not_sent")
+            return
+        field, value = req.get("field"), req.get("value")
+        if (field == "model" and (not isinstance(value, str) or value not in {
+                m.get("value") for m in self.models if isinstance(m, dict)})
+                or field == "mode" and value not in ("default", "plan")
+                or field not in ("model", "mode")):
+            self._root_control_reply(rid, "not_sent")
+            return
+        with self.root_setting_lock:
+            if self.root_settings_poisoned:
+                self._root_control_reply(rid, "unknown")
+                return
+            with self.turn_lock:
+                if self.turn is not None:
+                    self._root_control_reply(rid, "not_sent")
+                    return
+            with self.selection_lock:
+                same_run = (self.thread == req.get("thread")
+                            and self.control_generation == req.get("control_generation"))
+            if not same_run:
+                self._root_control_reply(rid, "not_sent")
+                return
+            # Recheck immediately before the write. A prior backend read is
+            # not an authority token; this wrapper's run generation is.
+            with self.selection_lock:
+                same_run = (self.thread == req.get("thread")
+                            and self.control_generation == req.get("control_generation"))
+            if not same_run:
+                self._root_control_reply(rid, "not_sent")
+                return
+            params = {"threadId": self.thread}
+            if field == "model":
+                params["model"] = value
+            else:
+                model = self.model or self.display_model
+                if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+                    self._root_control_reply(rid, "not_sent")
+                    return
+                params["collaborationMode"] = {"mode": value, "settings": {
+                    "model": model, "reasoning_effort": self.effort, "developer_instructions": None}}
+            try:
+                result = self.call_raw("thread/settings/update", params, timeout=8)
+            except Exception:
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "unknown")
+                return
+            if (isinstance(result, dict) and set(result) == {"id", "error"}
+                    and type(result.get("id")) is int and isinstance(result.get("error"), dict)
+                    and set(result["error"]) == {"code", "message"}
+                    and type(result["error"].get("code")) is int
+                    and isinstance(result["error"].get("message"), str)):
+                self._root_control_reply(rid, "rejected")
+                return
+            if (not isinstance(result, dict) or set(result) != {"id", "result"}
+                    or type(result.get("id")) is not int or result.get("result") != {}):
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "unknown")
+                return
+            with self.selection_lock:
+                same_run = (self.thread == req.get("thread")
+                            and self.control_generation == req.get("control_generation"))
+            if not same_run:
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "unknown")
+                return
+            if field == "mode":
+                # settings/updated has no request id and thread/read omits
+                # collaborationMode, so A/B/A notifications cannot prove this
+                # request's effective mode. Do not send an old explicit mode
+                # on the next turn while the result is unconfirmed.
+                with self.selection_lock:
+                    self.mode = None
+                    self.display_mode = None
+                    self.root_mode_unconfirmed = True
+                    self.root_mode_observation_generation += 1
+                self._root_control_reply(rid, "sent_unconfirmed")
+                return
+            try:
+                readback = self.call_raw("thread/read", {"threadId": self.thread, "includeTurns": False}, timeout=5)
+            except Exception:
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "sent_unconfirmed")
+                return
+            read_thread = (readback.get("result", {}).get("thread")
+                           if isinstance(readback, dict) and set(readback) == {"id", "result"}
+                           and type(readback.get("id")) is int and isinstance(readback.get("result"), dict)
+                           else None)
+            if not isinstance(read_thread, dict) or read_thread.get("id") != self.thread or read_thread.get("model") != value:
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "sent_unconfirmed")
+                return
+            with self.selection_lock:
+                changed = (self.thread != req.get("thread")
+                           or self.control_generation != req.get("control_generation"))
+                if not changed:
+                    # Only the fresh thread/read model changes the next-turn
+                    # model. Notifications remain display observations only.
+                    self.model = self.display_model = value
+            if changed:
+                self.root_settings_poisoned = True
+                self._root_control_uncertain(field)
+                self._root_control_reply(rid, "unknown")
+                return
+            self._root_control_reply(rid, "confirmed", {
+                "operation_id": op, "thread": self.thread,
+                "control_generation": self.control_generation, "field": field,
+                "model": value, "mode": None if self.root_mode_unconfirmed else self.mode})
+
+    def _root_control_uncertain(self, field):
+        with self.selection_lock:
+            if field == "model":
+                self.model = self.display_model = None
+            elif field == "mode":
+                self.mode = self.display_mode = None
+                self.root_mode_unconfirmed = True
+                self.root_mode_observation_generation += 1
+
+    def refresh_root_settings_async(self):
+        """Queue an authoritative same-thread read; notifications only invalidate mode."""
+        with self.selection_lock:
+            if (not self.root_control_api or not self.root_mode_unconfirmed or not self.thread
+                    or self.root_mode_refresh_pending or time.monotonic() < self.root_mode_refresh_retry_at):
+                return
+            self.root_mode_refresh_pending = True
+        threading.Thread(target=self._refresh_root_settings, daemon=True).start()
+
+    def _refresh_root_settings(self):
+        succeeded = False
+        try:
+            with self.root_setting_lock:
+                with self.turn_lock:
+                    if self.turn is not None:
+                        return
+                with self.selection_lock:
+                    thread_id = self.thread
+                    control_generation = self.control_generation
+                    observation_generation = self.root_mode_observation_generation
+                # resume is not a passive API: it establishes this wrapper's
+                # subscription. The managed wrapper already owns and uses this
+                # same app-server connection; run only while idle, then keep
+                # that subscription so future turn events remain available.
+                if self.bypass or not self.root_resume_policy:
+                    return
+                params = dict(self.root_resume_policy, threadId=thread_id, excludeTurns=True)
+                raw = self.call_raw("thread/resume", params, timeout=8)
+                result = (raw.get("result") if isinstance(raw, dict) and set(raw) == {"id", "result"}
+                          and type(raw.get("id")) is int and isinstance(raw.get("result"), dict) else None)
+                thread = result.get("thread") if isinstance(result, dict) else None
+                mode = (result.get("collaborationMode") or {}).get("mode") if isinstance(result, dict) else None
+                model = result.get("model") if isinstance(result, dict) else None
+                if (not isinstance(thread, dict) or thread.get("id") != thread_id
+                        or thread.get("turns") != [] or mode not in ("default", "plan")
+                        or not isinstance(model, str) or not MODEL_RE.fullmatch(model)):
+                    return
+                with self.turn_lock:
+                    if self.turn is not None:
+                        return
+                with self.selection_lock:
+                    if (self.thread != thread_id or self.control_generation != control_generation
+                            or self.root_mode_observation_generation != observation_generation
+                            or not self.root_mode_unconfirmed):
+                        return
+                    self.model = self.display_model = model
+                    self.mode = self.display_mode = mode
+                    effort = result.get("reasoningEffort")
+                    if effort in ("minimal", "low", "medium", "high", "xhigh"):
+                        self.effort = effort
+                    self.root_mode_unconfirmed = False
+                    succeeded = True
+        except Exception:  # noqa: BLE001 -- failed readback stays unknown; no retry loop
+            pass
+        finally:
+            with self.selection_lock:
+                self.root_mode_refresh_pending = False
+                self.root_mode_refresh_retry_at = 0.0 if succeeded else time.monotonic() + 3.0
+
+    def read_in(self, src):
+        for raw in src:
+            if len(raw) > LINE_MAX:
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("type")
+            if t == "user":
+                self.user(obj)
+            elif t == "control_request":
+                self.control(obj)
+            elif t == "control_response":
+                r = obj.get("response") or {}
+                if isinstance(r, dict) and isinstance(r.get("request_id"), str):
+                    self.answer(r["request_id"], r.get("response"))
+        # the input's end (the pane's FIFO gone): app-server ends with its own input
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+
+
+def main():
+    r = Relay(sys.argv[1:])
+    try:
+        r.start()
+    except Exception as e:      # noqa: BLE001
+        r.note(f"Codex を始められませんでした: {e}")
+        if r.proc:
+            r.proc.kill()
+        if r.root_control_receiver is not None:
+            r.root_control_receiver.close()
+        return 1
+    threading.Thread(target=r.read_in, args=(sys.stdin,), daemon=True).start()
+    rc = r.proc.wait()
+    if r.root_control_receiver is not None:
+        r.root_control_receiver.close()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

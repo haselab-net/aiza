@@ -3,10 +3,11 @@
 // まとめページの項目の下に「下準備:」で出る。状態・byUser・changed は変えない(set-status の note とは別)。
 // at は項目の time と同じ形(JST の YYYY-MM-DDTHH:MM)。項目がその後に更新されたら、ページは薄く出す。
 import fs from 'fs'; import { DATA } from './conf.mjs';
+import { saveItems, loadItems } from './lib.mjs';
 const DB = `${DATA}/items.json`, MAX = 200;
 const [id, text] = process.argv.slice(2);
 if (!id || !text || !text.trim()) { console.error('usage: set-prep.mjs <id> "<一行>" | --clear'); process.exit(2); }
-const d = JSON.parse(fs.readFileSync(DB, 'utf8'));
+const d = loadItems();
 const it = d.items.find(x => x.id === id);
 if (!it) { console.error('no such item: ' + id); process.exit(1); }
 if (it.held) { console.error('ローカルの確認で保留中の項目(held)。本人がまとめのページで「Claudeに渡す」を選ぶまで扱えません: ' + id); process.exit(3); }
@@ -16,5 +17,5 @@ else {
   const one = text.replace(/\s+/g, ' ').trim();
   it.prep = { text: one.length > MAX ? one.slice(0, MAX - 1) + '…' : one, at: jst };
 }
-fs.writeFileSync(DB + '.tmp', JSON.stringify(d, null, 1), { mode: 0o600 }); fs.renameSync(DB + '.tmp', DB);
+saveItems(d, { by: 'ai', mode: 0o600 });
 console.log(`${id}: ${it.prep ? '下準備: ' + it.prep.text : '下準備を消した'}`);

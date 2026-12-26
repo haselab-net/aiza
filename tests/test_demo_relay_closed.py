@@ -1,4 +1,4 @@
-"""A closed room's seat keys stop at once (the public demo's audit L2,
+"""A closed room's seat keys stop at once (the public demo's audit,
 2026-11-28): a seat key is good until the room's end, so when the door
 closes a room early (by its owner, idle, by hand) it lists the room in
 closed.json and the relay refuses its keys from then on, while another
@@ -55,7 +55,7 @@ class ClosedRoomTest(unittest.TestCase):
         (t / "closed").mkdir()
         (t / "cred").mkdir()
         (t / "cred" / "relay.secret").write_text("s" * 64)
-        (t / "cred" / "relay.json").write_text(json.dumps({"closed_file": str(t / "closed" / "closed.json")}))
+        (t / "cred" / "relay.json").write_text(json.dumps({"open_file": str(t / "closed" / "open.json")}))
         (t / "cred" / "anthropic.key").write_text("not-a-key")
         env = {"DOOR_STATE": str(t / "state"), "DOOR_CLOSED": str(t / "closed" / "closed.json"),
                "DOOR_HOST": "demo.example", "CREDENTIALS_DIRECTORY": str(t / "cred")}
@@ -69,6 +69,7 @@ class ClosedRoomTest(unittest.TestCase):
         with self.door.locked() as st:
             for rid in ("aaaaaaaaaaaa", "bbbbbbbbbbbb"):
                 st["rooms"][rid] = {"ends": self.ends, "seats": {}}
+            self.door.write_open(st)
             self.door.save(st)
 
     def tearDown(self):
@@ -100,18 +101,24 @@ class ClosedRoomTest(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertIn(b"closed", out)
         self.assertEqual(self.ask("bbbbbbbbbbbb")[0], 411)      # the other room: still good
-        closed = Path(os.environ["DOOR_CLOSED"])
-        self.assertEqual(oct(closed.stat().st_mode & 0o777), "0o644")   # the relay (another user) reads it
+        listed = Path(self.door.OPEN_LIST)
+        self.assertEqual(oct(listed.stat().st_mode & 0o777), "0o644")   # the relay (another user) reads it
 
-    def test_the_list_keeps_only_rooms_not_yet_ended(self):
-        Path(os.environ["DOOR_CLOSED"]).write_text(json.dumps({"old000000000": int(time.time()) - 10}))
+    def test_the_list_is_the_open_rooms_only(self):
+        # the review (2026-11-28): rooms without an end must not make it grow
         self.door.close_room("bbbbbbbbbbbb", "test")
-        self.assertEqual(json.loads(Path(os.environ["DOOR_CLOSED"]).read_text()), {"bbbbbbbbbbbb": self.ends})
+        self.assertEqual(json.loads(Path(self.door.OPEN_LIST).read_text()), {"aaaaaaaaaaaa": {"public": False}})
+        self.door.close_room("aaaaaaaaaaaa", "test")
+        self.assertEqual(json.loads(Path(self.door.OPEN_LIST).read_text()), {})
 
-    def test_no_list_is_none_closed_and_an_unreadable_one_closes_all(self):
-        self.assertFalse(self.relay.room_closed("aaaaaaaaaaaa"))
-        Path(os.environ["DOOR_CLOSED"]).write_text("{not json")
-        self.assertTrue(self.relay.room_closed("aaaaaaaaaaaa"))
+    def test_no_list_or_an_unreadable_one_closes_all(self):
+        self.assertTrue(self.relay.room_open("aaaaaaaaaaaa"))
+        self.assertFalse(self.relay.room_open("cccccccccccc"))                 # never listed
+        Path(self.door.OPEN_LIST).write_text("{not json")
+        self.assertFalse(self.relay.room_open("aaaaaaaaaaaa"))
+        self.assertEqual(self.ask("bbbbbbbbbbbb")[0], 403)
+        Path(self.door.OPEN_LIST).unlink()
+        self.assertFalse(self.relay.room_open("aaaaaaaaaaaa"))
         self.assertEqual(self.ask("bbbbbbbbbbbb")[0], 403)
 
 

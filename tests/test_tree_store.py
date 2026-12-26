@@ -6,6 +6,7 @@ the history, and the ball that follows a session.
 import importlib.machinery
 import importlib.util
 import json
+import time
 import os
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ def load(data_dir):
     loader = importlib.machinery.SourceFileLoader("aiza_tree_store", str(ROOT / "bin" / "aiza-tree-store"))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("aiza_tree_store", loader))
     loader.exec_module(mod)
+    mod.notice_initialize()  # explicit initialization of this synthetic fixture only
     return mod
 
 
@@ -53,8 +55,181 @@ class StoreTest(unittest.TestCase):
         # handed, not stored
         self.assertNotIn("discord", self.S.load()[n["id"]])
 
+    def test_home_of_a_session(self):
+        h = self.add("alice", title="home")
+        kid = self.add("alice", title="kid", parent=h["id"])
+        out = self.add("alice", title="outside")
+        S = "aaaaaaaaaa01"
+        self.assertTrue(self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})["ok"])
+        nodes = self.S.load()
+        self.assertEqual(nodes[h["id"]]["home_of"], S)
+        self.assertEqual(nodes[h["id"]]["links"]["session"], S)
+        # another session cannot take the same home; the same one may repeat
+        with self.assertRaises(ValueError):
+            self.S.handle("alice", {"op": "home", "id": h["id"], "session": "bbbbbbbbbb01"})
+        self.assertTrue(self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})["ok"])
+        # a state that points under the home goes there
+        b = lambda **kw: self.S.handle("alice", dict({"op": "ball", "session": S, "ball": {"kind": "ai"}}, **kw))   # noqa: E731
+        self.assertEqual(b(node=kid["id"])["changed"], [kid["id"]])
+        self.assertEqual(self.S.load()[kid["id"]]["ball"]["kind"], "ai")
+        # outside the home, an unknown one, or none: the home
+        self.assertEqual(b(node=out["id"], ball={"kind": "ai", "text": "x"})["changed"], [h["id"]])
+        self.assertIsNone(self.S.load()[out["id"]]["ball"])
+        self.assertEqual(b(node="nope", ball={"kind": "ai", "text": "y"})["changed"], [h["id"]])
+        # a done one under it is not written to
+        self.S.handle("alice", {"op": "update", "id": kid["id"], "state": "done"})
+        self.assertEqual(b(node=kid["id"], ball={"kind": "ai", "text": "z"})["changed"], [h["id"]])
+        # a session without a home ignores node
+        r = self.S.handle("alice", {"op": "ball", "session": "cccccccccc01", "node": kid["id"], "ball": {"kind": "ai"}})
+        self.assertEqual(r["changed"], [])
+
+    def test_home_only_in_own_tree_and_not_into_others_sessions(self):
+        top = self.add("alice", title="shared", visibility="lab")
+        self.S.handle("alice", {"op": "update", "id": top["id"], "members": ["bob"]})
+        with self.assertRaises(PermissionError):
+            self.S.handle("bob", {"op": "home", "id": top["id"], "session": "bbbbbbbbbb01"})
+        h = self.add("alice", title="home")
+        mine = self.add("alice", title="theirs", parent=h["id"])
+        self.S.handle("alice", {"op": "update", "id": mine["id"], "links": {"session": "dddddddddd01"}})
+        S = "aaaaaaaaaa01"
+        self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})
+        nodes = self.S.load()
+        nodes[mine["id"]]["session_owner"] = "bob"       # another user's session sits on it
+        self.S.save(nodes)
+        r = self.S.handle("alice", {"op": "ball", "session": S, "node": mine["id"], "ball": {"kind": "ai", "text": "q"}})
+        self.assertEqual(r["changed"], [h["id"]])
+        nodes[mine["id"]]["session_owner"] = "alice"      # its own session: allowed
+        self.S.save(nodes)
+        r = self.S.handle("alice", {"op": "ball", "session": S, "node": mine["id"], "ball": {"kind": "ai", "text": "r"}})
+        self.assertEqual(r["changed"], [mine["id"]])
+
+    def test_a_home_with_children_keeps_its_own_ball_and_link(self):
+        h = self.add("alice", title="home")
+        self.add("alice", title="kid", parent=h["id"])
+        S = "aaaaaaaaaa01"
+        self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})
+        r = self.S.handle("alice", {"op": "ball", "session": S, "ball": {"kind": "person", "who": "alice", "text": "見て"}})
+        self.assertEqual(r["changed"], [h["id"]])
+        nodes = self.S.load()
+        self.assertFalse([n for n in nodes.values() if n.get("rest")])      # no その他 for its own work
+        self.assertEqual(nodes[h["id"]]["links"]["session"], S)
+
+    def test_a_list_parses_the_file_only_when_it_changed(self):
+        """The lists every backend polls take the parsed nodes again only after a change (2026-12-18)."""
+        self.add("alice", title="a")
+        reads = []
+        real = self.S.load
+        self.S.load = lambda: (reads.append(1), real())[1]
+        ids = lambda: {n["title"] for n in self.S.handle("alice", {"op": "list"})["nodes"]}
+        self.assertEqual(ids(), {"a"})
+        self.assertEqual(ids(), {"a"})
+        self.assertEqual(len(reads), 1)                       # the second list: from memory
+        self.S.load = real
+        self.add("alice", title="b")                          # a change: the next list reads the file again
+        self.S.load = lambda: (reads.append(1), real())[1]
+        self.assertEqual(ids(), {"a", "b"})
+        self.assertEqual(len(reads), 2)
+
+    def ask(self, req):
+        import socket
+        a, b = socket.socketpair()
+        a.sendall((json.dumps(req) + "\n").encode())
+        self.S.serve_one(b)
+        a.settimeout(5)
+        out = b""
+        while not out.endswith(b"\n"):
+            out += a.recv(1 << 20)
+        a.close()
+        return json.loads(out)
+
+    def test_a_list_answer_is_kept_until_something_changes(self):
+        import getpass
+        me = getpass.getuser()
+        self.S.in_lab = lambda u: True
+        self.S.handle(me, {"op": "add", "title": "first"})
+        seen = []
+        real = self.S.handle
+        self.S.handle = lambda user, req: (seen.append(req.get("op")), real(user, req))[1]
+        titles = lambda r: sorted(n["title"] for n in r["nodes"])
+        self.assertEqual(titles(self.ask({"op": "list"})), ["first"])
+        self.assertEqual(titles(self.ask({"op": "list", "via": "page"})), ["first"])
+        self.assertEqual(seen, ["list"])                        # the second: the kept answer
+        real(me, {"op": "add", "title": "second"})              # a change
+        self.assertEqual(titles(self.ask({"op": "list"})), ["first", "second"])
+        self.assertEqual(seen, ["list", "list"])
+        self.assertEqual(self.ask({"op": "list", "nonsense": 1})["ok"], True)    # any other form is asked, not kept
+        self.assertEqual(seen, ["list", "list", "list"])
+
+    def test_meeting_reads_do_not_parse_the_nodes_again(self):
+        self.add("alice", title="a")
+        reads = []
+        real = self.S.load
+        self.S.load = lambda: (reads.append(1), real())[1]
+        self.S.handle("alice", {"op": "meet", "action": "list"})
+        self.assertEqual(reads, [])                                # the meetings' list: no nodes at all
+        self.S.handle("alice", {"op": "list"})
+        self.S.handle("alice", {"op": "list"})
+        self.assertEqual(len(reads), 1)
+
+    def test_in_lab_is_asked_once_in_a_while(self):
+        calls = []
+        S = load(self.tmp.name)                               # setUp replaced in_lab in self.S
+        S._in_lab_now = lambda u: (calls.append(u), True)[1]
+        self.assertTrue(S.in_lab("alice") and S.in_lab("alice"))
+        self.assertEqual(calls, ["alice"])
+
+    def test_home_off_and_closed(self):
+        h = self.add("alice", title="home")
+        S = "aaaaaaaaaa01"
+        self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})
+        self.assertEqual(self.S.handle("alice", {"op": "home", "session": S, "off": True})["changed"], [h["id"]])
+        self.assertNotIn("home_of", self.S.load()[h["id"]])
+        self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})
+        self.S.handle("alice", {"op": "update", "id": h["id"], "state": "done"})
+        self.assertNotIn("home_of", self.S.load()[h["id"]])      # closed: no home any more
+        with self.assertRaises(ValueError):
+            self.S.handle("alice", {"op": "home", "id": h["id"], "session": S})
+        with self.assertRaises(LookupError):
+            self.S.handle("bob", {"op": "home", "id": h["id"], "session": "bbbbbbbbbb01"})
+
     def ids(self, user):
         return {n["title"] for n in self.S.handle(user, {"op": "list"})["nodes"]}
+
+    def test_where_a_title_came_from(self):
+        """title_via (2026-12-10): page / session:<id> only for the very words given there (title_typed),
+        else "auto" (a session's name, a suggestion picked: 漏洩対策's review), "cli" with no via; and the
+        nodes made before, from the history once (root only), on the safe side."""
+        self.S._via.v = "page"
+        n = self.add("alice", title="ページで打った", title_typed=True)
+        self.assertEqual(self.S.load()[n["id"]]["title_via"], "page")
+        picked = self.add("alice", title="セッションの名前", links={"session": "aaaaaaaaaa02"})
+        self.assertEqual(self.S.load()[picked["id"]]["title_via"], "auto")            # a pick is no typing
+        self.S._via.v = "session:aaaaaaaaaa01"
+        self.S.handle("alice", {"op": "update", "id": n["id"], "title": "箱の外で直した", "title_typed": True})
+        self.assertEqual(self.S.load()[n["id"]]["title_via"], "session:aaaaaaaaaa01")
+        self.S._via.v = "auto"
+        self.S.handle("alice", {"op": "update", "id": n["id"], "state": "open"})
+        self.assertEqual(self.S.load()[n["id"]]["title_via"], "session:aaaaaaaaaa01")    # no title: kept
+        self.S.handle("alice", {"op": "update", "id": n["id"], "title": "自動の題", "title_typed": True})
+        self.assertEqual(self.S.load()[n["id"]]["title_via"], "auto")                     # aiza's own: never typed
+        self.S._via.v = "page"
+        typed = self.add("alice", title="打った題", title_typed=True)
+        self.S._via.v = None
+        m = self.add("alice", title="どこからか", title_typed=True)
+        self.assertEqual(self.S.load()[m["id"]]["title_via"], "cli")
+        nodes = self.S.load()
+        for x in nodes.values():
+            x.pop("title_via", None)
+        self.S.save(nodes)
+        with self.assertRaises(PermissionError):
+            self.S.handle("alice", {"op": "backfill_title_via"})
+        self.assertEqual(self.S.handle("root", {"op": "backfill_title_via"})["made"], 4)
+        got = self.S.load()
+        self.assertEqual([got[x["id"]]["title_via"] for x in (n, picked, typed, m)],
+                         ["auto",       # its last title: a rename -- typed or not was not kept
+                          "auto",       # an add tied to a session (its name)
+                          "page",       # an add tied to none
+                          "cli"])
 
     def test_self_and_lab(self):
         mine = self.add("alice", title="論文投稿")
@@ -120,6 +295,18 @@ class StoreTest(unittest.TestCase):
         nodes = {x["id"]: x for x in self.S.load().values()}
         self.assertEqual(nodes[n["id"]]["ball"]["kind"], "ai")
         self.assertIsNone(nodes[other["id"]]["ball"])
+
+    def test_a_persons_ball_says_which_kind(self):
+        # 要確認・要判断・要手伝い (2026-12-03): kept on a person's ball, a change of kind alone is a change
+        n = self.add("alice", title="解析", links={"session": "aaaaaaaaaa01"})
+        ball = lambda **kw: self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": dict({"kind": "person", "who": "alice"}, **kw)})   # noqa: E731
+        self.assertEqual(ball(need="check")["changed"], [n["id"]])
+        self.assertEqual(self.S.load()[n["id"]]["ball"]["need"], "check")
+        self.assertEqual(ball(need="hand")["changed"], [n["id"]])
+        ball(need="other")
+        self.assertNotIn("need", self.S.load()[n["id"]]["ball"])            # only the three
+        self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "ai", "need": "hand"}})
+        self.assertNotIn("need", self.S.load()[n["id"]]["ball"])            # a person's only
 
     def test_member_links_own_session(self):
         # bob (a member) links his own session into alice's node: the ball
@@ -204,6 +391,40 @@ class TeamTest(unittest.TestCase):
     def help(self, sid=None, user="alice", node=None):
         return self.S.handle(user, {"op": "help", "id": (node or self.n)["id"], "session": sid or self.HELP})
 
+    def test_a_lead_with_no_item(self):
+        # 2026-12-01: a session holding no item gets a helper: the same team (keyed
+        # by the lead session), in the list's teams, on its item once it holds one
+        lone, h2 = "eeeeeeeeee01", "eeeeeeeeee02"
+        self.S.handle("alice", {"op": "help", "lead": lone, "session": h2})
+        teams = self.S.handle("alice", {"op": "list"})["teams"]
+        self.assertIn({"lead": {"owner": "alice", "session": lone}, "helpers": [dict(owner="alice", session=h2, ts=teams[0]["helpers"][0]["ts"])]}, teams)
+        self.assertEqual(len(self.S.load()), 1)                   # nothing in the tree
+        with self.assertRaises(ValueError):                       # a helper has no helpers
+            self.S.handle("alice", {"op": "help", "lead": h2, "session": "eeeeeeeeee03"})
+        with self.assertRaises(ValueError):
+            self.S.handle("alice", {"op": "help", "lead": lone, "session": lone})
+        with self.assertRaises(ValueError):
+            self.S.handle("alice", {"op": "help", "lead": "../x", "session": h2})
+        # it takes an item on: its helper is on that item
+        n2 = self.S.handle("alice", {"op": "add", "title": "後で", "links": {"session": lone}})["node"]
+        self.assertEqual(self.helpers()[n2["id"]], [{"owner": "alice", "session": h2}])
+        # a lead that holds an item, named by its session: as by its item
+        self.S.handle("alice", {"op": "help", "lead": self.LEAD, "session": "eeeeeeeeee04"})
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": "eeeeeeeeee04"}])
+        # someone else cannot hang a helper on alice's session this way: it is bob's own (bob's lead)
+        self.S.handle("bob", {"op": "help", "lead": self.LEAD, "session": "eeeeeeeeee05"})
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": "eeeeeeeeee04"}])
+
+    def test_a_spawned_helper_outlives_its_parents_link(self):
+        # aiza-spawn's child is in its parent's team with no link (2026-12-01): the
+        # parent's link going keeps it; the parent archived (team_left without link) lets it go
+        self.S.handle("alice", {"op": "help", "lead": self.LEAD, "session": "eeeeeeeeee06", "spawn": True})
+        self.help()
+        self.S.handle("alice", {"op": "team_left", "session": self.LEAD, "link": True})
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": "eeeeeeeeee06"}])
+        self.S.handle("alice", {"op": "team_left", "session": self.LEAD})
+        self.assertIsNone(self.helpers()[self.n["id"]])
+
     def test_a_helper_shows_on_its_leads_item_and_writes_nothing(self):
         self.help()
         self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": self.HELP}])
@@ -228,13 +449,11 @@ class TeamTest(unittest.TestCase):
         self.assertIsNone(self.helpers()[self.n["id"]])
 
     def test_a_lead_lets_its_item_go_then_helps_a_split_items_lead(self):
-        # The page's 「はい」 (2026-11-27, the user: すでに担当を持つセッションを
-        # 協力にすると、はいを選んでもエラーになります): the session lets its
+        # The page's 「はい」 (2026-11-27, the user): the session lets its
         # item go (treeRelease), then helps. The 担当 there works on the
         # item's own part, its その他 child, once the item has branches.
         self.S.handle("alice", {"op": "add", "parent": self.n["id"], "title": "枝"})
-        self.S.handle("alice", {"op": "ball", "session": self.LEAD, "ball": {"kind": "person", "who": "alice", "text": "見てほしい"}})
-        rest = next(n for n in self.S.load().values() if n.get("rest"))
+        rest = make_rest(self.S, self.n["id"])
         self.assertEqual(rest["links"].get("session"), self.LEAD)
         m = self.S.handle("alice", {"op": "add", "title": "別", "links": {"session": self.OTHER}})["node"]
         with self.assertRaises(ValueError):   # a 担当 helps no one ...
@@ -247,7 +466,7 @@ class TeamTest(unittest.TestCase):
         return self.S.handle("alice", {"op": "ball", "session": sid or self.LEAD, "ball": {"kind": "done", "text": "済み — 引き継ぎ"}})
 
     def test_a_lead_with_helpers_is_not_closed_by_its_done(self):
-        # 2026-11-27, the user: このセッションが木からよく消えます. Its done
+        # 2026-11-27, the user. Its done
         # ball waits for its team: open, 🤖, the done text kept.
         self.help()
         self.done()
@@ -259,15 +478,14 @@ class TeamTest(unittest.TestCase):
         n = self.S.load()[self.n["id"]]
         self.assertEqual((n["state"], n.get("closed_by"), n["ball"]["kind"]), ("done", "ball", "done"))
         self.assertNotIn("wait", n["ball"])
-        # Working again opens it, as before.
+        # Working again does not open it (2026-12-04): only ↺ does
         self.S.handle("alice", {"op": "ball", "session": self.LEAD, "ball": {"kind": "ai"}})
-        self.assertEqual(self.S.load()[self.n["id"]]["state"], "open")
+        self.assertEqual(self.S.load()[self.n["id"]]["state"], "done")
 
     def test_a_lead_with_an_open_handoff_branch_is_not_closed(self):
         # Its その他 (rest): the handoff branches are its parent's children.
         self.S.handle("alice", {"op": "add", "parent": self.n["id"], "title": "枝"})
-        self.S.handle("alice", {"op": "ball", "session": self.LEAD, "ball": {"kind": "person", "who": "alice", "text": "見て"}})
-        rest = next(n for n in self.S.load().values() if n.get("rest"))
+        rest = make_rest(self.S, self.n["id"])
         h = self.S.handle("alice", {"op": "add", "parent": self.n["id"], "title": "Bへ",
                                     "links": {"session": self.OTHER, "handoff": "h0123456789ab"}})["node"]
         self.done()
@@ -316,6 +534,164 @@ class TeamTest(unittest.TestCase):
         self.S.handle("alice", {"op": "update", "id": self.n["id"], "state": "done"})
         self.assertIsNone(self.helpers()[self.n["id"]])
 
+    # 2026-11-28, the user via the aiza 担当
+    def test_a_helper_taking_a_branch_deep_in_its_leads_tree_stays_a_helper(self):
+        self.help()
+        a = self.S.handle("alice", {"op": "add", "parent": self.n["id"], "title": "枝"})["node"]
+        b = self.S.handle("alice", {"op": "add", "parent": a["id"], "title": "孫"})["node"]
+        r = self.S.handle("alice", {"op": "update", "id": b["id"], "relink": True,
+                                    "links": {"session": self.HELP}, "ball": {"kind": "ai"}})
+        self.assertNotIn("left_team", r)
+        self.assertTrue(r["node"].get("team_branch"))
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": self.HELP}])
+        got = self.S.handle("alice", {"op": "ball", "session": self.HELP, "ball": {"kind": "person"}})["changed"]
+        self.assertTrue(got)   # its state goes to its branch
+        # a child it adds under such a branch: the same
+        r = self.S.handle("alice", {"op": "add", "parent": b["id"], "title": "曾孫", "links": {"session": self.HELP}})
+        self.assertNotIn("left_team", r)
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": self.HELP}])
+
+    def test_the_leads_tree_is_its_whole_root(self):
+        # 2026-12-05, the 担当's decision: the 担当 moved to a deeper branch; a helper's branch beside it,
+        # under the same root, is still in its tree (before, only under the item it was tied to)
+        root = self.S.handle("alice", {"op": "add", "title": "根"})["node"]
+        kind_a = self.S.handle("alice", {"op": "add", "parent": root["id"], "title": "種類A"})["node"]
+        kind_b = self.S.handle("alice", {"op": "add", "parent": root["id"], "title": "種類B"})["node"]
+        self.S.handle("alice", {"op": "update", "id": self.n["id"], "parent": kind_a["id"]})
+        self.help()
+        r = self.S.handle("alice", {"op": "add", "parent": kind_b["id"], "title": "協力の枝",
+                                    "links": {"session": self.HELP}})
+        self.assertNotIn("left_team", r)
+        self.assertTrue(r["node"].get("team_branch"))
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": self.HELP}])
+        r = self.S.handle("alice", {"op": "update", "id": root["id"], "relink": True, "links": {"session": self.HELP}})
+        self.assertIn("left_team", r)       # the root itself is not in it
+
+    def test_a_helper_taking_an_item_outside_leaves_and_says_so(self):
+        self.help()
+        r = self.S.handle("alice", {"op": "add", "title": "外", "links": {"session": self.HELP}})
+        self.assertEqual(r["left_team"], {"owner": "alice", "session": self.HELP,
+                                          "lead": {"owner": "alice", "session": self.LEAD}, "node": r["node"]["id"]})
+        self.assertIsNone(self.helpers()[self.n["id"]])
+        r = self.S.handle("alice", {"op": "add", "title": "また外", "links": {"session": self.HELP}})
+        self.assertNotIn("left_team", r)   # told once: it helps no one now
+
+    def test_help_again_keeping_a_branch_in_the_tree(self):
+        a = self.S.handle("alice", {"op": "add", "parent": self.n["id"], "title": "枝"})["node"]
+        self.S.handle("alice", {"op": "update", "id": a["id"], "relink": True, "links": {"session": self.HELP}})
+        with self.assertRaises(ValueError):
+            self.help()                     # a 担当 helps no one ...
+        r = self.S.handle("alice", {"op": "help", "id": self.n["id"], "session": self.HELP, "keep_branch": True})
+        self.assertTrue(r["ok"])            # ... but one whose item is in the tree may, keeping it
+        self.assertTrue(self.S.load()[a["id"]].get("team_branch"))
+        self.assertEqual(self.helpers()[self.n["id"]], [{"owner": "alice", "session": self.HELP}])
+
+    def test_help_again_refused_while_it_holds_an_item_outside(self):
+        self.S.handle("alice", {"op": "add", "title": "外", "links": {"session": self.HELP}})
+        with self.assertRaises(ValueError):
+            self.S.handle("alice", {"op": "help", "id": self.n["id"], "session": self.HELP, "keep_branch": True})
+
+
+class HeldTest(unittest.TestCase):
+    """当時のセッション (2026-11-29, the user via the aiza 担当): who held a
+    branch stays in n["held"] after it moved on."""
+    A, B, H = "aaaaaaaaaa01", "aaaaaaaaaa02", "aaaaaaaaaa03"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.S = load(self.tmp.name)
+        self.S.in_lab = lambda u: u in {"alice", "bob"}
+        self.S.notify_members = lambda *a: None
+        self.S._held_hint.clear()
+        self.n = self.S.handle("alice", {"op": "add", "title": "画面", "links": {"session": self.A}})["node"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def held(self, nid=None, user="alice"):
+        return next(n for n in self.S.handle(user, {"op": "list"})["nodes"] if n["id"] == (nid or self.n["id"])).get("held") or []
+
+    def test_a_lead_stays_after_it_moves_on_with_its_last_state(self):
+        self.S.handle("alice", {"op": "ball", "session": self.A, "ball": {"kind": "person", "text": "見てください"},
+                                "session_label": "画面の係", "session_kind": "claude"})
+        other = self.S.handle("alice", {"op": "add", "title": "別", "links": {"session": self.A}})["node"]
+        self.assertIsNone(self.held()[0]["to"])     # a 要判断 it left stays tied to it
+        self.S.handle("alice", {"op": "update", "id": self.n["id"], "links": {}, "ball": None})   # 担当を外す
+        h = self.held()
+        self.assertEqual(len(h), 1)
+        self.assertEqual((h[0]["session"], h[0]["role"], h[0]["label"], h[0]["kind"]), (self.A, "lead", "画面の係", "claude"))
+        self.assertEqual(h[0]["ball"], {"kind": "person", "text": "見てください"})
+        self.assertIsNotNone(h[0]["to"])
+        self.assertIsNone(self.held(other["id"])[0]["to"])
+        ops = [json.loads(l)["op"] for l in open(self.S.HISTORY)]
+        self.assertIn("held", ops)
+        self.assertIn("held_end", ops)
+
+    def test_relinked_to_another_session_keeps_both(self):
+        self.S.handle("alice", {"op": "update", "id": self.n["id"], "relink": True,
+                                "links": {"session": self.B, "handoff": "h0123456789ab"}})
+        h = self.held()
+        self.assertEqual([(e["session"], e["role"], e["to"] is None) for e in h],
+                         [(self.A, "lead", False), (self.B, "handoff", True)])
+
+    def test_a_done_request_is_no_longer_held_but_the_lead_is(self):
+        # 2026-12-03, the user's decision
+        req = self.S.handle("alice", {"op": "add", "title": "依頼", "links": {"session": self.B, "handoff": "h0123456789ab"}})["node"]
+        lead = self.S.handle("alice", {"op": "add", "title": "自分の仕事", "links": {"session": self.B}})["node"]
+        self.assertIsNone(self.held(req["id"])[0]["to"])
+        self.S.handle("alice", {"op": "update", "id": req["id"], "state": "done"})
+        h = self.held(req["id"])[0]
+        self.assertEqual((h["session"], h["role"]), (self.B, "handoff"))
+        self.assertIsNotNone(h["to"])
+        self.assertIsNone(self.held(lead["id"])[0]["to"])                       # the lead's stays
+        # one left open by the store before: closed at the time it was done, not now
+        nodes = self.S.load()
+        nodes[req["id"]]["held"][0]["to"] = None
+        done_ts = [json.loads(l)["ts"] for l in open(self.S.HISTORY) if json.loads(l).get("id") == req["id"] and (json.loads(l).get("changes") or {}).get("state") == "done"][-1]
+        with open(self.S.NODES, "w") as f:
+            json.dump(nodes, f)
+        self.S._done_at = None
+        time.sleep(0.05)
+        self.S.handle("alice", {"op": "ball", "session": self.A, "ball": {"kind": "ai"}})   # any save
+        self.assertEqual(self.held(req["id"])[0]["to"], done_ts)
+
+    def test_a_helper_is_on_its_leads_item_while_it_helps(self):
+        self.S.handle("alice", {"op": "help", "id": self.n["id"], "session": self.H})
+        self.assertEqual([(e["session"], e["role"], e["to"] is None) for e in self.held()],
+                         [(self.A, "lead", True), (self.H, "helper", True)])
+        self.S.handle("alice", {"op": "unhelp", "session": self.H})
+        self.assertIsNotNone([e for e in self.held() if e["session"] == self.H][0]["to"])
+
+    def test_others_see_whose_not_the_name(self):
+        self.S.handle("alice", {"op": "update", "id": self.n["id"], "visibility": "lab"})
+        self.S.handle("alice", {"op": "ball", "session": self.A, "ball": {"kind": "ai"}, "session_label": "秘密の名前"})
+        self.assertEqual(self.held()[0]["label"], "秘密の名前")
+        self.assertNotIn("label", self.held(user="bob")[0])
+
+    def test_backfill_from_history(self):
+        self.S.handle("alice", {"op": "ball", "session": self.A, "ball": {"kind": "person", "text": "判断を"}})
+        self.S.handle("alice", {"op": "update", "id": self.n["id"], "relink": True, "links": {"session": self.B}})
+        nodes = self.S.load()
+        for n in nodes.values():
+            n.pop("held", None)
+        with open(self.S.NODES, "w") as f:
+            json.dump(nodes, f)
+        with self.assertRaises(PermissionError):
+            self.S.handle("alice", {"op": "backfill_held"})
+        self.assertEqual(self.S.handle("root", {"op": "backfill_held"})["made"], 1)
+        h = self.held()
+        self.assertEqual([(e["session"], e["to"] is None) for e in h], [(self.A, False), (self.B, True)])
+        self.assertEqual(h[0]["ball"], {"kind": "person", "text": "判断を"})
+        self.assertEqual(self.S.handle("root", {"op": "backfill_held"})["made"], 0)   # once
+
+
+def make_rest(S, pid):
+    """An その他 as the trees from before 2026-12-24 have (a session's state no longer makes one)."""
+    nodes = S.load()
+    rest = S.ensure_rest(nodes, nodes[pid], "alice")
+    S.save(nodes)
+    return rest
+
 
 class RestTest(unittest.TestCase):
     """その他: made only when a parent's session goes on working on it after it has children."""
@@ -337,28 +713,18 @@ class RestTest(unittest.TestCase):
     def kids(self, pid):
         return [n for n in self.nodes().values() if n.get("parent") == pid]
 
-    def test_children_leave_the_session_on_the_parent_until_it_works_on(self):
+    def test_a_state_makes_no_child_of_its_own(self):
+        """決まり 1・2 (2026-12-24): what a session says makes no branch; its state stays on the item it is on."""
         p = self.add("alice", title="親", links={"session": "aaaaaaaaaa01"}, ball={"kind": "ai"})
         self.add("alice", title="子", parent=p["id"])
         self.add("alice", title="子2", parent=p["id"])
-        self.assertFalse(any(k.get("rest") for k in self.kids(p["id"])))
-        self.assertEqual(self.nodes()[p["id"]]["links"], {"session": "aaaaaaaaaa01"})
-        # Working (🤖) or done stays on the parent.
-        r = self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "ai"}})
-        self.assertEqual(self.nodes()[p["id"]]["ball"]["kind"], "ai")
-        # A status that hands the turn over: its own work becomes a child, named by it.
-        r = self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01",
-                                    "ball": {"kind": "person", "who": "alice", "text": "鍵穴プーリーの試験結果"}})
-        rest = next(k for k in self.kids(p["id"]) if k.get("rest"))
-        self.assertEqual(r["changed"], [rest["id"]])
-        self.assertEqual(rest["title"], "鍵穴プーリーの試験結果")
-        self.assertEqual((rest["links"], rest["ball"]["kind"]), ({"session": "aaaaaaaaaa01"}, "person"))
-        parent = self.nodes()[p["id"]]
-        self.assertNotIn("session", parent["links"])
-        self.assertIsNone(parent["ball"])
-        # Only one.
-        self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "sleep", "text": "x"}})
-        self.assertEqual(sum(1 for k in self.kids(p["id"]) if k.get("rest")), 1)
+        for ball in ({"kind": "ai"}, {"kind": "person", "who": "alice", "text": "鍵穴プーリーの試験結果"},
+                     {"kind": "sleep", "text": "x"}):
+            self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": ball})
+            n = self.nodes()[p["id"]]
+            self.assertEqual((n["links"], n["ball"]["kind"], n["ball"].get("text")),
+                             ({"session": "aaaaaaaaaa01"}, ball["kind"], ball.get("text")))
+            self.assertEqual(sorted(k["title"] for k in self.kids(p["id"])), ["子", "子2"])
 
     def test_parent_settles_from_children(self):
         p = self.add("alice", title="親", links={"session": "aaaaaaaaaa01"})
@@ -418,26 +784,13 @@ class RestTest(unittest.TestCase):
         self.assertEqual(st("了解です。フォルダの件は作り直していません(6dd35bd を確かめ、利用者が想定した形)"), "了解です")
         long = st("フォルダの件は作り直していません、6dd35bd を確かめて利用者が想定した形にしました")
         self.assertTrue(long.endswith("…") and len(long) <= 21, long)
-        # A rest made from a long status: about 20 characters.
-        p = self.add("alice", title="親", links={"session": "aaaaaaaaaa01"})
-        self.add("alice", title="子", parent=p["id"])
-        r = self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "person", "who": "alice",
-                                    "text": "置き去りの対策案2つと既存11件の整理を進めるか、それとも先に見るか"}})
-        rest = next(k for k in self.kids(p["id"]) if k.get("rest"))
-        self.assertLessEqual(len(rest["title"]), 21)
-        # Cut short for now: the backend is asked to put a summary in its place.
-        self.assertEqual(r["retitle"], [{"id": rest["id"], "title": rest["title"],
-                                         "text": "置き去りの対策案2つと既存11件の整理を進めるか、それとも先に見るか"}])
-        self.S.handle("alice", {"op": "update", "id": rest["id"], "title": "置き去り対策の進め方"})
-        self.assertNotIn("title_src", self.nodes()[rest["id"]])
 
     def test_linking_a_split_node_links_its_rest(self):
         p = self.add("alice", title="親")
         self.add("alice", title="A", parent=p["id"])
         self.S.handle("alice", {"op": "update", "id": p["id"], "links": {"session": "aaaaaaaaaa02"}})
         self.assertEqual(self.nodes()[p["id"]]["links"], {"session": "aaaaaaaaaa02"})   # no rest yet
-        self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa02", "ball": {"kind": "person", "who": "alice"}})
-        rest = next(k for k in self.kids(p["id"]) if k.get("rest"))
+        rest = make_rest(self.S, p["id"])
         self.assertEqual(rest["title"], "その他")                                       # no text
         self.S.handle("alice", {"op": "update", "id": p["id"], "links": {"session": "aaaaaaaaaa04"}})
         self.assertEqual(self.nodes()[rest["id"]]["links"], {"session": "aaaaaaaaaa04"})
@@ -447,8 +800,7 @@ class RestTest(unittest.TestCase):
     def test_rest_stays_and_folds_back(self):
         p = self.add("alice", title="親", links={"session": "aaaaaaaaaa01"})
         a = self.add("alice", title="A", parent=p["id"])
-        self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "person", "who": "alice"}})
-        rest = next(k for k in self.kids(p["id"]) if k.get("rest"))
+        rest = make_rest(self.S, p["id"])
         with self.assertRaises(ValueError):
             self.S.handle("alice", {"op": "remove", "id": rest["id"]})
         other = self.add("alice", title="別")
@@ -577,7 +929,7 @@ class OnePlaceTest(unittest.TestCase):
         b = next(x for x in ns.values() if x["title"] == "B")
         self.assertEqual(ns[b["id"]]["state"], "done")
         self.ball("ai")
-        self.assertEqual(self.nodes()[b["id"]]["state"], "open")
+        self.assertEqual(self.nodes()[b["id"]]["state"], "done")   # closed stays closed (2026-12-04)
         self.add("alice", title="C", links={"session": "aaaaaaaaaa01"})
         self.assertEqual(self.nodes()[b["id"]]["state"], "done")
         # Waiting for a person when taken off: stays so.
@@ -599,8 +951,14 @@ class OnePlaceTest(unittest.TestCase):
         self.ball("done")
         ns = self.nodes()
         self.assertEqual((ns[a["id"]]["state"], ns[a["id"]]["closed_by"]), ("done", "ball"))
-        # Working again on it opens it again.
-        self.assertEqual(self.ball("ai"), [a["id"]])
+        # Working again does not open it (2026-12-04, the user): only ↺ does;
+        # the store says so, for the AI's note
+        r = self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "ai"}})
+        self.assertEqual((r["changed"], r["closed"], r["title"]), ([], a["id"], "A"))
+        self.assertEqual(self.nodes()[a["id"]]["state"], "done")
+        r = self.S.handle("alice", {"op": "ball", "session": "aaaaaaaaaa01", "ball": {"kind": "done"}})
+        self.assertNotIn("closed", r)                               # a 済み again: nothing to tell
+        self.S.handle("alice", {"op": "update", "id": a["id"], "state": "open"})   # ↺
         self.assertEqual(self.nodes()[a["id"]]["state"], "open")
         # A done ball left open (from before): taking another closes it, not leaves it.
         nodes = self.S.load()
@@ -618,15 +976,33 @@ class OnePlaceTest(unittest.TestCase):
         ns = self.nodes()
         self.assertNotIn("left", ns[a["id"]])
         self.assertTrue(ns[b["id"]]["left"])
-        # Linking a closed one again opens it (the session's state goes there).
+        # Linking a closed one again opens it only when a person does it in the page (2026-12-05,
+        # the user); a session's or the backend's link leaves it closed.
         self.S.handle("alice", {"op": "update", "id": a["id"], "state": "done"})
         self.S.handle("alice", {"op": "update", "id": a["id"], "relink": True, "links": {"session": "aaaaaaaaaa01"}})
+        self.assertEqual(self.nodes()[a["id"]]["state"], "done")
+        self.S._via.v = "page"
+        try:
+            self.S.handle("alice", {"op": "update", "id": a["id"], "relink": True, "links": {"session": "aaaaaaaaaa01"}})
+        finally:
+            self.S._via.v = None
         self.assertEqual(self.nodes()[a["id"]]["state"], "open")
         self.assertEqual(self.ball("sleep"), [a["id"]])
         # Another session's nodes are not touched.
         c = self.add("alice", title="C", links={"session": "aaaaaaaaaa02"})
         self.assertNotIn("left", self.nodes()[a["id"]])
         self.assertNotIn("left", self.nodes()[c["id"]])
+
+    def test_a_closed_one_says_when(self):
+        # the page's ⋯ (2026-12-05, the user): done_ts from the history, kept fresh
+        a = self.add("alice", title="A")
+        self.S.done_at("x")                                       # the history read once, before it closes
+        self.S.handle("alice", {"op": "update", "id": a["id"], "state": "done"})
+        got = {n["id"]: n for n in self.S.handle("alice", {"op": "list"})["nodes"]}
+        self.assertIsInstance(got[a["id"]].get("done_ts"), float)
+        self.S.handle("alice", {"op": "update", "id": a["id"], "state": "open"})
+        got = {n["id"]: n for n in self.S.handle("alice", {"op": "list"})["nodes"]}
+        self.assertNotIn("done_ts", got[a["id"]])
 
     def test_split_parent_closes_when_the_rest_is_done(self):
         p = self.add("alice", title="P", links={"session": "aaaaaaaaaa01"})
@@ -636,7 +1012,7 @@ class OnePlaceTest(unittest.TestCase):
         self.ball("done")
         self.assertEqual(self.nodes()[p["id"]]["state"], "done")
         self.ball("ai")
-        self.assertEqual(self.nodes()[p["id"]]["state"], "open")
+        self.assertEqual(self.nodes()[p["id"]]["state"], "done")   # stays closed (2026-12-04)
 
     def test_migrate_closes_and_leaves_old_nodes(self):
         S = self.S

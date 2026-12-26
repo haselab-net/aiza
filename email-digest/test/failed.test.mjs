@@ -2,7 +2,7 @@
 // cursor.json's last past it: the next check reads from the same time again.
 import test from 'node:test'; import assert from 'node:assert/strict';
 import fs from 'fs'; import path from 'path';
-import { makeBox, PRIVATE } from './helpers.mjs';
+import { makeBox, PRIVATE, oneMail } from './helpers.mjs';
 
 function fakeExt(b, cmd) {
   const ext = path.join(b.root, 'ext');
@@ -50,7 +50,7 @@ test('regular: a source the check could not read is told, and cursor.json goes b
   try {
     fs.writeFileSync(path.join(b.code, 'cursor.json'), '{"last": 1700000000, "other_last": 1600000000}');
     fakeClaude(b, true);
-    const r = b.run('sh', [path.join(b.code, 'run-check.sh')]);
+    const r = b.run('sh', [path.join(b.code, 'run-check.sh')], { env: oneMail(b) });
     assert.equal(r.status, 0, r.stderr);
     assert.match(log(b), /notify 定期チェックで読めなかった読む先/);
     const c = cursor(b);
@@ -65,9 +65,10 @@ test('regular: the next run that reads everything clears held', () => {
   try {
     fs.writeFileSync(path.join(b.code, 'cursor.json'), '{"last": 1700000000, "held": {"at": 1700000500}}');
     fakeClaude(b, false);
-    assert.equal(b.run('sh', [path.join(b.code, 'run-check.sh')]).status, 0);
+    assert.equal(b.run('sh', [path.join(b.code, 'run-check.sh')], { env: oneMail(b) }).status, 0);
     const c = cursor(b);
-    assert.equal(c.last, 1800000000); assert.equal('held' in c, false);
+    // the script moves last to the run's start (2026-12-04: the check's Claude no longer writes cursor.json)
+    assert.ok(c.last > 1700000000 && c.last < 1800000000, String(c.last)); assert.equal('held' in c, false);
     assert.doesNotMatch(log(b), /読めなかった/);
   } finally { b.cleanup(); }
 });

@@ -1,5 +1,6 @@
 // cursor.json(前回チェック時刻 last など)を台本から書き換える。どれも一時ファイルに書いてから置き換える。
 //   node cursor.mjs set-last <秒>                 last を変える
+//   node cursor.mjs set-all <秒>                  last と読む先ごとの <名前>_last を全部変える(回が済んだとき)
 //   node cursor.mjs hold <前の last> <この回の開始> [<回の前の控え>]
 //       読めなかった読む先があった回: 控えがあれば中身をそれに戻し(読む先ごとの時刻も)、last を前の値に、
 //       held を {at: この回の開始} にする(次の回は同じ時刻から読み直す。held.at より前の分は、読めた読む先では既に項目かまとめの行になっている)
@@ -12,6 +13,8 @@ const write = d => { const t = `${F}.tmp-${process.pid}`; fs.writeFileSync(t, JS
 const num = s => { const n = Number(s); if (!Number.isFinite(n)) { console.error('cursor.mjs: 数でない: ' + s); process.exit(2); } return n; };
 const [cmd, a, b, c] = process.argv.slice(2);
 if (cmd === 'set-last') write({ ...read(F), last: num(a) });
+// 回が済んだ: last と読む先ごとの時刻(<名前>_last)をこの回の開始にする(2026-12-04: 前は Claude が書いていた)
+else if (cmd === 'set-all') { const d = read(F), t = num(a); for (const k of Object.keys(d)) if (/_last$/.test(k)) d[k] = t; write({ ...d, last: t }); }
 else if (cmd === 'hold') write({ ...(c ? read(c) : read(F)), last: num(a), held: { at: num(b) } });
 else if (cmd === 'clear-held') { const d = read(F); if ('held' in d) { delete d.held; write(d); } }
-else { console.error('usage: cursor.mjs set-last <s> | hold <last> <start> [<before>] | clear-held'); process.exit(2); }
+else { console.error('usage: cursor.mjs set-last <s> | set-all <s> | hold <last> <start> [<before>] | clear-held'); process.exit(2); }

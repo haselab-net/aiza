@@ -4,7 +4,6 @@ aigw-legacy in the code).
 
     python3 -m unittest discover -s tests -v
 """
-import http.cookies
 import time
 import unittest
 
@@ -46,16 +45,14 @@ class LegacyCookieTest(unittest.TestCase):
     def setUp(self):
         self.saved = G.check_and_rotate_session
         self.seen = []
-        G.check_and_rotate_session = lambda v: (self.seen.append(v) or ("alice", None, None, None))
+        G.check_and_rotate_session = lambda v, held=True: (self.seen.append(v) or ("alice", "a new cookie", None, None))
 
     def tearDown(self):
         G.check_and_rotate_session = self.saved
 
     def who(self, cookie):
         h = G.Handler.__new__(G.Handler)
-        jar = http.cookies.SimpleCookie()
-        jar.load(cookie)
-        h._cookies = lambda: jar
+        h._cookies = lambda: G.Cookies(cookie)
         return h._current_username()
 
     def test_old_cookie_still_logs_in(self):

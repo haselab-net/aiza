@@ -29,12 +29,13 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
@@ -44,7 +45,7 @@
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -71,307 +72,192 @@
 <div class="wrap">
 
 <h1>AI-za Tutorial: Advanced</h1>
-<nav class="langs" aria-label="Language"><a href="../advanced.html" lang="ja">日本語</a><a href="../en/advanced.html" lang="en" class="here" aria-current="page">English</a><a href="../zh/advanced.html" lang="zh-CN">简体中文</a></nav>
+<nav class="langs" aria-label="Language"><a href="../advanced.html" lang="ja">日本語</a><a href="advanced.html" lang="en" class="here" aria-current="page">English</a><a href="../zh/advanced.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">Start</a><a href="docker.html">Try with Docker</a><a href="basic.html">Basics</a><a href="advanced.html" class="here">Advanced</a></div>
 
-<p class="lead">This continues from <a href="basic.html">Basics</a>. It covers keeping things organized as your sessions multiply (folders, work trees, patrol, By turn), linking with other sessions, going outside the devbox (mailbox, host, root), and using other machines.</p>
+<p class="lead">This continues from <a href="basic.html">Basics</a>. It covers keeping many chats in order, more about work trees, connecting chats, and working outside the devbox. Read only the chapters you need.</p>
 
 <nav class="toc">
 <strong>Contents</strong>
 <ol>
-  <li><a href="#folders">Organizing with folders and work trees</a></li>
-  <li><a href="#patrol">Waiting for you, and patrol</a></li>
-  <li><a href="#tree">Work trees and “By turn”</a></li>
-  <li><a href="#links">Linking sessions together</a></li>
-  <li><a href="#where">devbox, mailbox, host and root: the differences</a></li>
-  <li><a href="#settings">The Settings screen and logging in to Claude</a></li>
-  <li><a href="#passkey">mailbox and registering a passkey (key)</a></li>
-  <li><a href="#root">How to become root</a></li>
-  <li><a href="#machines">Other machines and the Windows machines board</a></li>
-  <li><a href="#faq">Troubleshooting</a></li>
+  <li><a href="#folders">Keep things in folders</a></li>
+  <li><a href="#search">Search and look back</a></li>
+  <li><a href="#tree">More about work trees</a></li>
+  <li><a href="#connect">Connect chats</a></li>
+  <li><a href="#limit">When you reach a usage limit</a></li>
+  <li><a href="#where">Choose where to run</a></li>
+  <li><a href="#passkey">Unlock with a passkey</a></li>
+  <li><a href="#move-in">Move in from Claude Code on your PC</a></li>
+  <li><a href="#faq">When something goes wrong</a></li>
 </ol>
 </nav>
 
-<!-- ===================================================================== -->
-<h2 id="folders">1. Organizing with folders and work trees</h2>
-
-<p>In the 🌳 Tree of Work, you can group sessions into <strong>folders</strong>, and also place them under items of a <strong>work tree</strong> (a job written out as branches of things to do, <a href="#tree">Chapter 3</a>). You can also make folders inside folders, with no limit on depth.</p>
-
+<h2 id="folders">1. Keep things in folders</h2>
 <div class="shot">
-  <figure><img src="img/11-folders.png" alt="The Arrange screen after pressing ↕. The folder “Research”, inside it the work tree “Conference prep” with its items, sessions under the items, and a ⠿ at the left of every row"><figcaption>After pressing ↕. Drag a row by the ⠿ at its left to move it</figcaption></figure>
+  <figure><img src="img/12-folder-menu.png" alt="The ☰ menu of a folder: start a chat, make a folder, make a job (tree), rename, set the working directory, archive, share" width="390" height="844" loading="lazy"><figcaption>The ☰ menu of a folder</figcaption></figure>
   <div class="side">
-    <ul>
-      <li><strong>Select / open</strong>: <strong>press a folder row once to select it</strong> (the frame lights up blue), and <strong>press the selected row again to open or close it</strong>. Pressing the ▶/▼ at the bottom right of 📁 opens or closes it right away without selecting. The number on the row is how many sessions are inside. An open folder is framed together with its contents.</li>
-      <li><strong>Create</strong>: press “＋ 📁” in the row of tools at the top and a name field opens right below the row. Write a name and press “Make” (or <kbd>Enter</kbd>). If a folder is selected, the new one is made inside it.</li>
-      <li><strong>Put in / move</strong>: press <strong>↕</strong> in the row of tools and a ⠿ appears at the left of every row. Grab the ⠿ and drop it on a folder row to put it inside. Drop it between rows to reorder it there. You can also put a whole folder, or a whole work tree, into another folder. Press ↕ again when you are done.</li>
-      <li><strong>A session under an item of a work tree</strong>: drop a session’s ⠿ on an item of a tree and it goes under that item (the item and the session are tied together). When the item is done, the session goes back into its folder.</li>
-      <li><strong>Stop or resume all at once</strong>: tap the ● on a folder row to stop every session running inside it. Tap the grey ● afterwards to resume together the ones stopped that time.</li>
-      <li><strong>A folder’s ⋯</strong>: ✏️ Rename, Set working directory, 🧑‍🤝‍🧑 Share the folder…, 🗄 Archive (the whole folder), 🗑 delete (only empty folders).</li>
-      <li>The ⋯ on a session’s row holds Rename, 🔗 link, 🗄 archive and 🗑 delete.</li>
-    </ul>
-  </div>
-</div>
-
-<h3>Working directories</h3>
-<div class="shot">
-  <figure><img src="img/12-folder-menu.png" alt="The menu that appears when pressing the ⋯ of the folder “Research”: Rename, Set working directory, Share the folder…, Archive"><figcaption>The menu under a folder’s ⋯</figcaption></figure>
-  <div class="side">
-    <p>A folder can have one <strong>working directory</strong> (a place on the server). Write it like <code>robot</code> via ⋯ → “Set working directory”.</p>
-    <ul>
-      <li>The place is written relatively: for a devbox session it is <code>~/sandhome/robot</code>; for a host session, the place of the same name under your home; for a root session, the place of the same name under <code>/root</code>.</li>
-      <li>Select that folder and press <strong>＋ 🤖 AI</strong> in the row of tools, and the Start a session screen opens with that folder filled in as where to put it. Press <strong>Start</strong> and the session starts in the working directory’s place and goes into that folder. If the place does not exist, it is created.</li>
-      <li>Wherever you create it from, a new session started inside a working directory automatically goes into that folder.</li>
-      <li>A folder with no working directory of its own uses its parent folder’s.</li>
-    </ul>
-  </div>
-</div>
-
-<h3>Sharing a whole folder</h3>
-<p>⋯ → “🧑‍🤝‍🧑 Share the folder…” shares every session in it (including folders under it and anything added later). Choosing who and “Read-only / Co-work” works the same as sharing one session at a time (<a href="basic.html#share">Basics</a>). Root sessions become read-only, and mailbox sessions are reached only by sharing with a <strong>named user</strong> (a folder shared with Everyone does not include them). In a co-work folder, the mailbox's Claude and Codex are co-work and the mailbox shell is read-only. A folder being shared gets 🧑‍🤝‍🧑.</p>
-
-<h3>Folders in the archive</h3>
-<div class="shot">
-  <figure><img src="img/16-archive.png" alt="“Open the archive” at the very bottom, opened. Archived folders and sessions, and under Finished trees the finished tree “Last conference” in Research, with its finished branch"><figcaption>“🗄 Open the archive” at the very bottom. Finished work trees go in here too</figcaption></figure>
-  <div class="side">
-    <p>Sessions archived inside a folder are listed under the same folder in “🗄 Open the archive” too. Restore one with 📤 and it goes back to its original folder. A folder archived as a whole (🗄 in its ⋯) can be restored all at once with the 📤 on that folder’s row.</p>
-    <p>A work tree whose items are all done also moves into the archive. With ↕ you can move it into a folder in the archive, too.</p>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="patrol">2. Waiting for you, and patrol</h2>
-
-<p>A session where Claude is waiting for your reply (its work is done, it is asking you to approve a plan, and so on) gets a yellow “Waiting for you” next to its name in the list.</p>
-
-<div class="shot">
-  <figure><img src="img/02-chat.png" alt="The patrol bar below the chat screen’s header. The folder location, Prev and Next buttons, 7/7, a filter selector, and rename, archive and trash buttons"><figcaption>The patrol bar below the chat’s header</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li>The patrol bar is open from the start, right below the chat’s header. <strong>Tap the name</strong> to close it, and tap again to open it (this browser remembers your choice).</li>
-      <li><strong>‹ Prev / Next ›</strong> move to the previous or next session without going back to the list. The order is the list order (including inside folders).</li>
-      <li>The selector lets you choose “All / Running / Waiting for you”. With “Waiting for you” you can go through just the ones waiting for your reply, one after another.</li>
-      <li>✏️ renames the current session, 🗄 archives it and 🗑 deletes its conversation log, then you move straight on to the next one.</li>
-      <li>The small text above the bar shows which folder of the list the session is in.</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="tree">3. Work trees and “By turn”</h2>
-
-<p>A <strong>work tree</strong> is one job (for example “Conference prep”) written out as branches (“Rehearse the talk”, “Prepare for Q&amp;A”, …). Each branch records whose turn it is now (🙋 a person, 🤖 an AI, 💤 waiting, ✓ done) and can be tied to sessions. AI-za’s Claude adds branches and marks them done by itself from inside a session.</p>
 <ul>
-  <li><strong>How it looks</strong>: a tree’s root row has 🌳 (at its bottom right, ▶ closed, ▼ open, ▽ finished branches shown too; a 🔒 at the bottom left means a tree not shared with anyone). A branch with branches under it is framed together with them.</li>
-  <li><strong>Select / open</strong>: as with folders, <strong>press a branch row once to select it</strong>, and <strong>press the selected row again to open or close it</strong>. When selected, the whole frame of that branch lights up.</li>
-  <li><strong>Make a tree</strong>: press “＋ 🌳” and write a name in the field that opens right below the row of tools. If a folder is selected, the tree is put in that folder. If not, it is listed under “Trees in no folder”, so move it into a folder with ↕ (or choose “📁 Folder to put it in…” in the ⋯ of its root).</li>
-  <li><strong>Add a branch</strong>: select a branch (or the root) and press “＋ 🌳”. You can add it by title or link it to a GitHub Issue.</li>
-  <li><strong>Start a session on a branch</strong>: select the branch and press “＋ 🤖 AI”. If the branch has no session yet, the session you start becomes its lead (see “Lead and helpers” below). If it already has one, a branch is made under it and the new session becomes its lead. If you select a branch someone else holds with a session, the button becomes 🤛 Take it on (take it over with a new session of your own).</li>
-  <li><strong>A branch’s ⋯</strong>: ✓ Mark done (↺ Reopen), 🧑‍🤝‍🧑 share (who can see it, who can edit), ⛓ see what holds it up, 💬 references, 📁 Folder to put it in… (root only), ✏️ Rename, and more. Things to create (branches, sessions) are made with the ＋ buttons in the row of tools, not from ⋯.</li>
-  <li>A mark like “🙋 you” beside a branch shows whose turn it is now. <strong>A red “stuck N days”</strong> means the turn has not moved for 3 days or more. “Show” at the top can narrow things down to “🙋 Your turn” or “⏳ Stuck 3 days”.</li>
-  <li>Finished branches are folded into “✓ N finished branches”.</li>
+  <li><strong>Make one</strong>: <strong>Make a folder</strong> in the ☰ at the bottom of the list. Made from a folder's ☰, it goes inside that folder. You can nest folders as deep as you like.</li>
+  <li><strong>Put it away</strong>: <strong>Archive</strong> moves it, with everything in it, into “Archive”. You can bring it all back together.</li>
+  <li><strong>Delete it</strong>: <strong>Delete</strong> appears only for an empty folder.</li>
+</ul>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/11-folders.png" alt="Rearranging: each row has a handle at its left" width="390" height="844" loading="lazy"><figcaption>Rearranging. Drag the handles on the left</figcaption></figure>
+  <div class="side">
+<p>Press <strong>⇅</strong> at the top to change the order or move things. Drag the handle at the left of a row and drop it:</p>
+<ul>
+  <li>on a folder, to put it in the folder.</li>
+  <li>between two rows, to place it there.</li>
+  <li>on a branch of a work tree, to attach a chat to the branch.</li>
+</ul>
+<p>Hold a row down here to select several and move them or put them away together. Press <strong>Done</strong> when you have finished.</p>
+  </div>
+</div>
+
+<h3 id="workdir">Working directory</h3>
+<p>A folder can have one directory to work in. Press <strong>Set working directory</strong> in the folder's ☰ and enter something like <code>robot</code>.</p>
+<ul>
+  <li>Chats started from that folder run in that directory. It is created if it does not exist.</li>
+  <li>Chats started in that directory go into that folder by themselves.</li>
+  <li>The directory is inside <code>~/sandhome</code> for the devbox, and inside your home for the host.</li>
 </ul>
 
-<h3 id="team">🧭 Lead and 🤝 helpers</h3>
+<h3 id="folder-share">Share a whole folder</h3>
+<p><strong>Share</strong> in a folder's ☰ shares all the chats in it. <strong>Chats you add later are shared too</strong>, so be careful not to put in anything you do not want seen. Shared with everyone, the folder is read-only. With a person you name, you can also co-work.</p>
+
+<h2 id="search">2. Search and look back</h2>
 <div class="shot">
-  <figure><img src="img/19-team.png" alt="The row of the tree “Tidy the data” shows “🧭 Tidy the data · 🤝 Make the tables, Draw the plots”, and inside its frame the lead and helper sessions are listed under headings"><figcaption>The lead of the branch “Tidy the data”, and two helpers assisting it</figcaption></figure>
+  <figure><img src="img/30-search.png" alt="Searching by state, grouped into your turn, AI working, and snoozed" width="390" height="844" loading="lazy"><figcaption>“State” in “Search”</figcaption></figure>
   <div class="side">
-    <p>This is how several people (or sessions) share one branch.</p>
-    <ul>
-      <li><strong>🧭 Lead</strong>: the session tied to the branch. Only the lead writes the branch’s turn (🙋, 🤖, 💤, ✓).</li>
-      <li><strong>🤝 Helper</strong>: a session that helps the lead. Helpers write nothing to the tree. If the lead moves to another branch, its helpers move with it.</li>
-      <li>A branch with a lead shows “🧭 lead · 🤝 helpers” names on its row, and inside the branch’s frame the lead and helper session rows are listed under headings.</li>
-      <li><strong>Making a helper</strong>: press ↕ and drop the ⠿ of the session you want to help onto a branch with a lead (or onto the lead session’s row). A confirmation appears. For now this works only between your own sessions.</li>
-      <li><strong>Stopping / removing</strong>: “🤝 Stop helping” or “🧭 Take the lead off” in the branch’s ⋯. Dropping a session outside the tree’s frame with ↕ also removes it. A removed session goes back to its folder.</li>
-      <li>Even when the branch is closed, the lead session’s row is shown (helpers only as a count). Open it to see the helper rows too.</li>
-      <li>If there is a point where a part can be called “done” on its own, split it into a branch; if you are building one thing together, don’t split it, use a lead and helpers.</li>
-    </ul>
+<p><strong>Search</strong> has four ways to look.</p>
+<ul>
+  <li><strong>State</strong>: grouped into your turn, AI working, and snoozed. ✓ marks a chat done, and the moon snoozes it.</li>
+  <li><strong>Names</strong>: the names of chats, folders and branches.</li>
+  <li><strong>Work</strong>: by what was done. Ask as you would say it, such as “which chat fixed the print settings?”. It compares your words with the names, first requests, state lines and work trees, and lists the nearest first. Leave it empty to see work finished recently. It does not use AI, so it is weak at other ways of saying the same thing. If you find nothing, try the words used in the chat.</li>
+  <li><strong>Full text</strong>: what was said in the conversations.</li>
+</ul>
+<p>In <strong>Usage</strong>, <strong>Weekly flow</strong> shows the branches that moved forward during the week and the ones that are stuck. <strong>AI usage</strong> shows how much was used. The amounts of money are estimates, not your bill.</p>
   </div>
 </div>
 
-<h3>🙋 By turn</h3>
-<div class="shot">
-  <figure><img src="img/18-ball.png" alt="The By turn view. Your turn, AI working, Waiting (snoozed), Your turn (items of the tree), and Someone else’s turn"><figcaption>🙋 By turn. Everything sorted by whose turn it is</figcaption></figure>
-  <div class="side">
-    <p>Sessions and branches of work trees, sorted by <strong>whose turn it is</strong>. From the top: “Your turn”, “AI working”, “Waiting (snoozed)”, then “Your turn” for branches of trees. Things that are someone else’s turn, or nobody’s turn yet, are folded away.</p>
-    <ul>
-      <li>✓ marks one done; 💤 snoozes it after you choose how long. ⏰ wakes a snoozed one early.</li>
-      <li>Press a branch’s 🌳 to jump to that branch in the 🌳 Tree.</li>
-      <li>The number next to “Work” in the tabs is how many are your turn. When a notification arrives on your phone, look here.</li>
-    </ul>
-  </div>
-</div>
+<h2 id="tree">3. More about work trees</h2>
+<p>The essentials are in <a href="basic.html#tree">Basics</a>. Here is what else the ☰ of a branch can do.</p>
+<ul>
+  <li><strong>Change state</strong>: set it yourself to needing a decision, a check or a hand, to snoozed, to the AI's turn, or to done. This also works for a branch with no chat.</li>
+  <li><strong>Write a description</strong>: what to do, why, and when it counts as done. The list shows two lines. Press them to read it all.</li>
+  <li><strong>See what holds it up</strong>: follow what the branch is waiting for (only on a branch with branches under it).</li>
+  <li><strong>View from this branch</strong>: show only one part of a big tree (only on a branch with branches under it).</li>
+  <li><strong>Folder to put it in</strong>: choose the folder the tree is in (only on the top row of the tree).</li>
+</ul>
+<p>A branch where nothing has happened for three days or more is marked as stuck, with the number of days. A tree whose branches are all done moves into “Archive”.</p>
 
-<!-- ===================================================================== -->
-<h2 id="links">4. Linking sessions together</h2>
-<p>🔗 in a session row’s ⋯ (or the chat’s ⋯) links two sessions (for example, a devbox Claude and a host Claude). Once linked, a message reaches the other side’s input box only when one Claude runs <code>talkto --to NAME "…"</code>. When three or more are linked, a message goes to everyone only with <code>--all</code> (with neither, nothing is sent and it is an error). It does not forward everything automatically. Claude can look up how to use it with <code>talkto --help</code>.</p>
+<h3 id="tree-share">Share a tree</h3>
+<p>Use <strong>Share</strong> in the ☰ of a branch. Shared with everyone, everyone can see it. You can also let a person you name edit it.</p>
+<div class="note">When you share a tree, the same people can also read the devbox chats attached to it. Chats on the host or as root cannot be read this way.</div>
 
-<!-- ===================================================================== -->
-<h2 id="where">5. devbox, mailbox, host and root: the differences</h2>
-
-<p>On the Start a session screen you choose what to run (Claude, Codex, Shell) and where to run it (devbox, mailbox, host, root, other machines) separately. Any combination can be started (for example, Claude on the host, Codex in the mailbox, Shell in the mailbox). For everyday use you only need the <strong>devbox</strong>; “Claude” × “devbox” is selected from the start. mailbox appears only on servers set up for it, and root only for people with a root-tier passkey.</p>
-
-<div class="diagram" role="img" aria-label="The devbox and the mailbox are separate containers on the server; host and root are outside the containers, and going outside needs a passkey">
-<svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" font-size="13">
-  <text x="24" y="28" font-size="15" font-weight="600">Going outside the devbox (mailbox, host, root) needs a passkey</text>
-  <rect class="box" x="24" y="48" width="712" height="262" rx="10"/>
-  <text x="40" y="72" font-weight="600">Server</text>
-  <rect class="acc" x="48" y="92" width="300" height="96" rx="8"/>
-  <text x="64" y="118" font-weight="600">devbox (your own container)</text>
-  <text x="64" y="140" class="q" font-size="12">Claude / Codex / Shell</text>
-  <text x="64" y="158" class="q" font-size="12">Sees only ~/sandhome</text>
-  <text x="64" y="176" class="q" font-size="12">No passkey needed. Everyday use</text>
-  <rect class="wrn" x="412" y="92" width="300" height="96" rx="8"/>
-  <text x="428" y="118" font-weight="600">mailbox (another container)</text>
-  <text x="428" y="140" class="q" font-size="12">Claude / Codex / Shell. Only if set up</text>
-  <text x="428" y="158" class="q" font-size="12">Sees ~/mailbox and ~/sandhome. Hidden from devbox</text>
-  <text x="428" y="176" class="q" font-size="12">🔑 Unlock with a host-tier passkey</text>
-  <rect class="wrn" x="48" y="208" width="300" height="84" rx="8"/>
-  <text x="64" y="234" font-weight="600">Host (outside container, as you)</text>
-  <text x="64" y="256" class="q" font-size="12">Claude / Codex / Shell. Real home</text>
-  <text x="64" y="274" class="q" font-size="12">🔑 Unlock with a host-tier passkey</text>
-  <rect class="wrn" x="412" y="208" width="300" height="84" rx="8"/>
-  <text x="428" y="234" font-weight="600">Root (server admin rights)</text>
-  <text x="428" y="256" class="q" font-size="12">Claude / Codex / Shell. If allowed</text>
-  <text x="428" y="274" class="q" font-size="12">🔓 Unlock with a root-tier passkey</text>
-</svg>
-</div>
-
+<h2 id="connect">4. Connect chats</h2>
+<p>Use <strong>＋ Connect</strong> in the ☰ of a chat. There are two kinds of connection. You choose the kind after you select the other chat with <strong>Pick in the list</strong>.</p>
 <div class="scroll"><table>
-  <tr><th>Choice on the Start a session screen (what × where)</th><th>Runs in</th><th>Can see</th><th>Passkey</th><th>Use it for</th></tr>
-  <tr><td><strong>Claude</strong> / Codex / Shell × <strong>devbox</strong></td><td>devbox: your own private container</td><td>Only <code>~/sandhome</code></td><td>Not needed</td><td>All everyday development</td></tr>
-  <tr><td>Claude / Codex / Shell × <strong>mailbox</strong></td><td>mailbox: a container separate from the devbox (only on servers set up for it)</td><td><code>~/mailbox</code> and <code>~/sandhome</code> (read-write)</td><td>🔑 host tier</td><td>Email, personal information and other things you don’t want in the devbox you develop in</td></tr>
-  <tr><td>Claude / Codex / Shell × host</td><td>The server itself, with your permissions</td><td>Your real home (<code>~/</code>) and more</td><td>🔑 host tier</td><td>Working with files outside the container</td></tr>
-  <tr><td>Claude / Codex / Shell × root</td><td>The server itself, as root</td><td>Everything</td><td>🔓 root tier</td><td>Server administration. Shown only to permitted people</td></tr>
+  <tr><th>Kind</th><th>Good for</th><th>Lasts</th></tr>
+  <tr><td>Helper</td><td>Splitting one job between a lead and helpers</td><td>Until you remove it</td></tr>
+  <tr><td>Link</td><td>Letting chats on different jobs ask or tell each other things</td><td>For the time you choose (you can extend it)</td></tr>
+</table></div>
+<p>Connecting chats does not pass whole conversations between them. Only the messages an AI decides to send arrive, and the chat shows who they are from. You can also ask for it: “tell the chat ‘Organize experiment data’ about this”.</p>
+<p>You can also link to another person's chat if they share it with you for co-working.</p>
+<p>You can start the connection <strong>from either of the two chats</strong>. Only for a helper, start from the chat that will be the lead.</p>
+
+<h3 id="children">Child chats</h3>
+<p>Ask the AI to “make child chats and look into three options at the same time”, and it creates the chats and hands out the work itself. The children appear under the chat that asked. When they finish, the results come back to that chat. There is a limit on how many can run at once.</p>
+
+<h3 id="fork">Branch a conversation</h3>
+<p>Press “…” at the top right of a message and choose <strong>Branch the chat from here</strong>. This makes a new chat with a copy of the conversation up to that point. The original does not change. It is handy for trying another idea. The item is not there for chats that cannot be branched.</p>
+
+<h2 id="limit">5. When you reach a usage limit</h2>
+<p>When an AI reaches its usage limit, the chat shows when the limit resets. AI-za asks it to go on after that. It does not do this for chats you stopped, or for chats that are done, snoozed or waiting for you.</p>
+
+<h2 id="where">6. Choose where to run</h2>
+<p>The start form asks separately what to run (Claude, Codex or Shell) and where. <strong>The devbox is enough for everyday work.</strong> Other places appear only on servers that offer them, for the people allowed to use them.</p>
+<div class="scroll"><table>
+  <tr><th>Place</th><th>What the AI can reach</th><th>Unlock</th><th>Use it for</th></tr>
+  <tr><td><strong>devbox</strong></td><td>Your <code>~/sandhome</code></td><td>Not needed</td><td>Everyday work</td></tr>
+  <tr><td>mailbox</td><td><code>~/mailbox</code> and <code>~/sandhome</code></td><td>Needed</td><td>Mail and other things you do not want in the devbox</td></tr>
+  <tr><td>host</td><td>Everything on the server you have permission for</td><td>Needed</td><td>Files outside the devbox</td></tr>
+  <tr><td>Root</td><td>Everything on the server</td><td>Needed</td><td>Administering the server</td></tr>
+  <tr><td>Other machines</td><td>What is on that machine</td><td>Not needed</td><td>That machine's GPU or applications</td></tr>
+</table></div>
+<ul>
+  <li>The devbox and the mailbox are separate, closed-off areas on the server that belong to you. The devbox cannot see the mailbox.</li>
+  <li>If you copy something from the mailbox into <code>~/sandhome</code>, the AI in the devbox can read it too.</li>
+  <li>Each place needs its own AI login. The login cards in the settings have a row for each place you can use.</li>
+  <li>If several people share one account on another machine, logging in or out there affects all of them. The row in the settings tells you so.</li>
+</ul>
+
+<h3 id="machines">Use another machine</h3>
+<p>Machines connected to the server appear among the places in the start form. A machine that cannot be reached, for example because it is off, is not shown. On a Windows machine, you can also choose the drive and directory to work in.</p>
+<p>On some machines, you choose one of these before you start.</p>
+<ul>
+  <li><strong>No screen</strong>: runs without using the machine's screen. This is the usual choice.</li>
+  <li><strong>Desktop</strong>: runs on the machine's desktop. Choose it when the AI has to use applications that open windows.</li>
+</ul>
+<p>If several people use the machine, check that nobody else is using it before you start.</p>
+
+<h3 id="trust">If you are asked whether to trust a folder</h3>
+<p>A folder can contain settings that change what the AI does (hooks, MCP servers and so on). When you start a chat outside the devbox with a screen, and the AI is set to ask before it acts, the terminal screen asks whether you trust the folder the first time you use it.</p>
+<ul>
+  <li>Look at what is in the folder, then answer on the screen. If you trust it, its settings take effect. Be especially careful with a folder you got from someone else.</li>
+  <li>Until you answer, messages you send in the chat do not reach the AI.</li>
+  <li>Chats without a screen do not ask. If the AI is set to ask before it acts, the chat starts without reading the settings of a folder you have not trusted, and says so. If you later attach a screen to a chat in the devbox, the folder counts as trusted without a question.</li>
+</ul>
+
+<h3 id="home-pc">Use your PC at home</h3>
+<p>If you register your own Windows PC, you can use Claude and a shell on it from AI-za. <strong>Only you, the person who registered it, can use it.</strong> It cannot be shared.</p>
+<ul>
+  <li>Register it under <strong>My PC at home</strong> in the settings, following the steps on the screen. You have to unlock first (<a href="#passkey">chapter 7</a>).</li>
+  <li>After that, it appears among the places in the start form. You can use it only while the PC is on and connected to the server's network.</li>
+  <li>Claude can reach the files you can open on that PC, including synced folders and shared drives. You choose the mode in the start form.</li>
+  <li>With <strong>＋ Connect</strong>, you can connect a chat on the PC at home (one without a screen) to one of your own devbox, host or root chats. You can start from either side. An explanation of what will get through appears first; read it before you allow the connection.</li>
+</ul>
+<div class="note">The server has to be prepared for this. If <strong>My PC at home</strong> is not in the settings, the server does not offer it. The Docker version does not have it either.</div>
+
+<h2 id="passkey">7. Unlock with a passkey</h2>
+<p>The mailbox, the host and root have to be unlocked with a <strong>passkey</strong>. A passkey is a key protected by the fingerprint, face or PIN of your phone or PC. Even if someone steals your AI-za login, they cannot get into these places without your device.</p>
+<h3 id="passkey-register">Register one</h3>
+<ol class="steps">
+  <li>On the device that will hold the passkey, open “Account and more” in the settings and find <strong>Passkeys</strong>.</li>
+  <li>Press <strong>Register your first passkey on this device</strong> and confirm with your fingerprint or in another way. This button works only within 24 hours of making your account and within 15 minutes of logging in with Google.</li>
+  <li>For each further device, press <strong>Add a passkey for this device (host)</strong> on that device and confirm with a passkey you already have.</li>
+</ol>
+<p>After the first 24 hours, connect to the server by SSH and run <code>aiza-passkey register</code>. Open the URL it prints on the device you want to register, within 5 minutes. Each server needs its own passkey.</p>
+<h3 id="unlock">Use it</h3>
+<ul>
+  <li>When you start or open a chat in a locked place, you are asked to confirm. Use your fingerprint or another method to go on.</li>
+  <li>While they are locked, these chats hide their names or do not appear in the list.</li>
+  <li>The lock closes by itself after a while, and after 2 hours at most. Press the key icon at the top (in ⋯ on a phone) to lock at once.</li>
+</ul>
+<div class="warn"><strong>Locking does not stop the work inside.</strong> You just cannot see it. If you want it to stop, stop the chat before the lock closes.</div>
+
+<h3 id="root">Use root</h3>
+<p>Only people the administrator allows can use root. Ask the administrator to register a passkey for root. The administrator runs this command and gives you the URL it prints.</p>
+<pre><code>sudo aiza-passkey register &lt;username&gt; --tier root</code></pre>
+<p>Open the URL on your own device within 5 minutes and register. After you reload AI-za, <strong>Root</strong> appears among the places.</p>
+
+<h2 id="move-in">8. Move in from Claude Code on your PC</h2>
+<p>If you have been using Claude Code on your PC, you can move its settings and conversations to your devbox. Open <strong>Move in from Desktop</strong> under “Account and more” in the settings and follow the instructions there. You look through what arrives, and only what you choose is added.</p>
+
+<h2 id="faq">9. When something goes wrong</h2>
+<div class="scroll"><table>
+  <tr><th>Problem</th><th>What to do</th></tr>
+  <tr><td>You are asked to unlock and cannot go on</td><td>Check that you registered a passkey on that device (<a href="#passkey">chapter 7</a>)</td></tr>
+  <tr><td>A chat's name is hidden, or the chat is not in the list</td><td>Chats in the mailbox, on the host or as root appear once you unlock</td></tr>
+  <tr><td>The machine you want is not among the places</td><td>Check its power and network. If you are not sure, ask your administrator</td></tr>
+  <tr><td>The AI does not work in a place you chose</td><td>Check that its row in the settings does not say “Not logged in”</td></tr>
+  <tr><td>You get too many notifications</td><td>Mark finished chats done, and snooze the ones that can wait. If a device does not need notifications, turn them off in its settings</td></tr>
+  <tr><td>You are not sure how something basic works</td><td><a href="basic.html#faq">“When something goes wrong” in Basics</a></td></tr>
 </table></div>
 
-<ul>
-  <li><strong>Why the devbox is for everyday use</strong>: inside the container, whatever Claude runs cannot reach beyond your <code>~/sandhome</code>. That is why it is safe to skip permission prompts.</li>
-  <li><strong>Why the mailbox is separate</strong>: in the devbox, other people’s packages pulled in by <code>npm install</code> also run. If you put information like email there, they could read it too. The mailbox is a separate container invisible from the devbox, and its conversation records also stay on the <code>~/mailbox</code> side. The other way round, the mailbox can read and write <code>~/sandhome</code>, so files can be handed over to the devbox (anything from your mail you put in <code>~/sandhome</code> becomes readable from the devbox, so think before putting it there).</li>
-  <li>If you pick another machine connected over ssh under where to run it, you can use Claude and shells on that machine too. It does not share files with the devbox (<a href="#machines">Chapter 9</a>).</li>
-  <li>In the list, the icon before the name tells you where it runs: 🛠️ devbox, 📫 mailbox, 🏠 host, 🔒 root, 💻 another machine.</li>
-</ul>
-
-<!-- ===================================================================== -->
-<h2 id="settings">6. The Settings screen and logging in to Claude</h2>
-
-<p>Before using Claude for the first time, log in to Claude <strong>once for each place you use it</strong>. The steps for the devbox are in <a href="basic.html#login">“Logging in to Claude” in Basics</a>. This chapter covers the other places and the other cards in Settings.</p>
-
-<div class="shot">
-  <figure><img src="img/07-settings.png" alt="The Settings tab. Display (Language) and AI logins, with rows for each place (devbox, host, Root, other hosts) under Claude and Codex"><figcaption>The Settings tab. Each row shows the account logged in, or “Not logged in”</figcaption></figure>
-  <div class="side">
-    <h3>How to open it</h3>
-    <p>Press <strong>Settings</strong> in the tabs at the top of the screen.</p>
-    <h3>Logging in for each place</h3>
-    <ul>
-      <li>The <strong>AI logins</strong> card has a row for each place under the <strong>Claude</strong> and <strong>Codex</strong> headings. Every row has <strong>Log in</strong> and <strong>Log out</strong>, and the steps are the same as for the devbox (open the URL, approve, and paste the code into the chat).</li>
-      <li><strong>devbox</strong>: the Claude used by everyday sessions (🛠️). Do this one first.</li>
-      <li><strong>host</strong>: the Claude used by host sessions (🏠). A separate login from the devbox.</li>
-      <li><strong>root</strong>: the Claude used by root sessions (🔒). The row appears only for people allowed root (<a href="#root">Chapter 8</a>).</li>
-      <li><strong>Other hosts</strong>: the Claude on each other machine connected over ssh (💻). Rows appear only for machines that can be reached. If several people share an account on that machine, logging in or out affects everyone who uses that machine.</li>
-      <li>The <strong>mailbox</strong> Claude has no row in Settings. You log in <a href="#passkey">inside the mailbox</a>.</li>
-      <li>For the <strong>Codex</strong> rows, you <strong>enter the code</strong> shown in the AI-za chat on the page the URL opens (the reverse of Claude). It uses a ChatGPT account.</li>
-      <li>Where a row says “Not logged in” (in yellow), the AI does not work in that place. ⟳ refreshes all the rows.</li>
-      <li><strong>🧑‍🤝‍🧑 Everyone's logins</strong> at the bottom of the card shows, for everyone on this server, which Claude and ChatGPT accounts they are logged in to and where (view only). Root logins are shown only to people who have root unlocked.</li>
-    </ul>
-    <h3>The other cards</h3>
-    <ul>
-      <li><strong>Display</strong>: the display language (日本語, English, 简体中文). Your choice is saved, and other devices get the same once you log in there. You can also choose it at the bottom of the login screen.</li>
-      <li><strong>Read-aloud and voice</strong>: the voice and speed for reading replies aloud and for voice mode. “Settings” in the microphone’s menu also brings you here.</li>
-      <li><strong>Notifications</strong>: whether to notify this device. This is set per device.</li>
-      <li><strong>Server-specific cards</strong>: some servers add a card of their own settings.</li>
-      <li><strong>Account</strong>: log out.</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="passkey">7. mailbox and registering a passkey (key)</h2>
-
-<p>When going outside the devbox, as with mailbox, host and root, you unlock with a <strong>passkey</strong> (a key protected by your phone’s fingerprint or face recognition, or your PC’s PIN). This is so that even if your AI-za login is stolen, nobody can get outside without the device in your hands.</p>
-
-<h3>Registering a passkey (the first time)</h3>
-<ol class="steps">
-  <li>Log in to the server by SSH from a PC (<a href="basic.html#account">Basics, Chapter 1</a>). On servers that accept SSH only from the internal network, get onto the internal network first.<pre><code>ssh &lt;username&gt;@&lt;server&gt;
-aiza-passkey register</code></pre></li>
-  <li>A URL is shown. <strong>Within 5 minutes</strong>, open it in the browser of the device where you want the passkey (such as the phone you normally use AI-za on). This URL can be opened from outside too (only SSH needs the internal network).</li>
-  <li>On the “Passkey registration” page, press <strong>Register a passkey</strong> and confirm with fingerprint, face recognition or PIN.</li>
-  <li>When the completion message appears, you are done. To add more devices, repeat the same steps on each device.</li>
-</ol>
-<div class="note">Passkeys are per server. If you also use another server, register there too. See the registered ones with <code>aiza-passkey list</code> and the current status with <code>aiza-passkey status</code>.</div>
-
-<h3>Using the mailbox</h3>
-<div>
-  <div>
-    <ol class="steps">
-      <li>On the Start a session screen (<a href="basic.html#coding">Basics</a>), choose <strong>Claude</strong> for what to run and <strong>mailbox</strong> for where (mailbox exists only on servers set up for it). The working directory starts at your <code>~/mailbox</code>, and as with Claude you can pick a directory below it or create one with <code>＋</code>.</li>
-      <li>Press <strong>Start</strong> and your device’s passkey confirmation appears. Confirm with your fingerprint or similar, and 🔑 appears at the top right, you are unlocked, and the session starts.</li>
-      <li><strong>Only for your first Claude session in the mailbox</strong>, the Claude inside the mailbox asks you to log in. Open the screen panel with 🖥️, choose the login method (your Claude account) with <kbd>↑</kbd> <kbd>↓</kbd> <kbd>⏎</kbd> in the key row, open the URL that appears and approve, then paste the code shown into the input box and press <strong>Run</strong>. If you are then asked whether it is OK to skip permission prompts, choose the option that agrees. This does not appear from the second time on.</li>
-      <li>From then on, use it just like the devbox Claude. <code>~/mailbox</code> starts empty, so prepare the tools you want (scripts to read mail, etc.) yourself or by asking Claude.</li>
-    </ol>
-    <ul>
-      <li>Unlocking lasts until you lock it or <strong>2 hours</strong> pass.</li>
-      <li>Tap the 🔑 at the top right to lock immediately. If you open a mailbox session while locked, a “🔒 … Unlock” banner appears; tap it to unlock.</li>
-      <li>The mailbox cannot be seen by the devbox Claude. Conversely, do not give instructions that carry mailbox content out into the devbox.</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="root">8. How to become root</h2>
-
-<p>Root (administrator rights on the server) is available <strong>only to people the administrator has permitted</strong>. There are two routes, and both require action by you yourself.</p>
-
-<h3>Using the “root” place in AI-za</h3>
-<ol class="steps">
-  <li>Ask the administrator. The administrator runs the following on the server and gives you the URL it shows.<pre><code>sudo aiza-passkey register &lt;username&gt; --tier root</code></pre></li>
-  <li><strong>Within 5 minutes</strong>, open the URL you received in your own device’s browser and press <strong>Register a passkey</strong>. This is your root-tier passkey (it can also unlock host and mailbox).</li>
-  <li>Reload AI-za and <strong>root</strong> appears under where to run it on the Start a session screen. Choose “Shell” and “root”, press <strong>Start</strong> and confirm with your passkey; the top right turns to 🔓 and a root shell opens.</li>
-  <li>To use Claude as root (choose “Claude” and “root”), log in to Claude on the <strong>root</strong> row under “Claude” in “AI logins” in Settings (<a href="#settings">Chapter 6</a>).</li>
-</ol>
-<div class="warn"><strong>Locking does not stop work inside the root shell.</strong> When the window closes it just becomes invisible from AI-za; next time you unlock you can return to the same screen.</div>
-
-<h3>Using <code>sudo</code> over SSH</h3>
-<p>People allowed to use <code>sudo</code> on the server can log in by SSH and use <code>sudo</code>. The administrator decides who is allowed.</p>
-
-<!-- ===================================================================== -->
-<h2 id="machines">9. Other machines and the Windows machines board</h2>
-
-<p>If there are other machines connected to the server over ssh (such as Windows machines with GPUs), they are listed under where to run it on the Start a session screen. Choose one and you can run Claude and shells on that machine. Machines that can’t be reached (powered off, etc.) don’t appear.</p>
-<ul>
-  <li>On Windows machines, you can choose the working drive and directory (<code>C:</code>, <code>D:</code> …) on the Start a session screen. You can also choose to continue an earlier conversation.</li>
-  <li>The 🐚/🪟 toggle chooses between no screen (🐚) and the logged-on desktop (🪟, for running apps with a screen).</li>
-  <li>Sessions on other machines are marked 💻 on their row, with 🖥 and the machine name on the second line.</li>
-</ul>
-
-<h3>The Windows machines board</h3>
-<div class="shot">
-  <figure><img src="img/15-board.png" alt="The Windows machines board. For each machine, who is using it and which session, the status (In use, Unreachable) and “＋ Use”"><figcaption>The board, opened with 🖥 Machines at the very bottom (names are mock data)</figcaption></figure>
-  <div class="side">
-    <p>Windows machines are shared by several people, so there is a board showing “which one is being used by whose session”. Open it with <strong>🖥 Machines</strong> at the very bottom of the 🌳 Tree in Work. <strong>People and Claude only need to look at the board before using a machine; there is no need to write on it.</strong></p>
-    <ul>
-      <li><strong>auto</strong>: AI-za sessions running on that Windows machine are listed automatically.</li>
-      <li><strong>SSH, auto</strong>: if you connect to a Windows machine with <code>ssh</code>, <code>scp</code>, <code>sftp</code> or <code>rsync</code> from inside a devbox or host session, that is listed automatically too. When the connection ends it becomes “Ended (SSH closed)”.</li>
-      <li>Checked every 3 minutes: sessions that stopped or fell over show “Ended”, and ones with no chat activity for 30 minutes or more show “No activity for 30+ min”.</li>
-      <li>Only if you want to leave a note about what you are doing, you can add one with ✏️ or write an entry by hand with “＋ Use” (a hand-written entry stays until you “Remove” it yourself). From inside a session, <code>aiza-board</code> shows the board.</li>
-      <li>Look at the board before using a machine, and if someone is using it, talk to them.</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="faq">10. Troubleshooting</h2>
-<div class="scroll"><table>
-  <tr><th>Symptom</th><th>What to do</th></tr>
-  <tr><td>Can’t find a session</td><td>It may be inside a folder or under a branch of a work tree. Tap a folder row to open it. Stopped sessions appear when you tick “Stopped sessions too”. Also check that “Show” is set to “All”. Look in the archive too (<a href="#folders">Chapter 1</a>)</td></tr>
-  <tr><td>A mailbox or host session asks to “unlock” and won’t proceed</td><td>Check that you registered a passkey, and on that device (<a href="#passkey">Chapter 7</a>). If a locked banner is shown, tap it</td></tr>
-  <tr><td>The name shows as 🔒</td><td>mailbox, host and root sessions hide their names until unlocked. Unlock from the banner above the list</td></tr>
-  <tr><td>Claude doesn’t reply, or asks you to log in</td><td>On the Settings screen, check whether that location’s row says “Not logged in” (in yellow), and log in (<a href="#settings">Chapter 6</a>)</td></tr>
-  <tr><td>Another machine doesn’t appear under where to run it</td><td>That machine can’t be reached (power, network). Ask your administrator</td></tr>
-  <tr><td>Want to know whether someone is using a Windows machine</td><td>Look at the board under 🖥 Machines at the very bottom (<a href="#machines">Chapter 9</a>)</td></tr>
-  <tr><td>Too many notifications</td><td>In 🙋 By turn, mark finished ones done with ✓ and snooze ones that can wait with 💤 (<a href="#tree">Chapter 3</a>). If you don’t want them on this device, turn off “Notifications” in Settings</td></tr>
-  <tr><td>Not sure about basic operations</td><td><a href="basic.html#faq">“Troubleshooting” in Basics</a></td></tr>
-</table></div>
-<footer>AI-za Tutorial · Advanced · 2026-11-27 · Screenshots taken at phone width. Usernames, machine names and the like have been replaced, or the screenshots were taken of the same screens with mock data</footer>
+<footer>AI-za Tutorial: Advanced · 2026-12-26 · Screens are phone-sized and show made-up data</footer>
 </div>
 </body>
 </html>

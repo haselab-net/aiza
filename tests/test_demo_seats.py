@@ -5,6 +5,7 @@ settings (i18n.js, the first script the page runs).
 
     python3 -m unittest discover -s tests -v
 """
+import heavy_lock; heavy_lock.take()  # noqa: E702 -- one heavy test run at a time (waits while another goes on)
 import json
 import shutil
 import subprocess
@@ -143,7 +144,8 @@ class DemoGateTest(unittest.TestCase):
         saved = G.STATIC_DIR
         G.STATIC_DIR = static
         srv = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         try:
             def get(target, headers):
                 c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
@@ -197,10 +199,11 @@ class DemoRoomBackendTest(unittest.TestCase):
             B.adopt_session("x", "container", "x")
 
     def test_a_deployment_is_not_a_demo(self):
+        # agent is not the demo's only since 2026-11-29 (the user): a deployment runs it in
+        # the devbox from the shared copy; only a demo room is limited to it
         B.DEMO_ROOM = ""
-        with self.assertRaises(ValueError) as e:
-            B.create_session("agent", "x")
-        self.assertIn("only in the demo", str(e.exception))
+        self.assertEqual([x.strip("'") for x in B._headless_program({"preset": "agent"}).split()[:2]],
+                         ["/opt/sandbox-shared/aiza-agent/venv/bin/python3", "/opt/sandbox-shared/aiza-agent/agent-turn.py"])
         with self.assertRaises(ValueError) as e:
             B.create_session("no-such-preset", "x")
         self.assertIn("unknown preset", str(e.exception))
@@ -245,11 +248,13 @@ class PageGuardTest(DemoGateTest):
         static.mkdir(exist_ok=True)
         (static / "outbox-browse.html").write_text("<!doctype html><script>var a=1;</script><script src=\"/agents/x.js\"></script>")
         backend = _HtmlBackend(str(Path(self.tmp.name) / "be.sock"))
-        threading.Thread(target=backend.serve_forever, daemon=True).start()
+        threading.Thread(target=backend.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         saved = (G.STATIC_DIR, G.backend_socket_path_for)
         G.STATIC_DIR, G.backend_socket_path_for = static, (lambda user: backend.server_address)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         self._port = srv.server_address[1]
 
         def done():
@@ -279,6 +284,9 @@ class PageGuardTest(DemoGateTest):
         self.assertNotIn("unsafe-inline';", csp.split("script-src")[1].split(";")[0])
         self.assertEqual(h["x-content-type-options"], "nosniff")
         self.assertIn(f'src="/r/{SEAT_A}/agents/x.js"', body.decode())
+        # asked again: the browser puts a 304's headers over the page it kept, so the policy is all there too
+        status, again, _ = get(t, {**signed("GET", t), "If-None-Match": h["etag"]})
+        self.assertEqual((status, again["content-security-policy"]), (304, csp))
 
     def test_html_a_session_made_only_downloads_sandboxed_in_a_seat(self):
         get = self.serve()
@@ -302,7 +310,7 @@ class RoomDoorTest(PageGuardTest):
     sending someone out."""
 
     def test_every_answer_is_never_sniffed_and_sends_no_referer(self):
-        # The audit's L1 (2026-11-28): a page, JSON, the backend's answer passed
+        # The audit (2026-11-28): a page, JSON, the backend's answer passed
         # through, an error, a refusal -- all of them, whichever route wrote it.
         get = self.serve()
         page = f"/r/{SEAT_A}/agents/outbox-browse.html"

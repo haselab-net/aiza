@@ -67,7 +67,7 @@ def cookie(user):
 
 def search(base, ck, path, q, spoof=None):
     req = urllib.request.Request(f"{base}/agents/api{path}?q={quote(q)}")
-    req.add_header("Cookie", f"aiza_session={ck}")
+    req.add_header("Cookie", f"aiza_session={ck}; __Host-aiza_session={ck}")
     if spoof:
         req.add_header("X-Aiza-On-Behalf-Of", spoof)
     try:

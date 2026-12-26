@@ -8,15 +8,22 @@
 # going is skipped, so this is also its watchdog). SYSTEM because the aiza
 # users are Microsoft accounts on some machines, and a task cannot run as one
 # without its password. It runs for good and checks once a minute. In use =
-#   - a Claude Code conversation file (C:\Users\*\.claude\projects\**\*.jsonl)
-#     written in the last $Window seconds,
+#   - a Claude Code conversation file written in the last $Window seconds:
+#     C:\Users\*\.claude\projects\**\*.jsonl, and each aiza user's own
+#     C:\Users\*\.aiza-claude\*\projects\**\*.jsonl (the deployment notes;
+#     missing it let a machine woken for aiza sleep again after Windows'
+#     2-minute unattended timeout while its Claude waited for a reply,
+#     2026-12-01),
+#   - a claude.exe busy (below) in the last $Window seconds: the Claude of a
+#     machine whose directory is on the aiza host (the deployment notes)
+#     writes no file here,
 #   - a claude.exe that used more than $ClaudeCpu CPU seconds per minute in
 #     the last minute (a working Claude redraws its spinner all the time, also
 #     while a tool runs; an idle one at its prompt uses 0.3-0.5 s a minute),
 #   - GPU >= 20 %, or total CPU >= 25 % averaged over the last minute (a long
 #     job printing nothing; one formatted-counter sample jumps around).
-#   - a connection from another machine to $ServicePorts (bm's transcription
-#     gpuwhisper 8192 and its mode switch control_api 8100) seen in the last
+#   - a connection from another machine to $ServicePorts (the meetings'
+#     transcription server and its mode switch) seen in the last
 #     $Window seconds: in a meeting the GPU stays under 20 % between
 #     utterances. Nothing polls these ports outside meetings (the speech server's
 #     log of 2026-11-10), so an idle machine still sleeps.
@@ -41,6 +48,7 @@ $prev = @{}
 $prevCpu = $null
 $svcSeen = $null; $svcWhat = $null
 $gsSeen = $null
+$claudeSeen = $null
 
 function Get-Busy {
   $now = Get-Date
@@ -55,18 +63,25 @@ function Get-Busy {
       $mins = ($now - $old[1]).TotalMinutes
       if ($mins -gt 0.5 -and (($cpu - $old[0]) / $mins) -gt $ClaudeCpu) {
         $why = 'claude-cpu:{0:N1}s/min' -f (($cpu - $old[0]) / $mins)
+        $script:claudeSeen = $now
       }
     }
   }
   $script:prev = $cur
   if (-not $why) {
     $since = $now.AddSeconds(-$Window)
-    foreach ($u in Get-ChildItem C:\Users -Directory) {
-      $proj = Join-Path $u.FullName '.claude\projects'
+    $projs = @(Get-ChildItem C:\Users -Directory | % {
+      Join-Path $_.FullName '.claude\projects'
+      Get-ChildItem (Join-Path $_.FullName '.aiza-claude') -Directory -ErrorAction SilentlyContinue | % { Join-Path $_.FullName 'projects' }
+    })
+    foreach ($proj in $projs) {
       if (-not (Test-Path $proj)) { continue }
       $f = Get-ChildItem $proj -Recurse -Filter *.jsonl -File | ? LastWriteTime -gt $since | select -First 1
       if ($f) { $why = "claude-log:$($f.FullName.Substring(9))"; break }
     }
+  }
+  if (-not $why -and $script:claudeSeen -and ($now - $script:claudeSeen).TotalSeconds -lt $Window) {
+    $why = 'claude-recent:{0}' -f $script:claudeSeen.ToString('HH:mm')
   }
   # Remote connections to the GPU services, any state but listening (a short
   # HTTP request stays in TIME_WAIT for about 2 minutes, so a check once a

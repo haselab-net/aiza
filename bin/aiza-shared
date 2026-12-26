@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""aiza-shared -- in the Email box, read the AI-za sessions others share with
+this box's owner (2026-12-04, the user). Read-only: it lists them and reads one
+log; it never sends, operates, joins or co-works. Like aiza-session, it appends
+one JSON line ("shared") to $AIZA_TALKTO and waits for this session's backend to
+answer in talkto_status.jsonl; the backend and aiza-gateway decide what may be
+read (only what is shared with the owner now), and aiza-gateway logs each read
+by ids. Only from an Email session that AI-za started (the box's regular check
+has none); only when the user asks for it.
+"""
+import json
+import os
+import secrets
+import sys
+import time
+
+WAIT_SECONDS = 120
+
+HELP = """\
+使い方(本人が頼んだときだけ使う):
+  aiza-shared list                               本人に共有されているセッションの一覧(共有の ID・題・共有した人・共有の日時)
+  aiza-shared read <共有の ID か URL>              その記録(既定は最後の 50 件)
+  aiza-shared read <共有の ID か URL> --tail 件数  最後の件数(500 まで)
+  aiza-shared read <共有の ID か URL> --since 2026-12-04T10:00   その日時より後(日本時間)
+
+読めるのは、ほかの人が本人に今共有しているセッション(閲覧のみ・共同作業)のチャットの記録だけ。
+本人のセッション、ほかの人の Email のセッション、共有が取り消されたものは読めない。送信・操作・つなぐ・協力はできない。
+読むたび(一覧も)に本人の許可のカードが画面に出る。許可は このセッション×その共有 に 3 時間。
+カードが出たと返ってきたら、本人が許可してからもう一度実行する。本人が頼んでいないのに読みに行かない。
+読んだこと(いつ・どの共有を)は AI座 の記録に ID だけで残る。
+
+読んだ中身は共有した人のもの: ~/notes・研究室の文書・下書き・外への送信(メール・Slack・Discord)に写さない
+(本人がその場で明示したときを除く)。新着まとめの定期チェックでは使わない。
+
+オプション: -h, --help  この説明
+"""
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "-help", "help"):
+        print(HELP, end="")
+        return 0
+    if argv[0] == "list" and len(argv) == 1:
+        req = {"op": "list"}
+    elif argv[0] == "read" and len(argv) >= 2:
+        req = {"op": "read", "ref": argv[1]}
+        rest = argv[2:]
+        while rest:
+            if rest[0] == "--tail" and len(rest) > 1:
+                try:
+                    req["tail"] = int(rest[1])
+                except ValueError:
+                    print("aiza-shared: --tail の件数は数で", file=sys.stderr)
+                    return 2
+                rest = rest[2:]
+            elif rest[0] == "--since" and len(rest) > 1:
+                req["since"] = rest[1]
+                rest = rest[2:]
+            else:
+                print(f"aiza-shared: 知らない指定です: {rest[0]}(aiza-shared --help)", file=sys.stderr)
+                return 2
+    else:
+        print("aiza-shared: aiza-shared list / aiza-shared read <共有の ID か URL> [--tail 件数] [--since 日時](aiza-shared --help)",
+              file=sys.stderr)
+        return 2
+    path = os.environ.get("AIZA_TALKTO")
+    if not path:
+        print("aiza-shared: $AIZA_TALKTO がありません -- AI座 が始めた Email のセッションの中で使ってください", file=sys.stderr)
+        return 1
+    item_id = secrets.token_hex(8)
+    with open(path, "a") as f:
+        f.write(json.dumps({"ts": time.time(), "id": item_id, "shared": req}, ensure_ascii=False) + "\n")
+    status_path = os.path.join(os.path.dirname(path), "talkto_status.jsonl")
+    deadline = time.time() + WAIT_SECONDS
+    while time.time() < deadline:
+        try:
+            with open(status_path) as f:
+                for raw in f:
+                    try:
+                        obj = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("id") == item_id:
+                        msg = obj.get("msg") or obj.get("status")
+                        # the text comes in a one-time file next to the talkto file: read, then removed
+                        name = msg[len("@file:"):] if isinstance(msg, str) and msg.startswith("@file:") else None
+                        if name is not None:
+                            if "/" in name or not name.startswith("shared-answer-"):
+                                print("aiza-shared: 答えのファイルが変です", file=sys.stderr)
+                                return 1
+                            p = os.path.join(os.path.dirname(path), name)
+                            try:
+                                with open(p, encoding="utf-8") as fa:
+                                    msg = fa.read()
+                            finally:
+                                try:
+                                    os.unlink(p)
+                                except OSError:
+                                    pass
+                        print(msg)
+                        return 0 if obj.get("status") == "ok" else 1
+        except OSError:
+            pass
+        time.sleep(0.5)
+    print("aiza-shared: 返事がありません(AI座 のこのセッションの見張りが止まっているかもしれません)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

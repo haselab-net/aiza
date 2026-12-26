@@ -28,11 +28,88 @@
   // status. "tier" is copied alongside it as
   // e.unlockTier, so ensureUnlocked() knows which tier to ask
   // aiza-unlockd's begin-assertion for instead of guessing.
+  // ---- Unexpected errors to the desk by themselves (the deployment notes, 2026-12-05) ----
+  // An uncaught exception or rejection, and an API answer the page has no use for: a 4xx outside the expected
+  // ones (DESK_EXPECTED: login, the passkey, a rule's refusal, gone, outdated, too much) or a 5xx the backend did
+  // not answer itself (no JSON: the gateway, the network). The backend reports its own 5xx. Sent with the route
+  // (ids and names left out), the status, the error's kind and function, a short text (the backend takes out
+  // anything quoted, numbered or path-like), the last few operations, the page's version, the browser and the
+  // open session; never what a chat says. The same mark once in DESK_AGAIN here; the backend keeps one an hour.
+  const DESK_EXPECTED = new Set([401, 403, 404, 409, 410, 413, 423, 429]);
+  const DESK_AGAIN = 10 * 60e3;
+  const deskOps = [];
+  const deskSent = new Map();
+  const deskRoute = (p) => "/" + String(p || "").split("?")[0].split("/").filter(Boolean).slice(0, 6)
+    .map((x) => (/^[a-z][a-z0-9-]{0,23}$/.test(x) && !/^[0-9a-f]{12}$/.test(x) ? x : "<x>")).join("/");
+  function deskBrowser() {
+    const u = navigator.userAgent || "";
+    const m = /(Edg|OPR|Firefox|Chrome|Version)\/(\d+)/.exec(u);
+    const name = m ? { Edg: "Edge", OPR: "Opera", Version: "Safari" }[m[1]] || m[1] : "browser";
+    const os = /Android/.test(u) ? "Android" : /iPhone|iPad/.test(u) ? "iOS" : /Windows/.test(u) ? "Windows" : /Mac OS/.test(u) ? "macOS" : /Linux/.test(u) ? "Linux" : "";
+    return `${name} ${m ? m[2] : ""} ${os}`.replace(/\s+/g, " ").trim().slice(0, 40);
+  }
+  // the first frame of a stack: fn@file.js:line
+  function deskFn(err, file, line) {
+    const s = (err && err.stack) || "";
+    const m = /at (?:([\w$.<>]+) \()?[^\s()]*\/([\w.-]+\.js):(\d+)/.exec(s) || /^([\w$.<>]*)@[^\s]*\/([\w.-]+\.js):(\d+)/m.exec(s);
+    if (m) return `${m[1] || "anon"}@${m[2]}:${m[3]}`.slice(0, 60);
+    const f = /\/([\w.-]+\.js)/.exec(file || "");
+    return f ? `@${f[1]}:${line || 0}` : "";
+  }
+  function deskAuto(r) {
+    const mark = [r.kind, r.method, r.path, r.status, r.type, r.fn].join("|");
+    if (Date.now() - (deskSent.get(mark) || 0) < DESK_AGAIN) return;
+    deskSent.set(mark, Date.now());
+    const body = { method: "-", path: "-", status: null, fn: "", msg: "", ...r,
+      recent: deskOps.slice(-6), version: ui.pageVersion || "", browser: deskBrowser(),
+      session: (!r.noSession && typeof chatNow === "object" && chatNow && chatNow.id) || null };
+    delete body.noSession;
+    fetch(`${window.aizaBase}/agents/api/desk/auto`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((x) => (x.ok ? x.json() : null))
+      .then((j) => { if (j && j.desk) ui.toast(t("page.sent_to_desk")); })
+      .catch(() => {});
+  }
+  ui.deskAuto = deskAuto;
+  // A 502-504 nginx answered with no JSON: the gateway or the backend restarting (a deploy, the desk's 🤖
+  // GET /<x> 502 of 2026-12-11, 7 s into one) or the network. Reported only if AI座 still does not answer
+  // DESK_BLIP_WAIT later; a restart is over by then.
+  const DESK_BLIP_WAIT = 20e3;
+  function deskAfterBlip(rep) {
+    setTimeout(() => {
+      fetch(`${window.aizaBase}/agents/api/capabilities`)
+        .then((x) => { if (!x.ok) deskAuto(rep); })
+        .catch(() => {});   // the network itself gone: not AI座's to report
+    }, DESK_BLIP_WAIT);
+  }
+  window.addEventListener("error", (e) => {
+    const msg = String(e.message || "");
+    if (!msg || /^Script error\.?$/.test(msg) || /ResizeObserver loop/.test(msg)) return;
+    deskAuto({ kind: "page", type: (e.error && e.error.name) || "Error", msg, fn: deskFn(e.error, e.filename, e.lineno) });
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    const x = e.reason;
+    if (!x || x.deskReported || x.unlockRequired || x.unlockFailed || x.loginLost || x.name === "AbortError") return;
+    // fetch's own failure (the network gone, the page leaving, the gateway restarting): no bug of the page's
+    // (the desk's 🤖 TypeError @api@api.js, 2026-12-09); Chrome, Safari and Firefox each word it their own way
+    if (x.name === "TypeError" && /^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource)/.test(String(x.message || ""))) return;
+    deskAuto({ kind: "page", type: (x && x.name) || "Rejection", msg: String((x && x.message) || x), fn: deskFn(x) });
+  });
+
   function api(path, opts) {
-    return fetch(`${window.aizaBase}/agents/api${path}`, opts).then(async (r) => {
+    const method = ((opts && opts.method) || "GET").toUpperCase();
+    deskOps.push(`${method} ${deskRoute(path)}`);
+    if (deskOps.length > 12) deskOps.splice(0, deskOps.length - 12);
+    const done = fetch(`${window.aizaBase}/agents/api${path}`, opts).then(async (r) => {
       if (!r.ok) {
         const body = await r.json().catch(() => null);
         const err = new Error(body && body.error ? body.error : `${r.status}`);
+        err.httpStatus = r.status;
+        if (!(body && body.unlock_required) && !DESK_EXPECTED.has(r.status) && (r.status < 500 || !body)) {
+          const rep = { kind: "api", method, path: deskRoute(path), status: r.status, type: `HTTP${r.status}`, msg: (body && body.error) || "" };
+          if (r.status >= 502 && r.status <= 504 && !body) deskAfterBlip(rep);
+          else deskAuto(rep);
+          err.deskReported = true;
+        }
         if (r.status === 401 && body && body.error === "not logged in") {
           err.loginLost = true;
           loginLost();
@@ -41,15 +118,26 @@
           err.unlockRequired = true;
           err.unlockTier = body.tier;
         }
+        if (r.status === 502 && body?.control_status === "sent_unconfirmed") err.controlUnconfirmed = true;
+        if (method === "POST" && path === "/sessions" && r.status === 409 && body?.windows_login_required === true)
+          err.windowsLoginRequired = true;
+        if (method === "POST" && path === "/sessions" && r.status === 409 &&
+            typeof body?.devbox_codex_consent_session === "string")
+          err.devboxCodexConsentSession = body.devbox_codex_consent_session;
         if (body && body.running_session) err.runningSession = body.running_session;
         // POST /messages: stopped (nothing written or sent; the page resumes
         // it and sends again), or just resumed but not up to take it in time.
         if (body && body.stopped) err.stopped = true;
+        if (body && body.confirm_required) { err.confirmRequired = body.confirm_required; err.confirmNames = body.names; }    // POST /share, /switch (share.js)
+        if (body && body.to_text) err.askToText = true;     // the card became words (chat.js sendLate)
         if (body && body.not_ready) err.notReadyWait = body.wait;
         throw err;
       }
       return r.json();
     });
+    // a change started by a press: that button 処理中 till it ends (the deployment notes)
+    if (method !== "GET") ui.busyPressed(done);
+    return done;
   }
 
   // ---- Passkey unlock (the design notes, the design notes, the design notes) ------------
@@ -209,6 +297,7 @@
       });
       if (!finish.ok) throw new Error(finish.error || t("common.authentication_failed"));
       updateUnlockBadge({ unlocked: true, expires_at: finish.expires_at, tier: finish.tier });
+      window.dispatchEvent(new Event("aiza-window-open"));   // (also when the page had not yet seen it close)
       return finish.expires_at;
     })();
     _unlockInFlight = { tier, promise };
@@ -227,12 +316,28 @@
   // unlock_required -- shouldn't happen right after a fresh unlock, but not
   // specially looped on if it does) is rethrown to the caller exactly as if
   // this wrapper weren't there.
+  // 送る印 (2026-12-01, the user): one id per send,
+  // the same on every try of that send (the passkey retry, the resume after a
+  // 409 stopped). The backend types a text in once per id, so a send that
+  // reaches it twice (a retry somewhere on the way) goes in only once.
+  function newSendId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+  }
+
   async function withUnlockRetry(fn) {
     try {
       return await fn();
     } catch (e) {
       if (!e.unlockRequired) throw e;
-      await ensureUnlocked(e.unlockTier);
+      try {
+        await ensureUnlocked(e.unlockTier);
+      } catch (u) {
+        // The passkey was refused or failed: nothing was sent (a card's
+        // answer stays on the card, the deployment notes).
+        u.unlockFailed = true;
+        throw u;
+      }
       return await fn();
     }
   }
@@ -258,16 +363,66 @@
   unlockBadgeEl.className = "unlock-badge";   // style.css
   // align-self: #top-header stretches its children to the tabs' height
   // (align-items: stretch, 2026-11-25), which made this badge as tall as the
-  // header (2026-11-27, the user: 鍵のアイコンが縦に大き過ぎる).
+  // header (2026-11-27, the user).
   topHeaderEl.appendChild(unlockBadgeEl);
 
   let unlockExpiresAt = null; // epoch seconds while unlocked, else null
   let unlockTier = null; // "host"/"root" while unlocked, else null
+  // Copies of what the user is writing, in this tab's sessionStorage (chat.js: a card's half-made answer
+  // with its question, a pressed one; compose.js: the box's words from a card), under
+  // "<what>:<owner>:<session>[:...]". Those of a host, root or Email session are there only while its
+  // passkey window is open, and go when it closes (the leak review, 2026-12-24): COPY_TIERS says which.
+  const COPY_TIERS = "aiza-copy-tiers";
+  const copyOpen = (tier) => unlockStatusKnown && (tier === "root" ? unlockTier === "root" : !!unlockTier)
+    && unlockExpiresAt * 1000 > Date.now();
+  // null: a session with no window. One this page does not know counts as root's.
+  function copyTier(key) {
+    const [, owner, sid] = key.split(":");
+    const place = ui.placeOf(sid, owner, chatNow.id === sid && (chatNow.owner || "") === owner ? chatNow.meta : null);
+    return !place || place === "root" ? "root" : place === "host" || place === "mail" ? "host" : null;
+  }
+  const copyTiers = () => { try { return JSON.parse(sessionStorage.getItem(COPY_TIERS)) || {}; } catch (e) { return {}; } };
+  // There, but its window is not known to be open (a page just read again, before the first answer): not
+  // shown and not dropped until that is known ("aiza-copies-open", or dropClosedCopies).
+  const copyWaits = (key) => { const tier = copyTiers()[key]; return !!tier && !copyOpen(tier); };
+  const copyGet = (key) => { try { return copyWaits(key) ? null : sessionStorage.getItem(key); } catch (e) { return null; } };
+  function copyDrop(key) {
+    try {
+      sessionStorage.removeItem(key);
+      const tiers = copyTiers();
+      if (key in tiers) { delete tiers[key]; sessionStorage.setItem(COPY_TIERS, JSON.stringify(tiers)); }
+    } catch (e) { /* private mode */ }
+  }
+  // false: not kept (its window is closed, or the browser keeps nothing)
+  function copyKeep(key, text) {
+    const tier = copyTier(key);
+    if (copiesOver || copyWaits(key) || (tier && !copyOpen(tier))) return false;     // (never over one that waits)
+    try {
+      if (tier) sessionStorage.setItem(COPY_TIERS, JSON.stringify({ ...copyTiers(), [key]: tier }));
+      sessionStorage.setItem(key, text);
+      return true;
+    } catch (e) { return false; }
+  }
+  // Logging out: none stays, and none is written while the page goes away.
+  let copiesOver = false;
+  function copiesEnd() {
+    copiesOver = true;
+    try {
+      for (const k of Object.keys(sessionStorage)) if (/^aiza-(ask|box)-/.test(k) || k === COPY_TIERS) sessionStorage.removeItem(k);
+    } catch (e) { /* private mode */ }
+  }
+  ui.copies = { get: copyGet, keep: copyKeep, drop: copyDrop, tiers: copyTiers, waits: copyWaits, end: copiesEnd };
+  function dropClosedCopies() {
+    if (!unlockStatusKnown) return;
+    for (const [key, tier] of Object.entries(copyTiers())) if (!copyOpen(tier)) copyDrop(key);
+  }
   let pendingUnlockTier = null; // tier #unlock-notice-btn should ask for, set by updateUnlockNotice()
-  // False until the first /unlock/status answer (2026-11-21, the user: リロードの
-  // たびに鍵認証が出ます). A reload opens the session from the URL before that
+  // False until the first /unlock/status answer (2026-11-21, the user). A reload opens the session from the URL before that
   // answer arrives, and an unknown window must not count as a closed one.
   let unlockStatusKnown = false;
+  // The last status poll got no answer (pollUnlockStatus): the window is shown as last known, no passkey asked.
+  let unlockWaiting = false;
+  let windowEndTold = false;   // its time ran out while no poll was answered: said once
 
   // 2026-09-11, at the user's request (see #unlock-notice's own comment in
   // index.html for the full story): reading a session's history/live events
@@ -286,7 +441,7 @@
     // already ended -- nothing further can arrive for it either way, so a
     // closed window has nothing to catch up on.
     // A read-only share needs no window (the deployment notes).
-    if (!tier || !chatNow.meta.alive || currentShareMode === "read" || !unlockStatusKnown) {
+    if (!tier || !chatNow.meta.alive || currentShareMode === "read" || !unlockStatusKnown || unlockWaiting) {
       unlockNoticeEl.hidden = true;
       return;
     }
@@ -298,8 +453,7 @@
       unlockNoticeBtnEl, () => !unlockNoticeEl.hidden);
   }
 
-  // Ask for the passkey without waiting for a button (2026-11-17, the user:
-  // "必要なら操作無しでパスキー要求を出す"), wherever a screen needs the window
+  // Ask for the passkey without waiting for a button (2026-11-17, the user), wherever a screen needs the window
   // and would otherwise only offer a button: the 🔒 banner in the chat, the
   // locked rows' bar above the list, a locked history. Once per `key` until
   // the window opens again (updateUnlockBadge clears them), and only while
@@ -324,7 +478,7 @@
       if (Date.now() - started >= 3000 || !stillNeeded()) return;
       if (btn) {
         if (!btn.dataset.label) btn.dataset.label = btn.textContent;
-        btn.textContent = t("api.unlock_tap_anywhere_ask");
+        window.aizaIcons.setLabel(btn, t("api.unlock_tap_anywhere_ask"));
         btn.title = t("api.browser_did_not_show_passkey", { err: (e && e.message) || "" });
       }
       autoAskTap = { run, btn, stillNeeded };
@@ -335,7 +489,7 @@
     const w = autoAskTap;
     autoAskTap = null;
     if (w && w.btn && w.btn.dataset.label) {
-      w.btn.textContent = w.btn.dataset.label;
+      window.aizaIcons.setLabel(w.btn, w.btn.dataset.label);
       w.btn.title = "";
       delete w.btn.dataset.label;
     }
@@ -351,17 +505,10 @@
   }, true);
 
   async function runUnlockNotice() {
-    if (unlockNoticeBtnEl.disabled) return;
-    unlockNoticeBtnEl.disabled = true;
-    try {
-      await ensureUnlocked(pendingUnlockTier || "root");
-      // ensureUnlocked() already calls updateUnlockBadge() -> updateUnlockNotice()
-      // on success, so the banner hides itself; nothing further to do here.
-    } catch (e) {
-      ui.toast(e.message, { error: true });
-    } finally {
-      unlockNoticeBtnEl.disabled = false;
-    }
+    if (unlockNoticeBtnEl.getAttribute("aria-busy") === "true") return;
+    // 処理中 through the passkey (the deployment notes). ensureUnlocked() already calls
+    // updateUnlockBadge() -> updateUnlockNotice() on success, so the banner hides itself.
+    await ui.busy(unlockNoticeBtnEl, () => ensureUnlocked(pendingUnlockTier || "root")).catch(() => {});
   }
 
   unlockNoticeBtnEl.addEventListener("click", () => runUnlockNotice());
@@ -390,7 +537,12 @@
     // too. 🔑 (key) for host-only -- open, but not the same as 🔓.
     const label = unlockTier === "root" ? "root/host" : "host";
     unlockBadgeEl.title = t("api.label_unlocked_tap_lock_now", { label });
-    unlockBadgeEl.textContent = unlockTier === "root" ? "🔓" : "🔑";
+    unlockBadgeEl.setAttribute("aria-label", t("api.unlock_badge_label", { label }));   // (its name in ⋯; the title is its tip)
+    const badge = unlockTier === "root" ? "🔓" : "🔑";
+    window.aizaIcons.setLabel(unlockBadgeEl, unlockWaiting ? badge + "⏳" : badge);
+    if (unlockWaiting) {
+      unlockBadgeEl.title = t("api.unlock_waiting_connection");
+    }
   }
 
   // status is either GET /unlock/status's own reply ({"ok", "unlocked",
@@ -400,10 +552,16 @@
   // ensureUnlocked() right after a fresh unlock, so the badge appears
   // immediately rather than waiting for the next 5s tick.
   function updateUnlockBadge(status) {
+    const usable = copyOpen("host");
     unlockStatusKnown = true;
     const wasOpen = !!unlockTier;
+    const wasRoot = unlockTier === "root";
     unlockExpiresAt = status && status.unlocked ? status.expires_at : null;
     unlockTier = status && status.unlocked ? status.tier : null;
+    if (wasRoot && unlockTier !== "root") window.dispatchEvent(new Event("aiza-root-locked"));
+    // closed, or no longer root's: what is on the page from behind it goes (search.js)
+    if ((wasOpen && !unlockTier) || (wasRoot && unlockTier !== "root")) window.dispatchEvent(new Event("aiza-window-closed"));
+    windowEndTold = false;
     // Closed again: each screen may ask once more. Not on opening (it used
     // to be): a screen still locked after a passkey that worked -- another
     // tier, or the server not yet agreeing -- then asked again at once, and
@@ -411,6 +569,11 @@
     if (wasOpen && !unlockTier) {
       autoAskedKeys.clear();
       clearAutoAskTap();
+    }
+    dropClosedCopies();
+    if (!usable && copyOpen("host")) {
+      window.dispatchEvent(new Event("aiza-copies-open"));
+      window.dispatchEvent(new Event("aiza-window-open"));   // the open chat's events go on (chat.js)
     }
     renderUnlockBadge();
     updateUnlockNotice();
@@ -420,9 +583,28 @@
   // aiza-unlockd -- never `touch` -- so that this badge's own polling can
   // never be the thing keeping a window open (a persistent *display* of the
   // remaining time is wanted, not an extension every time someone looks at it).
+  // Only aiza-unlockd's own answer ({ok: true, unlocked}) opens or closes the window here. No answer
+  // -- the network dropped (on a train, 2026-12-08: one lost poll closed the window on the page and a
+  // passkey prompt popped while the window was still open), a 5xx, or unlockd itself not reached -- keeps
+  // what was last known, says 「つながりを待っています」 on the badge and asks for no passkey, and the
+  // next poll that gets an answer goes on from there. The window's 2-hour cap and its closing stay the
+  // server's: a window that closed meanwhile is shown closed at the first answer.
   async function pollUnlockStatus() {
     const r = await api("/unlock/status").catch(() => null);
-    updateUnlockBadge(r && r.ok ? r : null);
+    if (!(r && r.ok === true && typeof r.unlocked === "boolean")) {
+      if (!unlockWaiting) {
+        unlockWaiting = true;
+        renderUnlockBadge();
+      }
+      dropClosedCopies();       // past the time last told, with no newer answer
+      if (unlockTier && !copyOpen("host") && !windowEndTold) {
+        windowEndTold = true;
+        window.dispatchEvent(new Event("aiza-window-closed"));
+      }
+      return;
+    }
+    unlockWaiting = false;
+    updateUnlockBadge(r);
   }
 
   unlockBadgeEl.addEventListener("click", async () => {
@@ -488,3 +670,84 @@
     const x = cwdSuffix(s);
     return x ? x.replace(/^ &middot; /, "") + " &middot; " : "";
   }
+
+  // 🔑 パスキー (the deployment notes, 2026-12-15): register a host passkey for this device from the web. The
+  // first one while aiza-unlockd says the first-key window is open (no passkey yet, the day after the
+  // account was made; a fresh Google login asked by the backend); more after a passkey check here
+  // (ensureUnlocked runs the ceremony again; unlockd wants it with this browser's key just now). Then the
+  // ordinary registration page with the one-use token. The root tier is never offered here.
+  (function passkeyWebCard() {
+    const card = document.getElementById("passkey-web-card");
+    if (!card) return;
+    const el = (tag, text, cls) => {
+      const e = document.createElement(tag);
+      if (text != null) e.textContent = text;
+      if (cls) e.className = cls;
+      return e;
+    };
+    // An added key: its own passkey check, bound to this purpose (監査) -- the token comes in that
+    // check's answer and nowhere else.
+    async function addToken() {
+      if (!window.PublicKeyCredential) throw new Error(t("api.browser_does_not_support_passkeys"));
+      const begin = await api("/unlock/begin-assertion", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier: "host", purpose: "web-registration" }),
+      });
+      if (!begin.ok) throw new Error(begin.error || t("common.could_not_start_authentication"));
+      let cred;
+      try {
+        cred = await navigator.credentials.get({ publicKey: requestOptionsFromWire(begin.options) });
+      } catch (e) {
+        throw new Error(t("api.biometric_authentication_cancelled_or", { err: e.message }));
+      }
+      const finish = await api("/unlock/finish-assertion", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential: credentialToJSON(cred) }),
+      });
+      if (!finish.ok) throw new Error(finish.error || t("common.authentication_failed"));
+      updateUnlockBadge({ unlocked: true, expires_at: finish.expires_at, tier: finish.tier });
+      if (typeof finish.registration_token !== "string") throw new Error(t("passkey_web.not_open"));
+      return finish.registration_token;
+    }
+    async function go(mode, button) {
+      button.disabled = true;
+      try {
+        let token;
+        if (mode === "first") {
+          const got = await api("/unlock/web-registration-token", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }),
+          });
+          if (!got || !got.ok || typeof got.token !== "string") throw new Error(t("passkey_web.first_refused"));
+          token = got.token;
+        } else token = await addToken();
+        const me = ((await api("/me").catch(() => null)) || {}).username || "";
+        // the token in the fragment (監査): in no server log, gone from the address bar on arrival
+        location.href = window.aizaBase + "/agents/passkey/register?user=" + encodeURIComponent(me)
+          + "#token=" + encodeURIComponent(token);
+      } catch (e) {
+        const msg = e && e.httpStatus === 403 && mode === "first" ? t("passkey_web.relogin") : (e && e.message) || t("passkey_web.not_open");
+        ui.toast(msg, { error: true });
+        button.disabled = false;
+      }
+    }
+    async function draw() {
+      let first = false;
+      try { first = ((await api("/unlock/web-registration")) || {}).first_key === true; } catch (e) { first = false; }
+      const out = [];
+      if (first) {
+        out.push(el("div", t("passkey_web.first_note"), "set-note"));
+        const b = el("button", t("passkey_web.first"), "auth-btn passkey-web-first btn btn-outline btn-sm");
+        b.type = "button";
+        b.addEventListener("click", () => go("first", b));
+        out.push(b);
+      }
+      out.push(el("div", t("passkey_web.add_note"), "set-note"));
+      const add = el("button", t("passkey_web.add"), "auth-btn passkey-web-add btn btn-outline btn-sm");
+      add.type = "button";
+      add.addEventListener("click", () => go("add", add));
+      out.push(add);
+      card.replaceChildren(...out);
+    }
+    void draw();
+    window.addEventListener("aiza-route", () => { if (!document.hidden) void draw(); });
+  })();

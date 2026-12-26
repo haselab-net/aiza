@@ -53,6 +53,49 @@ class SandboxPathsTest(unittest.TestCase):
             p.unlink()
         os.symlink(target, p)
 
+    def test_the_chat_logs_readers_follow_no_link_out(self):
+        row = json.dumps({"seq": 1, "ts": 2000.0, "type": "user_message", "text": "x", "from": "user"}) + "\n" \
+            + json.dumps({"seq": 2, "ts": 2000.0, "type": "agent_output", "text": "host only"}) + "\n"
+        (self.host / "log.jsonl").write_text(row)
+        saved = {k: getattr(B, k) for k in ("load_meta", "login_sensitive", "is_pty_login")}
+        self.addCleanup(lambda: [setattr(B, k, v) for k, v in saved.items()])
+        B.load_meta = lambda sid: {"id": SID, "preset": "claude-tui"}
+        B.login_sensitive = B.is_pty_login = lambda *a: False
+        (self.sdir / "events.jsonl").write_text(row)
+        got = (B._last_reply(SID), B._spoken_to_since(SID, 1000.0), B._awaits_first_turn(SID))
+        self.assertEqual(got, ("host only", True, False))
+        self.link("events.jsonl", self.host / "log.jsonl")
+        got = (B._last_reply(SID), B._spoken_to_since(SID, 1000.0), B._awaits_first_turn(SID))
+        self.assertEqual(got, ("", False, True))
+
+    def test_the_origins_of_before_follow_no_link_out(self):
+        saved = {k: getattr(B, k) for k in ("MAIL_SESSIONS_DIR", "_marked_groups", "_save_origins")}
+        self.addCleanup(lambda: [setattr(B, k, v) for k, v in saved.items()])
+        kept = []
+        B.MAIL_SESSIONS_DIR = self.sandhome / ".aiza"
+        B._marked_groups = lambda: {"g"}
+        B._save_origins = kept.append
+        (self.sdir / "meta.json").write_text('{"group": "g"}')
+        B._origins_backfill()
+        (self.host / "meta.json").write_text('{"group": "g"}')
+        self.link("meta.json", self.host / "meta.json")
+        B._origins_backfill()
+        self.assertEqual(kept, [{SID: "g"}, {}])
+
+    def test_no_plain_open_of_a_sessions_file(self):
+        """The backend's source opens nothing of a session's directory by its name (sb_open and the like instead)."""
+        import ast
+        bad = []
+        dirs = lambda node: any(isinstance(x, ast.Call) and getattr(x.func, "id", "") == "session_dir" for x in ast.walk(node))
+        for node in ast.walk(ast.parse(Path(B.__file__).read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            if isinstance(f, ast.Name) and f.id == "open" and node.args and dirs(node.args[0]) \
+                    or isinstance(f, ast.Attribute) and f.attr in ("open", "read_text", "read_bytes", "write_text", "write_bytes") and dirs(f.value):
+                bad.append(node.lineno)
+        self.assertEqual(bad, [])
+
     # -- ordinary use still works through the new path --------------------
 
     def test_meta_and_events_round_trip(self):

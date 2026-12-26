@@ -1,0 +1,28 @@
+[Unit]
+Description=Administrative receipts for AI-za gate reports
+# Installed separately by an administrator; never part of try deployment.
+ConditionPathExists=/etc/aiza/gate-receipt.json
+
+[Service]
+Type=simple
+User=aiza-gate-receipt
+Group=aiza-gate-receipt
+UMask=0077
+StateDirectory=aiza-gate-receipt
+StateDirectoryMode=0700
+RuntimeDirectory=aiza-gate-receipt
+RuntimeDirectoryMode=0755
+ExecStart=/opt/aiza/bin/aiza-gate-receiptd serve
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictSUIDSGID=yes
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -1,19 +1,13 @@
 """The public demo's host side (docker/demo-host): the relay and the door, run
 as they are, against stand-ins for the Claude API and the room. What the
 security review of 2026-11-28 asked for (R1, R2, R3, D1, D2)."""
+import heavy_lock; heavy_lock.take()  # noqa: E702 -- one heavy test run at a time (waits while another goes on)
 import hashlib, hmac, http.server, json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
+from free_port import free_port
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_DIR = ROOT / "docker" / "demo-host"
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def raw(port, data, read=True, timeout=10):
@@ -63,13 +57,15 @@ class RelayTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-        threading.Thread(target=cls.up.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.up.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         cls.d = tempfile.mkdtemp(prefix="relay-")
         cls.port = free_port()
         (Path(cls.d) / "anthropic.key").write_text("sk-real-key\n")
         (Path(cls.d) / "relay.secret").write_text("s3cret\n")
+        (Path(cls.d) / "open.json").write_text(json.dumps({"r1": {"public": False}, "r2": {"public": False}}))
         (Path(cls.d) / "relay.json").write_text(json.dumps({
-            "host": "127.0.0.1", "port": cls.port, "upstream": ["127.0.0.1", cls.up.server_port, False],
+            "open_file": str(Path(cls.d) / "open.json"), "host": "127.0.0.1", "port": cls.port, "upstream": ["127.0.0.1", cls.up.server_port, False],
             "models": ["claude-sonnet-5-5"], "max_tokens": 32000, "usd_hold_per_request": 0.25,
             "usd_per_day": {"seat": 0.4, "room": 10, "total": 10}, "max_inflight_per_seat": 3}))
         env = dict(os.environ, CREDENTIALS_DIRECTORY=cls.d, STATE_DIRECTORY=cls.d)
@@ -202,7 +198,8 @@ class DoorTest(unittest.TestCase):
                 pass
 
         self.room = http.server.ThreadingHTTPServer(("127.0.0.1", self.room_port), Room)
-        threading.Thread(target=self.room.serve_forever, daemon=True).start()
+        threading.Thread(target=self.room.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
         h = lambda s: hashlib.sha256(s.encode()).hexdigest()
         now = int(time.time())
         self.owner, self.guest = "a" * 24, "b" * 24
@@ -212,7 +209,7 @@ class DoorTest(unittest.TestCase):
             self.guest: {"user": "demo2", "role": "guest", "token": h("tk"), "cookie": None, "created": now, "claimed": None}}}}}
         (Path(self.d) / "rooms.json").write_text(json.dumps(st))
         (Path(self.d) / "relay.secret").write_text("s\n")
-        env = dict(os.environ, DOOR_STATE=self.d, DOOR_HOST="demo.example.org", DOOR_VM="127.0.0.1",
+        env = dict(os.environ, DOOR_STATE=self.d, DOOR_CLOSED=os.path.join(self.d, "closed.json"), DOOR_HOST="demo.example.org", DOOR_VM="127.0.0.1",
                    DOOR_PORT=str(self.port), CREDENTIALS_DIRECTORY=self.d)
         self.p = subprocess.Popen([sys.executable, str(HOST_DIR / "aiza-demo-door")], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -261,12 +258,82 @@ class DoorTest(unittest.TestCase):
         self.assertNotIn(self.guest, st["rooms"]["room1"]["seats"])
         self.assertEqual(len(self.kicks), 1)
 
+    def test_the_owner_closes_its_room(self):
+        # 2026-11-29, the user
+        page = self.req("GET", f"/r/{self.owner}/_door/", hdrs=b"Cookie: aiza_demo_seat=ck\r\n")
+        self.assertIn("部屋を閉じる".encode(), page)
+        self.assertEqual(self.status(self.req("POST", f"/r/{self.guest}/_door/close", b"{}", b"X-Door: 1\r\n")), 403)
+        self.assertEqual(self.status(self.req("POST", f"/r/{self.owner}/_door/close", b"{}", b"Cookie: aiza_demo_seat=ck\r\n")), 403)
+        out = self.req("POST", f"/r/{self.owner}/_door/close", b"{}", b"Cookie: aiza_demo_seat=ck\r\nX-Door: 1\r\n")
+        self.assertEqual(self.status(out), 200)
+        self.assertIn(b"Max-Age=0", out)
+        st = json.loads((Path(self.d) / "rooms.json").read_text())
+        self.assertNotIn("room1", st["rooms"])
+
     def test_owner_only(self):
         self.assertEqual(self.status(self.req("POST", f"/r/{self.guest}/_door/invite", b"{}", b"X-Door: 1\r\n")), 403)
         self.assertEqual(self.status(self.req("POST", f"/r/{self.owner}/_door/invite", b"{}", b"Cookie: aiza_demo_seat=ck\r\n")), 403)
         out = self.req("POST", f"/r/{self.owner}/_door/invite", b"{}", b"Cookie: aiza_demo_seat=ck\r\nX-Door: 1\r\n")
         self.assertEqual(self.status(out), 200)
         self.assertIn(b"https://demo.example.org/r/", out)
+
+
+
+@unittest.skipUnless(__import__("shutil").which("google-chrome") or __import__("shutil").which("chromium"), "headless Chrome is needed")
+class DoorPageTest(unittest.TestCase):
+    """The demo's own screens in a browser (2026-11-29, the user): the owner's
+    page of the door -- its seats, invite, and 部屋を閉じる pressed twice -- with the seat's cookie."""
+    setUp = DoorTest.setUp
+    tearDown = DoorTest.tearDown
+
+    def test_the_owners_page_closes_the_room(self):
+        import shutil, socket, urllib.request
+        chrome = shutil.which("google-chrome") or shutil.which("chromium")
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); cdp = s.getsockname()[1]; s.close()
+        prof = tempfile.mkdtemp(prefix="door-chrome-")
+        c = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", f"--remote-debugging-port={cdp}",
+                              f"--user-data-dir={prof}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{cdp}/json/version", timeout=1)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            tab = json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{cdp}/json/new?about:blank", method="PUT"),
+                                                    timeout=10).read())["id"]
+            page = f"http://127.0.0.1:{self.port}/r/{self.owner}/_door/"
+            js = r"""
+const [cdp, tab, page, seat] = process.argv.slice(1);
+const t = (await (await fetch(`http://127.0.0.1:${cdp}/json/list`)).json()).find(x => x.id === tab);
+const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+let n = 0; const pend = {}; ws.onmessage = e => { const m = JSON.parse(e.data); if (pend[m.id]) pend[m.id](m); };
+const send = (method, params) => new Promise(r => { const i = ++n; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async x => (await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true })).result.result.value;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+await send('Network.enable', {});
+await send('Network.setCookie', { name: 'aiza_demo_seat', value: 'ck', url: page, path: `/r/${seat}/`, httpOnly: true });
+await send('Page.navigate', { url: page }); await sleep(1500);
+const out = { seats: await ev("document.querySelectorAll('table tr').length"), hasClose: await ev("!!document.getElementById('close')") };
+await ev("document.getElementById('close').click()"); await sleep(300);
+out.sure = await ev("document.getElementById('close').textContent");
+await ev("document.getElementById('close').click()"); await sleep(1500);
+out.after = await ev("location.pathname");
+console.log(JSON.stringify(out)); ws.close();
+"""
+            r = subprocess.run(["node", "--input-type=module", "-e", js, str(cdp), tab, page, self.owner],
+                               capture_output=True, text=True, timeout=60)
+            out = json.loads(r.stdout or "{}")
+        finally:
+            c.kill()
+            c.wait()
+            shutil.rmtree(prof, ignore_errors=True)
+        self.assertEqual(out.get("seats"), 2, r.stderr)                 # the owner and the guest
+        self.assertTrue(out.get("hasClose"))
+        self.assertIn("もう一度押すと閉じます", out.get("sure", ""))   # the first press only asks
+        self.assertEqual(out.get("after"), "/")                         # closed, back to the top
+        st = json.loads((Path(self.d) / "rooms.json").read_text())
+        self.assertNotIn("room1", st["rooms"])
 
 
 if __name__ == "__main__":

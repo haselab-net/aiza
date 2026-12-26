@@ -6,8 +6,7 @@ the aiza page (a phone), while the terminal can still answer them too.
                         own prompt at the same time; whichever answers first
                         wins (Claude Code ends this hook when the terminal
                         does). Questions and permission prompts in every
-                        session (2026-11-24, the user: devbox もカードを出す
-                        ように). An "allow" is given only when it can be
+                        session (2026-11-24, the user). An "allow" is given only when it can be
                         trusted beyond the answer file, which the session's
                         own agent can write: as root, while root's unlock
                         window is open; on the host, while the host's is;
@@ -40,6 +39,9 @@ import json
 import os
 import secrets
 import urllib.request
+# Never through a proxy: the box's own settings (env) could name one (http_proxy, all_proxy...) and so
+# answer for aiza (the leak review, 2026-12-09; as AIZA_GATE_URL is fixed by the managed settings)
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 import signal
 import socket
 import struct
@@ -56,6 +58,7 @@ if not (_lib / 'aiza_session_io.py').is_file():
 sys.path.insert(0, str(_lib))
 from aiza_session_io import open_output_directory, open_private, record_failure
 from aiza_session_path import open_session_dir, split_talkto
+from aiza_unlock_generation import valid_unlock_generation
 
 import importlib.machinery, importlib.util
 _tl = importlib.machinery.SourceFileLoader('aiza_task_hook', str(Path(__file__).resolve().parent / 'aiza-task-hook'))
@@ -63,14 +66,19 @@ _th = importlib.util.module_from_spec(importlib.util.spec_from_loader('aiza_task
 _tl.exec_module(_th)
 
 POLL = 0.5
-# No time limit on any card (2026-11-25, the user: Codex のカードが時間切れに
-# ならないように / claude も切れないように; until then 6 hours, 30 and 5
-# minutes): a card waits until it is answered -- on the page, or on the
+# No time limit here on any card (the backend alone turns a question left for 15 minutes into words, and
+# only in a chat with a 協力 or a 子: its "to_text" answer) (2026-11-25, the user): a card waits until it is answered -- on the page, or on the
 # terminal (Claude Code then ends this hook; "端末で答える" on the card gives
 # a question or a Codex prompt, which show nothing on the terminal while this
 # waits, back to it) -- or until Claude/Codex goes away (wait_answer). The
 # settings allow 20 days (1728000 s: Claude Code's timer cannot go past
 # about 24.8 days).
+# A question nobody answered for 15 minutes (aiza-backend _ask_to_text): Claude goes on, and asks it in words.
+TO_TEXT_DENY = ("[AI座 より] 質問のカードに15分答えが無かったので、答えの無いまま閉じました(利用者が断ったのではありません)。"
+                "同じ質問と選択肢を返事の文に書き、最後の行を「状態: 要判断 — 〈決めること〉」にして番を終えてください。"
+                "カードを出し直さず、答えを決めつけて先へ進まないでください。答えは次の文で届きます。")
+CARDLESS_DENY = ("[AI座 より] 協力・子は利用者に問いのカードを出しません。聞きたいことは talkto で担当・親に送り、"
+                "自分は寝かせ(待ち)か済みで番を返してください。")
 DISMISS_MESSAGE = "利用者は答えずに、チャットで書きます。"
 WAIT_PERM = None
 WAIT_PRE = None
@@ -78,6 +86,7 @@ WAIT_CODEX = None
 TEXT_MAX = 400
 QUESTION_MAX = 4
 OPTION_MAX = 8
+PREVIEW_MAX = 1500
 SESSION_KINDS = ("addRules", "addDirectories")   # "allow for this session": only these, never a mode change
 
 
@@ -102,7 +111,9 @@ def questions(inp):
     for q in (inp.get("questions") or [])[:QUESTION_MAX] if isinstance(inp, dict) else []:
         if not isinstance(q, dict) or not isinstance(q.get("question"), str):
             continue
-        opts = [{"label": short(o.get("label", ""), 120), "description": short(o.get("description", ""), 200)}
+        opts = [{"label": short(o.get("label", ""), 120), "description": short(o.get("description", ""), 200),
+                 # an option's preview (a mock-up, code), shown on the card too (2026-12-05)
+                 **({"preview": o["preview"][:PREVIEW_MAX]} if isinstance(o.get("preview"), str) and o["preview"].strip() else {})}
                 for o in (q.get("options") or [])[:OPTION_MAX] if isinstance(o, dict) and isinstance(o.get("label"), str)]
         out.append({"question": short(q["question"], 400), "header": short(q.get("header", ""), 40),
                     "multiSelect": q.get("multiSelect") is True, "options": opts})
@@ -110,7 +121,12 @@ def questions(inp):
 
 
 def read_status(talkto, ask_id, pos):
-    """(answer or None, new position) from talkto_status.jsonl."""
+    """(answer or None, position) from talkto_status.jsonl. The whole file
+    every time, as talkto and aiza-tree read it: the backend rewrites it with
+    only its newest lines past 64 KB, and a line that was after `pos` can then
+    start before it -- a page's answer was missed that way and Claude got no
+    answer (2026-12-01, lead's card). The ids are random, so an older line
+    cannot be taken for this one. `pos` is kept for the callers."""
     dfd = open_output_directory(Path(talkto).parent)
     try:
         try:
@@ -118,15 +134,10 @@ def read_status(talkto, ask_id, pos):
         except FileNotFoundError:
             return None, pos
         with os.fdopen(fd, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
-            if size < pos:
-                pos = 0          # trimmed by the backend: read it again
-            f.seek(pos)
             data = f.read()
     finally:
         os.close(dfd)
-    *lines, rest = data.split(b"\n")
-    pos += len(data) - len(rest)
+    lines = data.split(b"\n")
     for raw in lines:
         try:
             obj = json.loads(raw)
@@ -205,10 +216,12 @@ def output(mode, payload, answer):
     return None
 
 
-def root_window_open(talkto, tiers=("root",)):
+def root_window_open(talkto, tiers=("root",), *, generation=None):
     """Read the root-owned unlock daemon immediately before granting, not
     the host-user-writable answer file. Status never extends the window.
     tiers: the windows that count (the host's: host or root)."""
+    if not valid_unlock_generation(generation):
+        return False
     try:
         dfd, _ = open_session_dir(talkto)
         try:
@@ -221,7 +234,9 @@ def root_window_open(talkto, tiers=("root",)):
             _, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
             if uid != 0:
                 return False
-            sock.sendall((json.dumps({'verb':'status', 'user':user})+'\n').encode())
+            req = {"verb": "authz", "user": user, "tier": "host" if "host" in tiers else "root",
+                   "generation": generation}
+            sock.sendall((json.dumps(req) + "\n").encode())
             with sock.makefile('rb') as stream:
                 raw = stream.readline(8193)
             if len(raw) > 8192 or not raw.endswith(b'\n'):
@@ -229,7 +244,7 @@ def root_window_open(talkto, tiers=("root",)):
         result = json.loads(raw)
         until = result.get('expires_at') if isinstance(result, dict) else None
         return (isinstance(result, dict) and result.get('ok') is True
-                and result.get('unlocked') is True and result.get('tier') in tiers
+                and result.get('generation') == generation
                 and type(until) in (int,float) and 0 < until < 1e11
                 and math.isfinite(until) and until > time.time())
     except (OSError, ValueError, KeyError, OverflowError):
@@ -245,7 +260,7 @@ def ask_hash(ask):
     from the talkto file the same way (aiza-backend _ask_hash), and keeps an
     answer only for that. The file is the container's to write, so a request
     changed or added under the same id before the backend read it gives a
-    card whose answer never lets this hook allow (2026-11-25, 漏洩対策 K1)."""
+    card whose answer never lets this hook allow (2026-11-25, 漏洩対策)."""
     return hashlib.sha256(json.dumps(ask, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
 
@@ -254,13 +269,13 @@ def backend_answer(talkto, ask_id, ask_digest=None):
     """The answer the backend recorded for this card (POST /ask-check on this
     user's notify listener, which only this user's containers reach), or None.
     The address is fixed: no setting from inside the container may point it
-    at a listener of its own (2026-11-25, 漏洩対策 K3)."""
+    at a listener of its own (2026-11-25, 漏洩対策)."""
     sid = Path(talkto).parent.name
     url = f"http://172.17.0.1:{23000 + os.getuid() - 1000}/ask-check"
     try:
         req = urllib.request.Request(url, data=json.dumps({"session": sid, "id": ask_id, "ask_hash": ask_digest}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _NO_PROXY.open(req, timeout=10) as r:
             got = json.loads(r.read(65536))
     except (OSError, ValueError):
         return None
@@ -271,35 +286,86 @@ def backend_answer(talkto, ask_id, ask_digest=None):
 def emit_answer(talkto, mode, payload, answer, ask_id=None, question=False, ask=None):
     out = output(mode, payload, answer)
     if out is None:
-        return
+        return False
     h = out['hookSpecificOutput']
     allow = h.get('decision', {}).get('behavior') == 'allow' or h.get('permissionDecision') == 'allow'
-    if os.geteuid() == 0 and allow and not root_window_open(talkto):
-        print('AI-za: root unlock is closed; answer on the terminal', file=sys.stderr)
-        return
-    if os.geteuid() != 0 and allow and not question:
+    generation = answer.get("unlock_generation") if isinstance(answer, dict) else None
+    protected = os.geteuid() == 0 or not in_container()
+    if (isinstance(answer, dict) and answer.get("cardless") is True and answer.get("behavior") == "deny"
+            and question and "answers" not in answer):
+        # A 協力・子's question sent back with no card (aiza-backend cardless_session): a deny only
+        # refuses, so a forged one gains nothing and needs no unlock window.
+        protected = False
+        allow = False
+        # What the model reads is this fixed line, never the answer file's own text (that file is
+        # the session's to write).
+        answer = {"behavior": "deny", "message": CARDLESS_DENY}
+        out = output(mode, payload, answer)
+        if out is None:
+            return False
+    elif (isinstance(answer, dict) and answer.get("to_text") is True and answer.get("behavior") == "deny"
+            and question and "answers" not in answer):
+        # The card turned into words after 15 minutes: a deny only, with a fixed line, as the one above.
+        protected = False
+        allow = False
+        answer = {"behavior": "deny", "message": TO_TEXT_DENY}
+        out = output(mode, payload, answer)
+        if out is None:
+            return False
+    source = answer.get("_unlock_generation_source") if isinstance(answer, dict) else None
+    if protected and not (isinstance(answer, dict) and answer.get("terminal") is True):
+        if source in ("browser", "internal"):
+            tiers = ("root",) if os.geteuid() == 0 else ("host",)
+            if not root_window_open(talkto, tiers=tiers, generation=generation):
+                print('AI-za: unlock generation changed; answer on the terminal', file=sys.stderr)
+                return False
+        else:
+            print('AI-za: protected answer has no trusted source generation', file=sys.stderr)
+            return False
+    if os.geteuid() != 0 and allow and not question and not protected:
         if in_container():
             # The answer file is the container's to write: what the page
             # answered is the backend's record.
             given = backend_answer(talkto, ask_id, ask_hash(ask)) if ask_id and ask is not None else None
             if not given or given.get("behavior") != "allow":
                 print('AI-za: the answer was not confirmed; answer on the terminal', file=sys.stderr)
-                return
+                return False
             out = output(mode, payload, given)
             if out is None:
-                return
-        elif not root_window_open(talkto, ("host", "root")):
+                return False
+        elif not root_window_open(talkto, ("host", "root"), generation=generation):
             print('AI-za: the host unlock is closed; answer on the terminal', file=sys.stderr)
-            return
+            return False
     print(json.dumps(out, ensure_ascii=False))
+    sys.stdout.flush()
+    return True
 
+
+
+def report_taken(talkto, ask_id, answer, printed):
+    """Tell the backend what became of the page's answer (the deployment notes):
+    "phone" once it is printed for Claude, "unused" when it was not (root's
+    unlock closed, an allow not confirmed). The page shows 「答えました」 only
+    then. Nothing for no answer (wait_answer said why) or 端末で答える."""
+    if not ask_id or not isinstance(answer, dict) or answer.get("terminal") is True:
+        return
+    try:
+        _th.append(talkto, {"ask_done": ask_id, "how": "phone" if printed else "unused"})
+    except Exception:
+        pass
 
 GIVEN = "ask_given.json"
 GIVEN_FOR = 300
 
 
 def _given_key(payload):
-    return hashlib.sha256(json.dumps([payload.get("session_id"), payload.get("tool_input")], sort_keys=True,
+    """The conversation and the questions: what the PreToolUse and the
+    PermissionRequest after it share. Not the whole tool_input: the
+    PermissionRequest's carries the answers the PreToolUse gave (Claude Code
+    2.1.332, recorded 2026-11-29: tests/fixtures/claude_ask_payloads.json),
+    so a key over all of it never matched and the second card still came."""
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    return hashlib.sha256(json.dumps([payload.get("session_id"), inp.get("questions")], sort_keys=True,
                                      ensure_ascii=False).encode()).hexdigest()
 
 
@@ -365,11 +431,13 @@ def main():
         return                   # a Claude run by the session's Claude: not the pane's prompt
     inp = payload.get("tool_input")
     ask = {"kind": "question" if question else "permission", "tool": tool,
-           "terminal": mode == "perm", "session_id": payload.get("session_id"), "pane": info.get("pane")}
+           "terminal": mode == "perm", "session_id": payload.get("session_id"), "pane": info.get("pane"),
+           "reports": True}
     if question:
         ask["questions"] = questions(inp)
         if not ask["questions"]:
             return
+        ask["to_text"] = True       # this hook knows the "to_text" deny (emit_answer); the backend times only such cards
         if mode == "perm":
             given = recall_given(talkto, payload)
             if given is not None:      # answered on the page a moment ago (remember_given): no second card
@@ -380,7 +448,7 @@ def main():
         ask["can_session"] = any(isinstance(s, dict) and s.get("type") in SESSION_KINDS
                                  for s in payload.get("permission_suggestions") or [])
     ask_id, answer = wait_answer(talkto, ask, WAIT_PERM if mode == "perm" else WAIT_PRE)
-    emit_answer(talkto, mode, payload, answer, ask_id, question, ask)
+    report_taken(talkto, ask_id, answer, emit_answer(talkto, mode, payload, answer, ask_id, question, ask))
     if mode == "pre" and isinstance(answer, dict) and isinstance(answer.get("answers"), dict):
         remember_given(talkto, payload, answer)
 
@@ -442,9 +510,9 @@ def codex_permission(payload):
         return False
     ask = {"kind": "permission", "tool": tool, "summary": full,
            "terminal": False, "can_session": False,
-           "session_id": payload.get("session_id"), "pane": os.environ.get("TMUX_PANE")}
+           "session_id": payload.get("session_id"), "pane": os.environ.get("TMUX_PANE"), "reports": True}
     ask_id, answer = wait_answer(talkto, ask, WAIT_CODEX)
-    emit_answer(talkto, 'codex', payload, answer, ask_id, ask=ask)
+    report_taken(talkto, ask_id, answer, emit_answer(talkto, 'codex', payload, answer, ask_id, ask=ask))
     return True
 
 
@@ -482,7 +550,7 @@ def wait_answer(talkto, ask, timeout):
                 break
             if timeout is None and (os.getppid() != parent
                                     or (grand is not None and _ppid_of(parent) != grand)):
-                gone["how"] = "terminal"    # Claude/Codex went away without ending this hook
+                gone["how"] = "gone"        # Claude/Codex went away: aiza keeps the card (answered as text)
                 break
             time.sleep(POLL)
     finally:
@@ -495,6 +563,10 @@ def wait_answer(talkto, ask, timeout):
 
 
 if __name__ == "__main__":
+    # A 会話だけ chat (aiza-backend's claude-chat, the deployment notes): its cards come from its own
+    # can_use_tool, and aiza skips this hook's requests from it anyway; leave at once.
+    if os.environ.get("AIZA_CHAT") == "1":
+        sys.exit(0)
     try:
         main()
     except SystemExit:

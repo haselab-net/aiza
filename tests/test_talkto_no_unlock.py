@@ -1,6 +1,5 @@
 """A talkto goes in whatever the passkey window (the deployment notes,
-2026-11-28, the user: 「ルート同士だけでなく鍵に関係なく届くようにしてください。
-開発の箱、メールの箱を含めてです。」): from any kind of session to any kind
+2026-11-28, the user): from any kind of session to any kind
 (devbox, host, Email, root), and the notices back to its sender. Why these
 tests: the window is lifted only around the relay's own typing, so they
 show (1) every pair goes through with the window closed, (2) the same
@@ -45,7 +44,7 @@ class TalktoNoUnlockTest(unittest.TestCase):
         B._unlockd_call = lambda verb, **kw: {"ok": False, "error": "locked"}
         self.sent = []
 
-        def send_message(sid, text, submit=True, from_user=None):
+        def send_message(sid, text, submit=True, from_user=None, **kw):
             # What the real send_message does first, for the target's place.
             B.require_unlock_if_outside_sandbox(B.load_meta(sid)["tmux_location"])
             self.sent.append((sid, text, from_user))
@@ -85,8 +84,8 @@ class TalktoNoUnlockTest(unittest.TestCase):
     def test_the_line_says_who_sent_it(self):
         B._relay_to_partner(ROOT, to("mail", "root から"))
         (sid, text, who), = self.sent
-        self.assertEqual((sid, who), (MAIL, "🔗 root"))
-        self.assertTrue(text.startswith("[🔗「root」から(あなただけに)] "))
+        self.assertEqual((sid, who), (MAIL, "🔗 連携「root」"))
+        self.assertTrue(text.startswith("[🔗 連携「root」から(あなただけに)] "))
 
     def test_only_a_linked_member_gets_it(self):
         status, _ = B._relay_to_partner(OUT, to("root", "つながっていない"))

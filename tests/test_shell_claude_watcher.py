@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from test_shared_search import B
@@ -68,6 +69,9 @@ class WatcherTest(unittest.TestCase):
             "CLAUDE_FOREGROUND_POLL_INTERVAL": 0.02,
             "LIVE_CONVERSATION_CHECK_INTERVAL": 0.0,
             "_claimed_transcripts": {},
+            "SHELL_TRANSCRIPT_POS_DIR": base / "shell-pos",
+            "SHELL_USAGE_DIR": base / "shell-usage",
+            "SHELL_VERIFY_INTERVAL": 0.05,
         }
         self.saved = {name: getattr(B, name) for name in stubs}
         for name, value in stubs.items():
@@ -112,12 +116,17 @@ class WatcherTest(unittest.TestCase):
         self.thread = threading.Thread(target=B._watch_shell_claude, args=(self.sid,), daemon=True)
         self.thread.start()
 
-    def settle(self, until=None, timeout=3.0):
-        end = time.time() + timeout
+    def settle(self, until=None, timeout=None):
+        """Wait for `until`, then a little more. Without a timeout of its own it must come true: a busy
+        machine once passed 3 s here unsaid, and the test went on from a state it had not reached."""
+        end = time.time() + (timeout if timeout is not None else 3.0 if until is None else 20.0)
         while time.time() < end:
             if until is not None and until():
                 break
             time.sleep(0.05)
+        else:
+            if until is not None and timeout is None:
+                self.fail("what the test waits for did not happen in 20 s")
         time.sleep(0.2)  # let anything wrongly extra arrive too
 
     # -- tests --
@@ -350,7 +359,11 @@ class TranscriptCwdTest(unittest.TestCase):
 class SshWatcherTest(WatcherTest):
     """The ssh:<machine> branch (claude-tui-<machine>, shell-<machine>),
     with the remote directory listing and reads served from the same
-    temporary directory."""
+    temporary directory -- only from the Claude directory the session's
+    Claude uses there (the deployment notes): the shared ~/.claude for a
+    session from before the per-user directories (no ssh_claude_dir)."""
+    OWN = None   # meta's ssh_claude_dir
+    SERVED = ".claude"
 
     def setUp(self):
         super().setUp()
@@ -358,24 +371,45 @@ class SshWatcherTest(WatcherTest):
         meta = json.loads(meta_path.read_text())
         meta["tmux_location"] = "ssh:m"
         meta["preset"] = "shell-m"          # the machine's own shell (a preset must run where meta says)
+        if self.OWN:
+            meta["ssh_claude_dir"] = self.OWN
         meta_path.write_text(json.dumps(meta))
 
-        def read_new(machine, key, name, offset):
+        def read_new(machine, key, name, offset, base=None):
             p = self.proj / name
-            if not p.exists():
+            if base != self.SERVED or not p.exists():
                 return b"", None
             data = p.read_bytes()
             return data[offset:], len(data)
 
+        def list_jsonl(machine, key, base=None):
+            if base != self.SERVED:
+                return []
+            return [(p.name, p.stat().st_mtime) for p in self.proj.glob("*.jsonl")]
+
         stubs = {
             "_remote_claude_project_dir_key": lambda machine, cwd: "k",
-            "_ssh_list_jsonl": lambda machine, key: [(p.name, p.stat().st_mtime)
-                                                     for p in self.proj.glob("*.jsonl")],
+            "_ssh_list_jsonl": list_jsonl,
             "_ssh_read_new": read_new,
         }
-        self.saved.update({name: getattr(B, name) for name in stubs})
+        self.saved.update({name: getattr(B, name) for name in stubs if name not in self.saved})
         for name, value in stubs.items():
             setattr(B, name, value)
+
+    def test_ssh_chunk_cannot_supply_root_auto_denial(self):
+        row = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "synthetic", "is_error": True,
+             "content": "denied by the Claude Code auto mode"}]}}
+        self.write(OLD, json.dumps(row) + "\n" + assistant("after"))
+        # Even a conflicting root classification must not trust remote input.
+        with patch.object(B, "chat_root", return_value=True), \
+             patch.object(B, "_split_assistant_text_events", wraps=B._split_assistant_text_events) as split:
+            self.start()
+            self.settle(lambda: self.shown() == ["after"])
+            self.assertEqual(self.shown(), ["after"])
+            self.assertIs(split.call_args.kwargs["root_auto_denied_source"], False)
+            events = (self.root / self.sid / "events.jsonl").read_text().splitlines()
+            self.assertFalse(any(json.loads(line).get("denied") is not None for line in events))
 
     # /clear and the per-process records are not followed over ssh.
     test_follows_clear = None
@@ -384,6 +418,13 @@ class SshWatcherTest(WatcherTest):
     test_resume_inside_claude_does_not_replay_that_conversation = None
     test_ignores_other_panes_and_dead_processes = None
     test_notes_conversation_folder_while_running = None  # local shells only
+
+
+
+class SshOwnDirWatcherTest(SshWatcherTest):
+    """A session started since the per-user directories reads its user's own
+    ~/.aiza-claude/<user> there, never the shared ~/.claude."""
+    OWN = SERVED = ".aiza-claude/u"
 
 
 if __name__ == "__main__":

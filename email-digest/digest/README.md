@@ -39,6 +39,12 @@ aiza の箱(sandbox)の中で動く。項目から Claude のセッションを�
 
 - 定期チェックの手順(Claude への指示)は型 `PROCEDURE.in.md` から `compose.mjs` が `PROCEDURE.md` に組み立てる(`start.sh`・`run-check.sh`・`quick-check.sh` が書く)。
   `run-check.sh`(定期)と `quick-check.sh`(ページの「今すぐチェック」)が `claude -p` に渡す依頼文の型は `prompts/`。
+- 定期チェックの依頼文は、毎回同じ部分(手順書・この利用者の追記・定形ルールをそのまま入れる)を頭に、回ごとの値(last・start)を最後の欄だけに置く(回をまたいでキャッシュが効くように)。
+  新着が無い回は claude を呼ばない。claude は専用の作業フォルダ `~/.digest-check` から、スキル・サブエージェント無しで、設定の `check.model`(既定 `opus`。2026-12-04 に sonnet を試し、取りこぼしが増えたので戻した)で動く。
+  使った量は `usage.jsonl`(週の合計は `node usage.mjs week`)。
+- 定期・今すぐのチェックは、取り込みを `units.mjs` が単位にまとめ(項目の決まった欄・定形ルールの match・待ちの候補を台本が付ける)、Claude は単位ごとの判断を
+  `decide.json` に書くだけ。`apply.mjs` がそれを項目・対応不要のまとめ・受信トレイの既読とアーカイブ・待ちの成立にし、台本が既決の片付けと時刻の更新をする(2026-12-04)。
+  定形ルールは `local/RULES.md` の各ルールの見出しの下に `<!-- match: {"source":"mail","from":"…","subject":"…","text":"…","conv":"…"} -->`(値は正規表現)を置けば台本が当てる。
 - 項目に対応するセッションへの指示は型 `CLAUDE.in.md` から `CLAUDE.md` に組み立てる(作業フォルダなので Claude Code が自動で読む)。
 - ページは `server.mjs`(port 9100、aiza の署名ヘッダで箱の持ち主だけ)と `client.js`・`speak.js`。
 - 項目の追加・状態・待ち・片付けは `add.mjs`・`set-status.mjs`・`wait.mjs`・`done-sync.mjs`、セッションの自動起動は `autostart.mjs`。

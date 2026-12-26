@@ -22,6 +22,7 @@ def load():
 
 T = load()
 GUILD, BOT = "900000000000000001", "900000000000000002"
+ROLE = "900000000000000003"   # the lab's role
 PEOPLE = {
     "alice": {"name": "A", "discord_id": "100000000000000001"},
     "bob": {"name": "B", "discord_id": "100000000000000002"},
@@ -37,6 +38,8 @@ class FakeDiscord:
         self.channels = {}
         self.n = 0
         self.broken = {}   # channel id -> the HTTP error it answers
+        self.roles = [{"id": GUILD, "name": "@everyone"}, {"id": ROLE, "name": T.LAB_ROLE},
+                      {"id": "900000000000000004", "name": "alumni"}]
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
@@ -44,6 +47,8 @@ class FakeDiscord:
             return [{"id": GUILD}]
         if path == "/users/@me":
             return {"id": BOT}
+        if path == f"/guilds/{GUILD}/roles":
+            return self.roles
         if method == "POST" and (path.endswith("/channels") or path.endswith("/threads")):
             self.n += 1
             cid = str(800000000000000000 + self.n)
@@ -81,6 +86,9 @@ class DiscordTreeTest(unittest.TestCase):
     def seen_by(self, overwrites):
         return sorted(o["id"] for o in overwrites if o["type"] == 1 and o["id"] != BOT)
 
+    def roles_of(self, overwrites):
+        return sorted(o["id"] for o in overwrites if o["type"] == 0 and o["id"] != GUILD)
+
     def test_only_shared_roots_get_a_channel_seen_by_who_sees_the_root(self):
         nodes = tree(node("n1", "mine alone"),
                      node("n2", "with bob", members=["bob"]),
@@ -93,8 +101,10 @@ class DiscordTreeTest(unittest.TestCase):
         everyone = [o for o in ch2["permission_overwrites"] if o["id"] == GUILD][0]
         self.assertEqual(int(everyone["deny"]) & T.VIEW, T.VIEW)
         ch3 = self.api.channels[state["roots"]["n3"]["channel"]]
-        # the lab: everyone with a Discord ID (dave has none)
-        self.assertEqual(len(self.seen_by(ch3["permission_overwrites"])), 3)
+        # the lab: whoever has the lab's role, and the owner by name
+        self.assertEqual(self.seen_by(ch3["permission_overwrites"]), ["100000000000000002"])
+        self.assertEqual(self.roles_of(ch3["permission_overwrites"]), [ROLE])
+        self.assertEqual(self.roles_of(ch2["permission_overwrites"]), [])
         self.assertIn("#tree=n2", ch2["topic"])
         self.assertEqual(ch2["parent_id"], state["categories"]["tree"])
         # a thread for the branch, with a link back
@@ -219,6 +229,42 @@ class DiscordTreeTest(unittest.TestCase):
         did, _ = T.sync(self.api, state, T.want(nodes, PEOPLE, lambda u: u in LAB), check=True)
         self.assertEqual(did, ["channel n2 overwrites"])
         self.assertEqual(len(self.seen_by(self.api.channels[cid]["permission_overwrites"])), 2)
+        did, _ = T.sync(self.api, state, T.want(nodes, PEOPLE, lambda u: u in LAB), check=True)
+        self.assertEqual(did, [])
+
+    def test_the_lab_role_comes_and_goes_and_narrowing_comes_first(self):
+        nodes = tree(node("n3", "lab", vis="lab"), node("n4", "lab too", vis="lab", owner="bob"))
+        state, _ = self.run_sync(nodes)
+        c3 = state["roots"]["n3"]["channel"]
+        _, did = self.run_sync(nodes, state)
+        self.assertEqual(did, [])
+        # n3 no longer for the lab, n4 renamed: the role goes from n3 first
+        nodes["n3"]["visibility"] = "members"
+        nodes["n3"]["members"] = ["carol"]
+        nodes["n4"]["title"] = "renamed"
+        _, did = self.run_sync(nodes, state)
+        self.assertEqual(did[0], "channel n3 narrow")
+        self.assertEqual(self.roles_of(self.api.channels[c3]["permission_overwrites"]), [])
+        self.assertEqual(self.seen_by(self.api.channels[c3]["permission_overwrites"]),
+                         ["100000000000000001", "100000000000000003"])
+
+    def test_without_the_role_on_the_server_only_the_owner_sees_a_lab_root(self):
+        nodes = tree(node("n3", "lab", vis="lab"))
+        state, _ = self.run_sync(nodes)
+        c3 = state["roots"]["n3"]["channel"]
+        self.api.roles = [r for r in self.api.roles if r["id"] != ROLE]
+        _, did = self.run_sync(nodes, state)
+        self.assertEqual(did, ["channel n3 narrow"])
+        ow = self.api.channels[c3]["permission_overwrites"]
+        self.assertEqual((self.roles_of(ow), self.seen_by(ow)), ([], ["100000000000000001"]))
+        # back on the server: seen by the role again
+        self.api.roles.append({"id": ROLE, "name": T.LAB_ROLE})
+        self.run_sync(nodes, state)
+        self.assertEqual(self.roles_of(self.api.channels[c3]["permission_overwrites"]), [ROLE])
+
+    def test_check_knows_the_role(self):
+        nodes = tree(node("n3", "lab", vis="lab"))
+        state, _ = self.run_sync(nodes)
         did, _ = T.sync(self.api, state, T.want(nodes, PEOPLE, lambda u: u in LAB), check=True)
         self.assertEqual(did, [])
 

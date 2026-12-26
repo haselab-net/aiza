@@ -49,6 +49,44 @@ class ResumeRunningTest(unittest.TestCase):
             with self.assertRaises(self.PastTheCheck):
                 B.create_session("claude-tui", "x", resume=CONV)
 
+    def test_an_ssh_machine_that_does_not_answer_is_said_so(self):
+        """The desk, 2026-12-18: its session is not written stopped, the page shows it ended, and ↻ said
+        「別のチャットで動いています」."""
+        sid, up = "840952c959d1", []
+        preset = {"claude-tui-winbox": {"command": ["claude"], "location": "ssh:winbox"}}
+        stubs = {"TMUX_PRESETS": dict(B.TMUX_PRESETS, **preset), "PRESETS": dict(B.PRESETS, **preset),
+                 "SSH_MACHINES": dict(B.SSH_MACHINES, winbox={}),
+                 "load_meta": lambda s: {"id": s, "preset": "claude-tui-winbox", "tmux_location": "ssh:winbox",
+                                         "claude_session_id": CONV},
+                 "ssh_reachable_or_wake": lambda m, **kw: bool(up), "home_machine": lambda m: False}
+        for n, v in stubs.items():
+            self.addCleanup(setattr, B, n, getattr(B, n))
+            setattr(B, n, v)
+        with self.assertRaises(B.SshUnreachable) as cm:
+            B.create_session("claude-tui-winbox", "x", resume=CONV, replace_session=sid)
+        self.assertIn("winbox", str(cm.exception))
+        up.append(1)            # it answers, and the session runs there: that one takes it, as before
+        with self.assertRaises(B.ConversationRunning) as cm:
+            B.create_session("claude-tui-winbox", "x", resume=CONV, replace_session=sid)
+        self.assertEqual(cm.exception.session_id, sid)
+
+    def test_a_home_pc_is_not_reached_for_with_the_window_closed(self):
+        """The audit: neither asked nor woken before the passkey window."""
+        asked, sid = [], "840952c959d1"
+        preset = {"claude-tui-home1": {"command": ["claude"], "location": "ssh:home1"}}
+        stubs = {"TMUX_PRESETS": dict(B.TMUX_PRESETS, **preset), "PRESETS": dict(B.PRESETS, **preset),
+                 "SSH_MACHINES": dict(B.SSH_MACHINES, home1={"home": True, "active": True, "reg": "r1"}),
+                 "load_meta": lambda s: {"id": s, "preset": "claude-tui-home1", "tmux_location": "ssh:home1",
+                                         "home_reg": "r1", "claude_session_id": CONV},
+                 "_unlockd_call": lambda verb, **fields: {"ok": False},
+                 "ssh_reachable_or_wake": lambda m, **kw: asked.append(m) or False}
+        for n, v in stubs.items():
+            self.addCleanup(setattr, B, n, getattr(B, n))
+            setattr(B, n, v)
+        with self.assertRaises(B.UnlockRequired):
+            B.create_session("claude-tui-home1", "x", resume=CONV, replace_session=sid)
+        self.assertEqual(asked, [])
+
 
 if __name__ == "__main__":
     unittest.main()

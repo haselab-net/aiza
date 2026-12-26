@@ -67,6 +67,27 @@ class FoldersTest(unittest.TestCase):
         self.assertEqual([(f["id"], f["name"], f["parent"]) for f in doc["folders"]],
                          [("a", "A", None), ("b", "B", "a")])
 
+    def test_assign_checks_the_folder(self):
+        # 5 of aiza-verbs B (2026-12-05): a folder there is; a built-in one only for its group's sessions
+        B.apply_folder_ops([{"op": "put", "folder": {"id": "a", "name": "A"}}])
+        with self.assertRaises(ValueError):
+            B.apply_folder_ops([{"op": "assign", "session": "s1", "folder": "gone"}])
+        saved = (dict(B._EXT), B.load_meta, B.session_group)
+        try:
+            B._EXT["folders"] = [{"id": "xbuilt", "name": "X"}]
+            B._EXT["groups"] = {"g": {"folder": "xbuilt"}}
+            B.load_meta = lambda sid: {"id": sid, "group": "g"} if sid == "s9" else {"id": sid}
+            B.session_group = lambda m: m.get("group")
+            with self.assertRaises(ValueError):
+                B.apply_folder_ops([{"op": "assign", "session": "s1", "folder": "xbuilt"}])
+            B.apply_folder_ops([{"op": "assign", "session": "s9", "folder": "xbuilt"}])   # the extension's own way in
+            self.assertEqual(B.load_folders()["assign"].get("s9"), "xbuilt")
+        finally:
+            B._EXT.clear()
+            B._EXT.update(saved[0])
+            B.load_meta, B.session_group = saved[1], saved[2]
+        B.apply_folder_ops([{"op": "assign", "session": "s1", "folder": ""}])   # the top
+
     def test_ops_order_and_delete(self):
         B.apply_folder_ops([{"op": "put", "folder": {"id": x, "name": x}} for x in "abc"])
         B.apply_folder_ops([{"op": "put", "folder": {"id": "c"}, "before": "a"}])

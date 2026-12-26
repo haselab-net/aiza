@@ -105,15 +105,29 @@ def _save_token(payload):
     os.replace(tmp, TOKEN_PATH)
 
 
+def _client():
+    """As gmail.py's load_config: the site's {"web_client"} or Google's own {"installed"} / {"web"}."""
+    raw = json.loads(CONFIG_PATH.read_text())
+    for key, kind in (("web_client", "web"), ("installed", "installed"), ("web", "web")):
+        c = raw.get(key)
+        if isinstance(c, dict) and c.get("client_id") and c.get("client_secret"):
+            return dict(c, kind=kind)
+    sys.exit(f"{CONFIG_PATH} has no OAuth client ('web_client', or Google's 'installed' / 'web').")
+
+
 def cmd_login(_args):
-    if Path("/.dockerenv").exists():
+    if Path("/.dockerenv").exists() and not (os.environ.get("MAILBOX_LOGIN_HERE") or SITE.get("loginHere")):
         sys.exit("login must run on the host (the OAuth callback arrives on the host's 127.0.0.1:8766 via nginx).\n"
                  f"Run login on the host as this user: {MAILBOX_DIR}/gcal.py login")
     if not CONFIG_PATH or not CONFIG_PATH.exists():
         sys.exit(f"No OAuth client file: set \"oauthClient\" in {MAILBOX_DIR}/.config/mailbox/oauth.json.")
-    cfg = json.loads(CONFIG_PATH.read_text())["web_client"]
+    cfg = _client()
     # same lookup as gmail.py's public_redirect_uri()
-    host = os.environ.get("GDRIVE_PUBLIC_HOST") or cfg.get("public_host", "") or SITE.get("publicHost", "")
+    full = os.environ.get("GDRIVE_REDIRECT_URI") or SITE.get("redirectUri", "")
+    # http は自分の機械の中(localhost・127.0.0.1)だけ、ほかは https だけ(漏洩対策、2026-12-04)
+    if full and not re.match(r"^(https://[^/\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?)(/\S*)?$", full):
+        sys.exit(f"the redirect URI must be https, or http on localhost: {full[:80]}")
+    host = full or os.environ.get("GDRIVE_PUBLIC_HOST") or cfg.get("public_host", "") or SITE.get("publicHost", "")
     if not host:
         try:
             host = json.loads((MAILBOX_DIR / ".config" / "mailbox" / "oauth.json").read_text()).get("publicHost", "")
@@ -121,8 +135,8 @@ def cmd_login(_args):
             host = ""
     if not host:
         sys.exit(f"No public host for the OAuth redirect. Write {{\"publicHost\": \"<host>\"}} to {MAILBOX_DIR}/.config/mailbox/oauth.json")
-    redirect_uri = f"https://{host.replace('{hostname}', socket.gethostname().split('.')[0])}/gdrive"
-    flow = Flow.from_client_config({"web": {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
+    redirect_uri = full or f"https://{host.replace('{hostname}', socket.gethostname().split('.')[0])}/gdrive"
+    flow = Flow.from_client_config({cfg["kind"]: {"client_id": cfg["client_id"], "client_secret": cfg["client_secret"],
                                             "auth_uri": AUTH_URI, "token_uri": TOKEN_URI,
                                             "redirect_uris": [redirect_uri]}}, scopes=SCOPES)
     flow.redirect_uri = redirect_uri

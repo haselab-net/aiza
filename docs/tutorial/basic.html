@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI座 チュートリアル</title>
+<title>AI座 チュートリアル 基本編</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1d2330; --muted: #5b6575; --line: #dde2ea; --card: #f5f7fa;
@@ -29,22 +29,24 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
   .warn { background: var(--warn-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
   .warn strong { color: var(--warn); }
+  .warn p, .warn ul { margin: 6px 0; } .warn q { quotes: "“" "”"; }
   nav.toc { background: var(--card); border-radius: 10px; padding: 12px 18px; margin: 20px 0; }
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -74,328 +76,344 @@
 <nav class="langs" aria-label="Language"><a href="basic.html" lang="ja" class="here" aria-current="page">日本語</a><a href="en/basic.html" lang="en">English</a><a href="zh/basic.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">入口</a><a href="docker.html">Docker で試す</a><a href="basic.html" class="here">基本編</a><a href="advanced.html">発展編</a></div>
 
-<p class="lead">スマホや PC のブラウザから、サーバー上の AI エージェント(Claude Code など)を使うための手引きです。基本編では、アカウントを作ってから、普段の AI コーディングができるようになるまでを説明します。サーバーごとに入っている機能が少し違うので、分からないところは管理者に確認してください。</p>
+<p class="lead">スマホや PC のブラウザから、サーバーの上で動く AI(Claude Code や Codex)と話して仕事を進めるための手引きです。基本編では、アカウントの用意から、AI に仕事を頼み、確かめ、ほかの人と一緒に進めるまでを説明します。</p>
 
-<p>AI座 は <code>https://&lt;サーバー&gt;/</code> で開くチャット風の画面です。チャットに書いた指示は、サーバー上の自分専用のコンテナで動く Claude Code に届き、返事がチャットに戻ってきます。</p>
+<p>AI座 では、AI との会話を<strong>チャット</strong>と呼びます。チャットに書いた指示は、サーバーにある自分専用の作業場所(<strong>devbox</strong>)で動く AI に届き、返事がチャットに戻ってきます。ブラウザを閉じても、AI の作業は続きます。</p>
 
 <nav class="toc">
 <strong>目次</strong>
 <ol>
-  <li><a href="#account">アカウントを作る</a></li>
+  <li><a href="#account">アカウントを用意する</a></li>
+  <li><a href="#login">AI にログインする</a></li>
   <li><a href="#screens">画面の見方</a></li>
-  <li><a href="#coding">普段の AI コーディングのしかた</a></li>
-  <li><a href="#share">他の人と共有する</a></li>
-  <li><a href="#keys">キー入力</a></li>
-  <li><a href="#screen-vs-chat">ターミナル画面とチャットの関係</a></li>
+  <li><a href="#start">チャットを始める</a></li>
+  <li><a href="#talk">AI と話す</a></li>
+  <li><a href="#turn">誰の番かを見る</a></li>
+  <li><a href="#tree">仕事の木</a></li>
+  <li><a href="#helpers">協力チャット</a></li>
+  <li><a href="#share">ほかの人と共有する</a></li>
+  <li><a href="#screen">裏で動く・画面あり</a></li>
+  <li><a href="#voice">声と通知</a></li>
   <li><a href="#faq">困ったとき</a></li>
 </ol>
 </nav>
-<p>フォルダと仕事の木・番ごと・巡回・通知・パスキー・ホストやルートのセッション・他のマシンなどは<a href="advanced.html">発展編</a>にあります。</p>
+<p>画面の印の意味が分からないときは、画面の上の ⓘ を押してから、その印を押してください。説明が出ます(押した操作は行われません)。もう一度 ⓘ を押すと元に戻ります。</p>
 
-<!-- ===================================================================== -->
-<h2 id="account">1. アカウントを作る</h2>
-
-<p>管理者が許可したドメインの Google アカウントがあれば、AI座 の画面から自分でアカウントを作れます(この機能を有効にしているサーバーの場合)。そうでなければ管理者に作ってもらいます。</p>
-
-<ol class="steps">
-  <li>ブラウザで <code>https://&lt;サーバー&gt;/</code> を開き、「Google でログイン」から<strong>許可されたドメインのアカウント</strong>を選びます。</li>
-  <li>まだアカウントが無いと「アカウント作成」のフォームが出ます。<strong>ユーザー名</strong>を決めて送信します。
-    <ul>
-      <li>使える文字は英小文字・数字・<code>-</code>・<code>_</code>。先頭は英小文字か <code>_</code>。32文字まで。</li>
-      <li>あとから自分では変えられません。</li>
-    </ul>
-  </li>
-  <li>送信すると <strong>SSH の秘密鍵が1回だけ表示</strong>されます。画面を閉じる前に必ず保存してください。二度と表示されません。</li>
-  <li>これで AI座 が使えます。次回からは Google でログインするだけです。</li>
-</ol>
-
-<h3>SSH でも入れるようにする(パスキー登録に必要)</h3>
-<p>AI座 だけを使うなら SSH は不要です。ただし、<a href="advanced.html#passkey">mailbox やホストのセッションに使うパスキーの登録</a>には SSH ログインが1回要るので、早めに済ませておくと楽です。使っている PC に合わせて、どちらかの手順で行います。</p>
-<div class="note">サーバーによっては、SSH を組織の内側のネットワークからだけ受け付けています。その場合、外から SSH するときは、管理者が案内する方法で先に内側のネットワークに入ってください。AI座 の画面(ブラウザ)は外からでもそのまま使えます。</div>
-
-<h4>Mac・Linux、Windows の MSYS2(Git Bash も同じ)</h4>
-<pre><code># 自分の PC で: もらった鍵を保存して権限を絞る
-mkdir -p ~/.ssh
-mv ~/Downloads/id_ed25519_<ユーザー名> ~/.ssh/
-chmod 600 ~/.ssh/id_ed25519_<ユーザー名>
-
-# 初回ログイン。ログイン直後にパスワードの設定を求められる
-ssh -i ~/.ssh/id_ed25519_<ユーザー名> <ユーザー名>@&lt;サーバー&gt;</code></pre>
-<p>MSYS2 では <code>~</code> は MSYS2 のホーム(例: <code>C:\msys64\home\&lt;名前&gt;</code>)で、Windows のホーム(<code>C:\Users\&lt;名前&gt;</code>)とは別です。ダウンロードしたファイルは <code>/c/Users/&lt;Windowsの名前&gt;/Downloads/</code> にあります。MSYS2 の <code>~/.ssh</code> に置いた鍵は、PowerShell の <code>ssh</code> からは見えません。</p>
-
-<h4>Windows 標準の OpenSSH(PowerShell)</h4>
-<p>Windows 10/11 には <code>ssh</code> が入っています(無ければ「設定 → システム → オプション機能」で「OpenSSH クライアント」を追加)。PowerShell で次を実行します。<code>chmod</code> は使えないので、権限は <code>icacls</code> で絞ります。</p>
-<pre><code># 鍵を C:\Users\&lt;Windowsの名前&gt;\.ssh\ へ移す
-mkdir -Force $env:USERPROFILE\.ssh
-Move-Item $env:USERPROFILE\Downloads\id_ed25519_<ユーザー名> $env:USERPROFILE\.ssh\
-$key = "$env:USERPROFILE\.ssh\id_ed25519_<ユーザー名>"
-
-# 自分以外が読めないようにする(継承を切り、自分だけに読み取りを許す)
-icacls $key /inheritance:r
-icacls $key /grant:r "$($env:USERNAME):(R)"
-
-# 初回ログイン。ログイン直後にパスワードの設定を求められる
-ssh -i $key <ユーザー名>@&lt;サーバー&gt;</code></pre>
-<p>「UNPROTECTED PRIVATE KEY FILE」「bad permissions」と言われたら、<code>icacls</code> の2行を実行し直してください。PowerShell では <code>-i ~/.ssh/...</code> の <code>~</code> が展開されないことがあるので、<code>$env:USERPROFILE</code> で書いています。</p>
-
-<p>パスワードは、この初回ログインで決めるまで誰にも使えない状態になっています。2回目からは同じコマンドで入れます。</p>
-
-<h4>毎回 <code>-i</code> を書かないようにする</h4>
-<p>次の内容を設定ファイルに書くと、<code>ssh aiza</code> だけで入れます。設定ファイルは、Mac・Linux・MSYS2 では <code>~/.ssh/config</code>、Windows 標準では <code>C:\Users\&lt;Windowsの名前&gt;\.ssh\config</code>(拡張子なし)です。<code>IdentityFile</code> の <code>~</code> はどちらでも <code>ssh</code> が自分のホームに読み替えます。</p>
-<pre><code>Host aiza
-    HostName &lt;サーバー&gt;
-    User <ユーザー名>
-    IdentityFile ~/.ssh/id_ed25519_<ユーザー名></code></pre>
-
-<div class="note">管理者に作ってもらったアカウントで AI座 にログインできないときは、SSH で入って <code>aiza-set-email you@example.com</code> を1回実行してください。そのメールアドレスの Google アカウントでログインできるようになります。</div>
-
-<!-- ===================================================================== -->
-<h2 id="screens">2. 画面の見方</h2>
-
-<p>AI座 の画面の上には3つのタブがあります。<strong>仕事</strong>(セッションと仕事の木)・<strong>新着</strong>(メールなどの新着まとめ。使っている人だけ)・<strong>設定</strong>です。セッションとは、サーバー上で動き続ける1つの作業場所(Claude Code やシェル)のことで、開くと<strong>チャット</strong>の画面になります。ブラウザで <code>https://&lt;サーバー&gt;/</code> を開くと「仕事」が出ます。</p>
-
-<h3>仕事(トップ画面)</h3>
-<div class="shot">
-  <figure><img src="img/01-top.png" alt="AI座 の仕事の画面。上にタブ(仕事・設定)、その下に見方のタブ(木・番ごと・週・利用)、道具の段、出すものの切り替え、フォルダの中に仕事の木とセッション"><figcaption>仕事の 🌳 木。フォルダ「研究」の中に、仕事の木(🌳)とセッションが入っている</figcaption></figure>
-  <div class="side">
-    <table>
-      <tr><th>場所</th><th>意味</th></tr>
-      <tr><td>ロゴ</td><td>AI座 とは(説明)</td></tr>
-      <tr><td>仕事・新着・設定</td><td>タブ。仕事の数字は「あなたの番」の数。タブの切り替えはブラウザの「戻る」では戻りません</td></tr>
-      <tr><td>📖</td><td>サーバーのドキュメントを読む画面(サーバーによっては無い)</td></tr>
-      <tr><td>マイク</td><td>読み上げ・音声モード(<a href="advanced.html">発展編</a>)</td></tr>
-      <tr><td>🌳 木・🙋 番ごと・📅 週・📊 利用</td><td>仕事の見方。🌳 木はフォルダと仕事の木とセッション、🙋 番ごとは誰の番かで並べた一覧(<a href="advanced.html#tree">発展編</a>)</td></tr>
-      <tr><td>＋ 🤖 AI</td><td>新しいセッションを始める(<a href="#coding">3章</a>)</td></tr>
-      <tr><td>＋ 📁 / ＋ 🌳</td><td>フォルダを作る / 新しい仕事(木)を作る。木の枝を選んでいるときは、その下に枝を足す</td></tr>
-      <tr><td>🔍 探す</td><td>チャットの中身を検索</td></tr>
-      <tr><td>↕</td><td>並べ替え。行の左の ⠿ を引っぱって、フォルダや木の項目へ動かす(<a href="advanced.html#folders">発展編</a>)</td></tr>
-      <tr><td>＋ や ↕ の下</td><td>押したボタンの入力欄が、上の段のすぐ下に開く。押したボタンは青い枠になる。同じボタンをもう一度押すか <kbd>Esc</kbd> で閉じる</td></tr>
-      <tr><td>出すもの</td><td>全部 / 🙋 あなたの番 / ⏳ 3日止まり。「止まったセッションも」で止まったセッションも出す</td></tr>
-      <tr><td>フォルダ・木の行</td><td><strong>1回押すと選ぶ</strong>(枠が青く光る)。<strong>選んだ行をもう一度押すと開く・閉じる</strong>(📁 や 🌳 の右下の ▶/▼ を押しても開閉)。上の段の ＋ は、選んだフォルダや枝の中に作る</td></tr>
-      <tr><td>📁・🌳</td><td>📁 はフォルダ、🌳 は仕事の木の根。右下の小さな印は ▶ 閉じている・▼ 開いている(木の ▽ は済んだ枝も出している)。🌳 の左下の 🔒 は誰とも共有していない木。入れ子は枠で囲んで示す。灰色の <strong>&gt;_</strong> の印は<strong>ディレクトリ</strong>(サーバー上の場所。作業ディレクトリなど)で、aiza のフォルダとは別のもの</td></tr>
-      <tr><td>名前の前のアイコン</td><td>セッションの場所。🛠️ devbox(普段の Claude など)、📫 mailbox、🏠 ホスト、🔒 ルート、💻 ssh でつないだ他のマシン(行の2行目に 🖥 マシン名)</td></tr>
-      <tr><td>各行の ● </td><td>緑は動いている、灰色は止まったセッション。<strong>緑をタップすると停止、青い輪の付いた灰色をタップすると続きから再開</strong>(どちらも確認が出ます)</td></tr>
-      <tr><td>行の右の ⋯</td><td>セッションは名前の変更・他のセッションとつなぐ・アーカイブ(一覧から隠すだけ)・削除。フォルダは名前の変更・作業ディレクトリ・フォルダごと共有・アーカイブ・削除(空のときだけ)。木の枝は済みにする・共有など(<a href="advanced.html#tree">発展編</a>)</td></tr>
-      <tr><td>一番下</td><td>🗄 アーカイブ、🧑‍🤝‍🧑 共有ログ(人から共有されたセッション、<a href="#share">4章</a>)、🖥 マシン(Windows 機の黒板)</td></tr>
-    </table>
-  </div>
-</div>
-
-<h3 id="tree-intro">仕事の木(あらまし)</h3>
-<p><strong>仕事の木</strong>は、1つの仕事(例えば「学会の準備」)を枝(「発表練習」「質疑の準備」…)に分けて書き、枝ごとに<strong>いま誰の番か</strong>(🙋 人・🤖 AI・💤 待ち・✓ 済み)が見えるようにしたものです。人と AI が入り混じって進める仕事の、どこが止まっているかを見るために使います。</p>
+<h2 id="account">1. アカウントを用意する</h2>
+<p>AI座 には Google アカウントでログインします。最初の用意はサーバーによって違うので、<strong>管理者に聞いてください</strong>。多くは次のどちらかです。</p>
 <ul>
-  <li><strong>どこにあるか</strong>: 仕事の 🌳 木の中で、🌳 の付いた行が木の根です(上の写真の「学会の準備」「実験データの整理」)。フォルダの中に置けます。作るのは上の段の「＋ 🌳」です。</li>
-  <li><strong>セッションとつながる</strong>: 枝にはセッションを結べます。結んだセッションは枝の下に出て、その枝の番はセッションの状態(返事待ち・作業中・済み など)で自動で変わります。枝を選んで「＋ 🤖 AI」で始めたセッションは、その枝に結ばれます。Claude はセッションの中から自分で枝を足したり済みにしたりもします。</li>
-  <li><strong>木を共有すると</strong>: 木を見られる人は、木に結ばれた <strong>devbox</strong> のセッションを閲覧のみで開けます(自動で共有されます)。mailbox・ホスト・ルートのセッションは木では共有されないので、見せたいときは別に共有します(<a href="#share">4章</a>)。</li>
+  <li><strong>自分で作る</strong>: ブラウザで <code>https://&lt;サーバー&gt;/</code> を開き、Google でログインします。初めての人にはアカウントを作る画面が出るので、ユーザー名を決めて送ります。最後に SSH の秘密鍵が<strong>1回だけ</strong>表示されます。SSH を使う人は、その場で保存してください。</li>
+  <li><strong>管理者に作ってもらう</strong>: Google でログインすると「まだ登録されていません」という画面にコマンドが出ます。SSH でサーバーに入ってそのコマンドを実行すると、その Google アカウントで入れるようになります。</li>
 </ul>
-<p>枝の作り方、🧭 担当と 🤝 協力、木の共有の決め方などは<a href="advanced.html#tree">発展編</a>にあります。</p>
+<p>次からは Google でログインするだけです。スマホでは、ブラウザのメニューから「ホーム画面に追加」しておくと、アプリのように開けて、通知も受け取れます(iPhone で通知を受け取るには、この追加が必要です)。</p>
 
-<h3>設定</h3>
+<h2 id="login">2. AI にログインする</h2>
+<p>AI を使う前に、自分の Claude か ChatGPT のアカウントで1回だけログインします。</p>
 <div class="shot">
-  <figure><img src="img/07-settings.png" alt="設定の画面。表示言語、AI のログイン(Claude・Codex・ほかのマシンの場所ごと)、読み上げと音声のカード"><figcaption>設定のタブ。devbox と gpu-1 の Claude はログイン済み、ほかはまだ</figcaption></figure>
-  <div class="side">
-    <p>カードが縦に並びます: <strong>表示</strong>(表示言語)、<strong>AI のログイン</strong>、<strong>読み上げと音声</strong>、<strong>通知</strong>(この端末に通知するか)、<strong>アカウント</strong>(ログアウト)。</p>
-    <p><strong>最初に、AI のログインのカードで devbox の Claude にログインしてください</strong>(<a href="#login">下の「Claude にログインする」</a>)。ログインしていない場所では Claude が動きません。</p>
-  </div>
-</div>
-
-<h3>チャット画面</h3>
-<div class="shot">
-  <figure><img src="img/02-chat.png" alt="チャット画面。上に戻るボタンとセッション名・マイク・🖥️・⋯、その下に巡回の帯、中央に会話、下にキーの列と入力欄"><figcaption>Claude に hello.py を作らせたところ</figcaption></figure>
-  <div class="side">
-    <table>
-      <tr><th>場所</th><th>意味</th></tr>
-      <tr><td><code>←</code></td><td>開いた元のタブへ戻る(画面を右へスワイプしても、ブラウザの「戻る」でも戻れます)</td></tr>
-      <tr><td>● (名前の左)</td><td>動いているか。<strong>緑ならタップで停止、灰色ならタップで続きから再開</strong>(確認が出ます)</td></tr>
-      <tr><td>マイク</td><td>音声で入力する・読み上げ(<a href="advanced.html">発展編</a>)</td></tr>
-      <tr><td>🖥️</td><td>ターミナル画面(画面パネル)を開く・閉じる。<a href="#screen-vs-chat">6章</a></td></tr>
-      <tr><td>⋯</td><td>このセッションのメニュー: 🔗 ほかのセッションとつなぐ・💾 会話ログを保存・📨 Email へ移す・📮 窓口に送る(不具合・要望)・他の人との共有(<a href="#share">4章</a>)</td></tr>
-      <tr><td>巡回の帯</td><td>見出しの下の帯。‹ 前・次 › で一覧の前後のセッションへ移る。✏️ 名前の変更・🗄 アーカイブ・🗑 削除もここ(<a href="advanced.html#patrol">発展編</a>)</td></tr>
-      <tr><td>キーの列</td><td>左端に 📎(ファイル添付)、続いて <kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> <kbd>↑</kbd> <kbd>↓</kbd> … 横にスクロールできます。<a href="#keys">5章</a></td></tr>
-      <tr><td><strong>送信</strong> / <strong>実行</strong></td><td>実行は Enter 付き、送信は Enter なし。<a href="#keys">5章</a></td></tr>
-    </table>
-    <p>巡回の帯は初めから開いています。チャットの名前(🛠️ の右)をタップすると閉じ、もう一度で開きます。セッションはブラウザを閉じても動き続けます。一覧から開き直せば、そのまま続きを見られます。スマホでは「ホーム画面に追加」しておくと、返事が来たときに通知が届きます(iPhone ではこれが必須です)。</p>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="coding">3. 普段の AI コーディングのしかた</h2>
-
-<p>普段は <strong>Claude</strong> を選んでセッションを作り、チャットで指示するだけです。Claude は自分専用のコンテナ(<strong>devbox</strong>)の中で、ファイルを作り、コマンドを実行します。</p>
-
-<h3 id="login">Claude にログインする(最初の1回)</h3>
-<p>Claude を使う前に、<strong>使う場所ごとに1回</strong> Claude のアカウントでログインします。普段使う devbox の分は、最初に済ませてください。</p>
-<div class="shot">
-  <figure><img src="img/20-login.png" alt="「Claude ログイン」のチャット。上に手順の説明、その下にログイン用の URL"><figcaption>設定の「ログイン」で開くチャット。URL をタップして開く</figcaption></figure>
+  <figure><img src="img/07-settings.png" alt="設定の画面。「Claude Code のログイン」のカードに、場所ごとの行と「ログイン」「ログアウト」のボタンがある" width="390" height="844" loading="lazy"><figcaption>設定の画面。devbox はログイン済み、ほかは未ログイン</figcaption></figure>
   <div class="side">
 <ol class="steps">
-  <li>上のタブの <strong>設定</strong> を押し、<strong>AI のログイン</strong> のカードを見ます。<strong>Claude</strong> の見出しの下に、場所ごとの行(devbox・ホスト、許可された人にはルート)があり、ほかのマシンがあれば <strong>Other hosts</strong> の下にマシンごとの行があります。</li>
-  <li>行の右には今の状態が出ます。ログインしていれば<strong>アカウントのメールアドレス</strong>(と、認証の方式・組織・プラン)、していなければ黄色の<strong>「未ログイン」</strong>です。調べている間は「確認中…」、その場所を使えない人には「権限なし」と出ます。</li>
-  <li><strong>devbox</strong> の行の <strong>ログイン</strong> を押します。「Claude ログイン」というチャットが開きます。</li>
-  <li>チャットに出る URL をタップしてブラウザで開き、使う Claude のアカウントでログインして<strong>承認</strong>します。</li>
-  <li>表示されたコードをコピーし、AI座 のチャットに戻って入力欄に貼り付け、<strong>実行</strong>。貼ったコードはチャットに出ませんが、それで正常です。</li>
-  <li>成功か失敗の1行が出て、ログイン用のチャットは一覧から自動で消えます。<code>←</code> で設定に戻り、devbox の行にメールアドレスが出ていれば完了です。すぐに変わらなければ、見出しの横の ⟳ で取り直します。</li>
+  <li>上の <strong>設定</strong> を押し、<strong>Claude Code のログイン</strong> のカードを開きます。</li>
+  <li><strong>devbox</strong> の行の <strong>ログイン</strong> を押します。ログイン用のチャットが開きます。</li>
+  <li>チャットに出た URL を押し、開いたページで自分の Claude のアカウントを承認します。</li>
+  <li>表示されたコードをコピーし、チャットの入力欄に貼って送ります。貼ったコードはチャットに表示されません。</li>
+  <li>終わるとログイン用のチャットは一覧から消えます。設定の devbox の行にメールアドレスが出ていれば完了です。変わらなければ <strong>ログイン状態を再確認</strong> を押します。</li>
 </ol>
+<p>Codex を使う人は、<strong>Codex のログイン</strong> のカードから同じように始めます。Codex では向きが逆で、開いたページのほうに、チャットに出たコードを入れます。</p>
   </div>
 </div>
-<ul>
-  <li><strong>場所ごとに別々</strong>: devbox・ホスト・ルート・ほかのマシンは、それぞれ別にログインします。ホストやほかのマシンで Claude を使うときは、その行でも同じ手順を行います(<a href="advanced.html#settings">発展編</a>)。</li>
-  <li><strong>ログインしていない devbox やホストで始めたとき</strong>: セッションの代わりにログインのチャットが開きます。上の 4〜6 を済ませてから、もう一度セッションを始めてください。</li>
-  <li><strong>途中でやめたとき</strong>: 同じ場所のログインは一度に1つです。もう一度 ログイン を押すと、途中のログインのチャットがそのまま開きます。前に開いた<strong>別の URL で取ったコードは使えない</strong>ので、そのチャットに出ている URL を開き直してください。</li>
-  <li><strong>アカウントを替える</strong>: その行の <strong>ログアウト</strong>(確認が出ます)のあと、ログイン し直します。</li>
-  <li><strong>Codex</strong>(ChatGPT のアカウント)も、同じカードの Codex の行から同じようにログインします。ただし向きが逆で、URL を開いたページに、<strong>AI座 のチャットに出ているコードを入力</strong>します。</li>
-  <li>カードの一番下の <strong>🧑‍🤝‍🧑 全員のログイン一覧</strong> で、このサーバーの全員がどこでどのアカウントにログインしているかを見られます(見るだけ。ルートのログインは、ルートを解錠中の人にだけ出ます)。</li>
-</ul>
-
-<h3>セッションを作る</h3>
 <div class="shot">
-  <figure><img src="img/17-start.png" alt="セッションを始める画面。置く場所(研究)、何で(Claude)・どこで(devbox)、名前(claudeD2)と開始、作業ディレクトリ、続きから、権限の確認"><figcaption>フォルダ「研究」を選んで「＋ 🤖 AI」を押したところ。上の段のすぐ下に開き、置く場所に「研究」が入っている</figcaption></figure>
+  <figure><img src="img/20-login.png" alt="ログイン用のチャット。URL と、コードを貼るよう求める文が出ている" width="390" height="844" loading="lazy"><figcaption>ログイン用のチャット。URL を押して開く</figcaption></figure>
+  <div class="side">
+<p>途中でやめたときは、もう一度 <strong>ログイン</strong> を押すと、途中のチャットが開きます。前に開いたページのコードは使えないので、いま出ている URL を開き直してください。</p>
+<p>ログインは場所ごとに別です。devbox のほかの場所(ホストやほかのマシン)でも AI を使う人は、その行でもログインします(<a href="advanced.html#where">発展編</a>)。</p>
+  </div>
+</div>
+
+<h2 id="screens">3. 画面の見方</h2>
+<div class="shot">
+  <figure><img src="img/01-top.png" alt="仕事の画面。上に「仕事」「設定」、その下に「全部」「人の番」「探す」「利用」。フォルダの中にチャット、その下に仕事の木が並ぶ" width="390" height="844" loading="lazy"><figcaption>仕事の画面。フォルダとチャット、仕事の木が並ぶ</figcaption></figure>
+  <div class="side">
+<p>ログインすると <strong>仕事</strong> の画面が出ます。</p>
+<table>
+  <tr><th>場所</th><th>意味</th></tr>
+  <tr><td>仕事の横の数</td><td>あなたの返事を待っているチャットの数</td></tr>
+  <tr><td>全部</td><td>フォルダ・チャット・仕事の木のすべて</td></tr>
+  <tr><td>人の番</td><td>人の返事を待っているものだけ(<a href="#turn">6章</a>)</td></tr>
+  <tr><td>探す</td><td>状態・名前・したこと・会話の中身で探す</td></tr>
+  <tr><td>利用</td><td>1週間に進んだ仕事と、AI を使った量</td></tr>
+  <tr><td>⇅</td><td>並べ替え。つまみを引いて、フォルダへ入れたり順番を変えたりする</td></tr>
+  <tr><td>行の右の ☰</td><td>そのフォルダ・チャット・枝でできること</td></tr>
+  <tr><td>緑と灰色の点</td><td>緑は動いている。灰色は止まっている</td></tr>
+  <tr><td>黄色い札</td><td>あなたにしてほしいこと(要確認・要判断・要手伝い)</td></tr>
+  <tr><td>AIに聞く</td><td>ちょっとした質問をする。名前を付けるまで一覧には出ない</td></tr>
+</table>
+<p>フォルダの行を押すと、開いたり閉じたりします。チャットの名前を押すと、チャットが開きます。</p>
+  </div>
+</div>
+
+<h2 id="start">4. チャットを始める</h2>
+<div class="shot">
+  <figure><img src="img/13-place-menu.png" alt="一覧の一番下の ☰ を押して出たメニュー" width="390" height="844" loading="lazy"><figcaption>一覧の一番下の ☰ から始める</figcaption></figure>
+  <div class="side">
+<p>新しいチャットは、<strong>入れたい場所の ☰</strong> から始めます。</p>
+<ul>
+  <li><strong>どこにも入れない</strong>: 一覧の一番下、「チャットを始めるには →」の右の ☰</li>
+  <li><strong>フォルダに入れる</strong>: そのフォルダの行の ☰</li>
+  <li><strong>仕事の木の枝につなぐ</strong>: その枝の ☰</li>
+</ul>
+<p>どれも、出てきたメニューの <strong>チャットを始める</strong> を押します。</p>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/17-start.png" alt="チャットを始める画面。置く場所、何を・どこで動かすか、名前、作業ディレクトリ、続きから、確認の有無" width="390" height="844" loading="lazy"><figcaption>フォルダ「研究」の ☰ から開いた、始める画面</figcaption></figure>
   <div class="side">
 <ol class="steps">
-  <li>入れたいフォルダがあれば、先にその行を1回押して選びます(枠が青く光る)。仕事の木の枝を選べば、その枝の仕事をするセッションになります。</li>
-  <li>仕事の 🌳 木の上の段の <strong>＋ 🤖 AI</strong> を押します。始める画面が上の段のすぐ下に開きます(もう一度 ＋ 🤖 AI か ✕ で閉じる)。</li>
-  <li>「何で」は <strong>Claude</strong>、「どこで」は <strong>devbox</strong> を選びます(最初からこの組み合わせになっています)。どこでには、ssh でつないだ他のマシンも並びます。</li>
-  <li>名前は初めから <code>claudeD</code> のような候補が入っています(AI の名前と場所の1文字。同じ名前があれば番号が付く)。書き換えてもかまいません。</li>
-  <li>📍 置く場所には、選んだフォルダや枝が初めから入っています。ここで変えてもかまいません(何も選んでいなければ「フォルダに入れない」)。</li>
-  <li>灰色の <strong>&gt;_</strong> の印の行で<strong>作業ディレクトリ</strong>(サーバー上の場所)を選びます。最初は <code>sandhome</code>(コンテナの中のホーム)です。「サブディレクトリを開く…」で1段ずつ下へ、<code>↑</code> で上へ、<code>＋</code> で今いる場所に新しいディレクトリを作れます。</li>
-  <li>⏱ の欄は普段は「新規」のまま。前の会話を続けたいときは、ここで選びます(下の「続きから」)。</li>
-  <li>「AI の操作をいちいち確認しない」は普段はオンのままでかまいません。コンテナの中なので、Claude がファイルを書き換えても外には影響しません。</li>
-  <li><strong>開始</strong>を押すとチャット画面になります。チャットで「戻る」と、開いた元のタブに戻ります。</li>
-  <li>Claude にまだログインしていない devbox やホストで始めると、代わりにログインの画面が開きます。ログインしてから、もう一度始めてください(<a href="#login">上の「Claude にログインする」</a>)。</li>
+  <li>何を動かすかは <strong>Claude</strong>、どこで動かすかは <strong>devbox</strong> のままにします(Codex や、コマンドを打つための Shell も選べます)。</li>
+  <li>名前を付けます。何の仕事か分かる名前にすると、後で探しやすくなります。</li>
+  <li>決まったディレクトリで作業させたいときは、その下の欄で選びます。＋ で新しく作れます。</li>
+  <li><strong>始める</strong> を押すと、チャットが開きます。</li>
 </ol>
+<ul>
+  <li>前の会話の続きをするときは、時計の印の欄で「新規」の代わりに前の会話を選びます。</li>
+  <li>「AI の操作をいちいち確認しない」は、devbox ではオンのままで使うのが普通です。AI が触れるのは自分の作業場所(<code>~/sandhome</code>)の中だけです。ただし、その中のファイルは書き換えたり消したりできるので、大事なものは控えを取っておいてください。</li>
+  <li>まだログインしていないと、代わりにログイン用のチャットが開きます。ログインしてから、もう一度始めてください。</li>
+</ul>
   </div>
 </div>
 
-<h3>指示を出す・結果を受け取る</h3>
+<h2 id="talk">5. AI と話す</h2>
+<div class="shot">
+  <figure><img src="img/02-chat.png" alt="チャットの画面。右に自分の文、左に AI の返事、下に入力欄と送信のボタン" width="390" height="844" loading="lazy"><figcaption>チャットの画面。右が自分、左が AI</figcaption></figure>
+  <div class="side">
 <ul>
-  <li>入力欄に日本語で書いて <strong>実行</strong>。スマホのキーボードの改行キーも実行と同じです(入力欄の中で改行したいときは Shift+Enter)。</li>
-  <li>Claude が考えている間も、続けて指示を送れます。</li>
-  <li><strong>手元のファイルを渡す</strong>: 📎 で選ぶ(いくつでもまとめて選べます)か、入力欄に貼り付けます。サーバー上に保存され、そのパスが入力欄に入るので、「このファイルを見て…」と続けて送ります。1ファイル 100MB まで。</li>
-  <li><strong>画像やファイルを見せてもらう</strong>: 「結果のグラフをチャットに表示して」と頼むと、Claude が所定の場所に置き、チャットに画像やダウンロードのリンクが出ます。3D モデル(.glb など)はタップするとビューアが開きます。</li>
+  <li><strong>送る</strong>: 下の欄に書いて ↑ を押します。キーボードの Enter でも送れます。改行は Shift+Enter です。</li>
+  <li><strong>続けて送る</strong>: AI が考えている間も送れます。</li>
+  <li><strong>止める</strong>: AI が動いている間、↑ は ■ に変わります。押すと、いまの作業だけを止めます。</li>
+  <li><strong>ファイルを渡す</strong>: クリップの印から選ぶか、欄に貼り付けます。1つ 100MB までです。</li>
+  <li><strong>画像やファイルを見せてもらう</strong>: 「グラフをチャットに出して」のように頼むと、チャットに表示されます。</li>
+  <li><strong>ついでに聞く</strong>: <code>/btw いま何をしていますか</code> のように書くと、作業を止めずに質問できます。</li>
+</ul>
+<p>一覧に戻るには、画面を右へスワイプするか、左の端のつまみを押します。名前の下の「前」「次」で、一覧に戻らずに隣のチャットへ移れます。</p>
+  </div>
+</div>
+
+<h3 id="card">質問のカードに答える</h3>
+<div class="shot">
+  <figure><img src="img/25-card.png" alt="AI の質問のカード。選択肢が2つと、それぞれの説明、自由に書く欄、「送る」" width="390" height="844" loading="lazy"><figcaption>AI が選んでほしいときに出るカード</figcaption></figure>
+  <div class="side">
+<p>AI があなたに選んでほしいときは、カードが出ます。選択肢を押すか「その他(書いて送る)」に書いて、<strong>送る</strong> を押します。</p>
+<p>カードを使わずに文章で答えたいときは、<strong>答えずにチャットで書く</strong> を押します。</p>
+  </div>
+</div>
+
+<h3 id="conversation-settings">会話の設定</h3>
+<div class="shot">
+  <figure><img src="img/26-conversation-settings.png" alt="会話の設定。考える深さ、速いモード、文脈の使用量、会話履歴" width="390" height="844" loading="lazy"><figcaption>会話の設定</figcaption></figure>
+  <div class="side">
+<p>入力欄の上に、その会話の設定が並びます。</p>
+<ul>
+  <li><strong>権限のモード</strong>: AI が操作の前にあなたに聞くかどうかを選びます(<a href="#mode">下の説明</a>)。左端の、盾の印のボタンです。</li>
+  <li><strong>モデル</strong>: 使う AI の種類を選びます。</li>
+  <li><strong>会話の設定</strong>: <strong>考える深さ</strong>や<strong>速いモード</strong>を変えたり、会話の長さを確かめたりできます。速いモードは追加の料金がかかることがあります。</li>
+</ul>
+<p>会話が長くなって、AI が前の話を忘れるようになったら、<strong>文脈を圧縮</strong>を押すと、これまでの話が要約されます。別の話を始めるなら、新しいチャットにするのがおすすめです。</p>
+  </div>
+</div>
+
+<h3 id="mode">AI にどこまで任せるか</h3>
+<div class="shot">
+  <figure><img src="img/31-mode.png" alt="「権限のモード」の窓。聞く(Manual)、編集は任せる、プラン、Auto、確認なし" width="390" height="844" loading="lazy"><figcaption>権限のモードを選ぶ</figcaption></figure>
+  <div class="side">
+<p>入力欄の上の盾の印のボタンに、いまのモードが出ています。押すと、会話の途中でも変えられます。</p>
+<table>
+  <tr><th>モード</th><th>AI の動き</th></tr>
+  <tr><td>聞く(Manual)</td><td>道具を使う前に、カードで聞く</td></tr>
+  <tr><td>編集は任せる</td><td>ファイルの編集は聞かずに進める</td></tr>
+  <tr><td>プラン</td><td>調べて案を出すだけで、何も変えない</td></tr>
+  <tr><td>Auto</td><td>危ないと判断した操作だけを止める</td></tr>
+  <tr><td>確認なし</td><td>何も聞かずに進める</td></tr>
+</table>
+<p>出るモードは、チャットによって違います。「確認なし」は、「AI の操作をいちいち確認しない」をオンにして始めたチャットにだけ出ます。</p>
+  </div>
+</div>
+
+<h3 id="delete-message">送った文を消す</h3>
+<div class="shot">
+  <figure><img src="img/32-message-menu.png" alt="発言の右上の「…」を押して出たメニュー。「ここからチャットを分岐」と「このメッセージを削除…」" width="390" height="844" loading="lazy"><figcaption>発言の「…」のメニュー</figcaption></figure>
+  <div class="side">
+<p>まちがえて貼った文などは、発言の右上の「…」から <strong>このメッセージを削除…</strong> を選ぶと消せます。行は残り、中身が「削除」の印の文に置き換わります。同じ語が出てくる後の行も、続けて選んで消せます。</p>
+<table>
+  <tr><th>消えるもの</th><th>消えないもの</th></tr>
+  <tr><td>チャットの文、AI座 の記録、Claude Code の会話の記録(チャットが動いていれば、次に再開する前に消える)</td><td>AI の提供元に送った分、もう届いた通知、ほかの人がすでに見た画面、AI が書いたファイル</td></tr>
+</table>
+  </div>
+</div>
+<div class="warn"><strong>パスワードや鍵を貼ってしまったら、消すだけで済ませないでください。</strong>AI の提供元にはもう送られています。その鍵を無効にして、作り直してください。</div>
+
+<h3 id="stop">チャットを止める・再開する</h3>
+<ul>
+  <li><strong>止める</strong>: 名前の左の緑の点を押して、確認します。会話は残ります。</li>
+  <li><strong>再開する</strong>: 灰色の点を押すと、続きから始まります。止まったチャットに文を送っても再開します。共有しているチャットも同じです。</li>
+  <li><strong>片付ける</strong>: ☰ の <strong>アーカイブ</strong> で、一覧の「アーカイブ」に移ります。いつでも戻せます。<strong>削除</strong>は会話の記録を消し、取り消せません。</li>
 </ul>
 
-<h3>後で続きをする</h3>
+<h2 id="turn">6. 誰の番かを見る</h2>
+<div class="shot">
+  <figure><img src="img/18-turn.png" alt="人の番の画面。要判断と要確認のチャットだけが並ぶ" width="390" height="844" loading="lazy"><figcaption>「人の番」。返事を待っているものだけが並ぶ</figcaption></figure>
+  <div class="side">
+<p>AI は、手が離れたところで「次は誰が何をするか」を知らせます。いくつも頼んでいても、<strong>あなたの番のものだけ見ればよい</strong>ようになっています。</p>
+<table>
+  <tr><th>札</th><th>意味</th><th>すること</th></tr>
+  <tr><td>要確認</td><td>結果を見てほしい</td><td>見てよければ <strong>確認した</strong>。直してほしければ、そのまま書いて送る</td></tr>
+  <tr><td>要判断</td><td>決めてほしい</td><td>カードか文章で答える</td></tr>
+  <tr><td>要手伝い</td><td>人の手が要る(ログインや物の操作など)</td><td>頼まれたことをして、終わったと伝える</td></tr>
+  <tr><td>月の印と日付</td><td>寝かせ。返事などを待っている</td><td>何もしなくてよい。その日時になると、AI がまた動く</td></tr>
+  <tr><td>済み</td><td>頼んだ仕事が終わった</td><td>なし</td></tr>
+</table>
+<p><strong>人の番</strong> を開くと、<strong>あなたの番</strong> のものだけが並びます。<strong>皆の番</strong> にすると、ほかの人を待っているものも見られます。</p>
+  </div>
+</div>
+<p>AI に「金曜の朝9時に、返事が来たか確かめて」のように頼むと、AI はそれまで寝かせておき、その日時に自分で確かめます。</p>
+
+<h2 id="tree">7. 仕事の木</h2>
+<p><strong>仕事の木</strong>は、大きな仕事を小さな枝に分けて、どこまで進んだかを見えるようにしたものです。「学会の準備」という木に「発表練習」「質疑の準備」という枝を作る、というように使います。枝には、その仕事をするチャットがつながります。</p>
+<div class="shot">
+  <figure><img src="img/28-branch-menu.png" alt="枝の ☰ のメニュー。チャットを始める、枝を作る、状態を変える、済みにする、共有、説明を書き直す、など" width="390" height="844" loading="lazy"><figcaption>枝の ☰ のメニュー</figcaption></figure>
+  <div class="side">
 <ul>
-  <li>セッションは動いたままなので、仕事の 🌳 木から開けば続けられます。使わないものは行の ⋯ (またはチャットの巡回の帯)の 🗄 でアーカイブすると一覧がすっきりします(アーカイブは一番下の「🗄 アーカイブを開く」で見られ、📤 で戻せます)。止まったセッションは初めは隠れていて、「止まったセッションも」で出ます。</li>
-  <li><strong>停止</strong>: 緑の ● をタップして確認すると止まります。Claude には普段の終わり方と同じ <kbd>Ctrl</kbd>+<kbd>C</kbd> を2回送るので、会話は保存されます(裏で動いているコマンドがあれば止めます)。</li>
-  <li><strong>再開</strong>: 止まったセッションの灰色の ● (青い輪付き)をタップして確認すると、同じフォルダで<strong>続きから</strong>再開します。同じセッションがそのまま続き、それまでのチャットも残ります。シェルの中で Claude を動かしていたセッションも、Claude の続きから再開します。</li>
-  <li>セッションを削除しても、会話は残っています。新しく作るときに同じ作業ディレクトリを選び、⏱ の欄で日時と内容の要約から選ぶと続きから再開できます。</li>
+  <li><strong>木を作る</strong>: フォルダか一覧の一番下の ☰ から <strong>仕事(木)を作る</strong>。</li>
+  <li><strong>枝を足す</strong>: 木か枝の ☰ から <strong>枝を作る</strong>。</li>
+  <li><strong>その枝の仕事を頼む</strong>: 枝の ☰ から <strong>チャットを始める</strong>。</li>
+  <li><strong>終わらせる</strong>: 枝の ☰ から <strong>済みにする</strong>。</li>
+</ul>
+<p>枝には<strong>説明</strong>を書けます。何をするか、なぜするか、どうなったら終わりかを書いておくと、チャットの AI がそれを読んで仕事をします。</p>
+<p>自分で全部作る必要はありません。「この仕事を木に分けて進めて」と頼めば、AI が枝を作り、進み具合も書き込みます。</p>
+  </div>
+</div>
+
+<h2 id="helpers">8. 協力チャット</h2>
+<div class="shot">
+  <figure><img src="img/27-chat-menu.png" alt="チャットの ☰ のメニュー。下の段に、つながっている枝・フォルダと、接続しているチャット「原稿を書く」" width="390" height="844" loading="lazy"><figcaption>チャットの ☰。下の段につながりが出る</figcaption></figure>
+  <div class="side">
+<p>1つの仕事を、いくつかのチャットで分けて進められます。中心になるチャットを<strong>担当</strong>、手伝うチャットを<strong>協力</strong>と呼びます。</p>
+<ol class="steps">
+  <li>担当にするチャットの ☰ を開き、<strong>＋ 接続</strong> を押します。</li>
+  <li><strong>協力チャットを作る</strong> を押すと、始める画面が開きます。始めると、2つのチャットがつながります。</li>
+  <li>今あるチャットとつなぐときは、<strong>一覧から選ぶ</strong>を押して相手を選び、<strong>協力にする(こちらが担当)</strong> を押します。</li>
+</ol>
+<p>つながったチャットの AI どうしは、必要なときに文を送り合えます。担当の AI に「協力のチャットを作って、調べ物を任せて」と頼んでもかまいません。</p>
+<p>つながりをやめるには、同じ場所のはさみの印を押します。</p>
+  </div>
+</div>
+
+<h2 id="share">9. ほかの人と共有する</h2>
+<div class="shot">
+  <figure><img src="img/09-share.png" alt="共有の画面。相手(全員)、種類(共同作業)、「共有する」" width="390" height="844" loading="lazy"><figcaption>チャットの共有。はじめは「全員」「共同作業」</figcaption></figure>
+  <div class="side">
+<ol class="steps">
+  <li>チャットの ☰ から <strong>共有</strong> を押します。</li>
+  <li>相手を選びます。<strong>全員</strong>は、この AI座 を使う人すべてです。1人に見せるなら<strong>ユーザーを指定</strong>を選び、名前を入れます。</li>
+  <li>種類を選び、<strong>共有する</strong> を押します。</li>
+</ol>
+<ul>
+  <li><strong>共同作業</strong>: 相手もチャットに書いたり、止めたりできます。devbox のチャットと、画面なしの <a href="advanced.html#where">mailbox</a> のチャットは、止まっていても、相手が文を送ると再開します(あなたに通知が届きます)。再開されたくないときは、アーカイブするか、共有を解除します。</li>
+  <li><strong>閲覧のみ</strong>: 相手は会話を読むだけです。</li>
+</ul>
+<p>やめるときは、同じ画面で相手の横の <strong>共有を解除</strong> を押します。</p>
+  </div>
+</div>
+<div class="warn"><strong>はじめは「全員」と「共同作業」が選ばれています。</strong>共同作業の相手は、あなたの権限で AI を動かし、あなたの作業場所のファイルにも触れられます。見せるだけなら「閲覧のみ」に変えてから共有してください。</div>
+<div class="warn" id="cowork-terms">
+<p><strong>個人契約の規約は、認証情報の共有と、自分のアカウントをほかの人が使えるようにすることを禁じています</strong>(Anthropic、OpenAI とも。確認日 2026-12-25)。</p>
+<p>AI座 の共有は、アカウントを貸すための機能ではありません。持ち主の仕事を、持ち主のチャットで一緒に進めるためのものです。AI座 が認証情報を相手に渡すことはありません。ただし、共同作業の相手は AI を通して、持ち主の箱(devbox)の中のファイルを読めます。これには、AI のログインの情報も含まれます。共同作業は、信頼できる人とだけにしてください。</p>
+<p>共同作業の相手が送った文は、持ち主の契約で処理されます。相手自身の仕事に使わせることは避け、その場合は相手が自分のアカウントに<a href="#fork-shared">分岐</a>するか、相手自身の契約を使ってください。分岐できるのは devbox の Claude のチャットだけで、相手にも、この AI座 のアカウントと Claude のログインが要ります。</p>
+<p>これは作者の解釈で、提供元に確認したものではありません。提供元の判断で利用が制限されることもあります。規約を確かめ、ご自身の判断で使ってください。</p>
+<p>規約の原文(英語)と参考訳:</p>
+<ul>
+  <li><a href="https://www.anthropic.com/legal/consumer-terms">Anthropic Consumer Terms</a>: <q lang="en">You may not share your Account login information, Anthropic API key, or Account credentials with anyone else.</q> <q lang="en">You also may not make your Account available to anyone else.</q> (参考訳: アカウントのログイン情報、Anthropic の API キー、アカウントの認証情報を、ほかの人と共有してはいけません。また、自分のアカウントをほかの人が使えるようにしてはいけません。)</li>
+  <li><a href="https://openai.com/policies/terms-of-use/">OpenAI Terms of Use</a>: <q lang="en">You may not share your account credentials or make your account available to anyone else</q> (参考訳: アカウントの認証情報を共有したり、自分のアカウントをほかの人が使えるようにしたりしてはいけません。)</li>
+</ul>
+</div>
+<div class="shot">
+  <figure><img src="img/10-shared.png" alt="「共有されたもの」を開いたところ。共有した人の名前のフォルダに、閲覧のみのチャットがある" width="390" height="844" loading="lazy"><figcaption>「共有されたもの」と「アーカイブ」を開いたところ</figcaption></figure>
+  <div class="side">
+<p>人から共有されたチャットは、一覧の <strong>共有されたもの</strong> に、共有した人ごとに並びます。</p>
+<p>フォルダごと、仕事の木ごとの共有もできます(<a href="advanced.html#folders">発展編</a>)。</p>
+  </div>
+</div>
+
+<h3 id="fork-shared">共有されたチャットの続きを、自分のアカウントで進める</h3>
+<div class="shot">
+  <figure><img src="img/33-fork-shared.png" alt="分岐の窓。説明、始め方(会話ごと続ける・文だけで始める)、新しいチャットの名前、「分岐する」" width="390" height="844" loading="lazy"><figcaption>共同作業で共有されたチャットを分岐するところ</figcaption></figure>
+  <div class="side">
+<p>ほかの人の Claude のチャットは、写しを作って、自分のチャットとして続けられます。これを<strong>分岐</strong>と呼びます。元のチャットは変わりません。</p>
+<ol class="steps">
+  <li>続けたい発言の右上の「…」から <strong>ここからチャットを分岐</strong> を選びます。</li>
+  <li>始め方を選び、<strong>分岐する</strong> を押します。</li>
+</ol>
+<ul>
+  <li><strong>会話ごと続ける</strong>: AI が使った道具の結果や、読んだファイルの中身も引き継ぎます。共同作業で共有されたチャットで選べます。</li>
+  <li><strong>文だけで始める</strong>: 人の文と AI の答えだけを引き継ぎます。「閲覧のみ」のチャットは、いつもこちらです。</li>
+</ul>
+  </div>
+</div>
+<ul>
+  <li>新しいチャットは、あなたの devbox で、あなたの AI の契約と使用量で動きます。操作の前に確認するモードで始まります。</li>
+  <li>持ち主には、だれが分岐したかと、どこまで引き継いだかが知らされます。</li>
+  <li>引き継いだ会話は、あなたの AI のアカウントに送られます。会社や学校の契約では、管理者が読めることがあります。</li>
+  <li>写しは、後で共有が解除されても残ります。共有する側は、読まれて困るものが会話に入っていないか、共有する前に確かめてください。</li>
+</ul>
+<p>「…」に出ないチャットは、分岐できません(devbox の外のチャット、Codex のチャットなど)。</p>
+
+<h2 id="screen">10. 裏で動く・画面あり</h2>
+<p>devbox の Claude と Codex は、はじめは<strong>裏で動きます</strong>。端末の画面は出さず、チャットだけでやり取りします。普段はこれで十分です。</p>
+<div class="shot">
+  <figure><img src="img/03-screen.png" alt="画面ありのチャット。上半分に端末の画面、下にキーの列" width="390" height="844" loading="lazy"><figcaption>画面ありのチャットで、端末の画面を開いたところ</figcaption></figure>
+  <div class="side">
+<p>AI の道具がもともと持っている画面を使いたいときは、<strong>画面あり</strong>に変えられます。</p>
+<ul>
+  <li><strong>画面を着ける</strong>: ☰ の <strong>画面を着ける</strong>。同じ会話の続きになります。</li>
+  <li><strong>画面を見る</strong>: 上の画面の印を押します。もう一度押すと閉じます。</li>
+  <li><strong>画面を外す</strong>: ☰ の <strong>画面を外す</strong>。</li>
+</ul>
+<p>Shell のチャットも、画面ありと同じように使えます。</p>
+  </div>
+</div>
+<div class="shot">
+  <figure><img src="img/06-ctrl.png" alt="Ctrl を押して、英数字のキーが出たところ" width="390" height="844" loading="lazy"><figcaption>Ctrl を押したところ。続けて c を押すと Ctrl+C</figcaption></figure>
+  <div class="side">
+<p>画面ありのチャットと Shell では、入力欄の上にキーの列が出ます。スマホでも、キーボードにないキーを送れます。</p>
+<ul>
+  <li><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Tab</kbd> <kbd>Esc</kbd> などは、押すとすぐ送られます。列は横に動かせます。</li>
+  <li><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> は、次に押すキーと組み合わせて送られます。</li>
+  <li>メニューが出たら、<kbd>↑</kbd> <kbd>↓</kbd> で選び、入力欄を空のまま ↑ の丸いボタンを押すと決まります。</li>
+  <li><strong>送る</strong> は、Enter を付けずに文字だけを送ります。</li>
+</ul>
+  </div>
+</div>
+
+<h2 id="voice">11. 声と通知</h2>
+<ul>
+  <li><strong>声で使う</strong>: チャットの上のマイクの印から <strong>音声モード</strong>をオンにすると、話して頼み、返事を声で聞けます。Chrome か Edge で使ってください。声の種類や速さは、設定の「表示など」で変えられます。</li>
+  <li><strong>通知を受け取る</strong>: 設定の「表示など」で <strong>この端末に通知する</strong> をオンにします。あなたの番になると、その端末に知らせます。端末ごとに設定します。</li>
 </ul>
 
-<!-- ===================================================================== -->
-<h2 id="share">4. 他の人と共有する</h2>
-<div class="shot">
-  <figure><img src="img/09-share.png" alt="チャットの ⋯ のメニュー。ほかのセッションとつなぐ・会話ログを保存・Email へ移す・窓口に送るのボタン、閲覧のみの説明、相手(全員)と種類(閲覧のみ)の選択欄と「共有する」ボタン"><figcaption>チャットの ⋯ で開くメニュー。下の段が共有。初めは「全員・閲覧のみ」</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li>チャット画面の右上の <strong>⋯</strong> を押し、下の段で相手と種類を選んで <strong>共有する</strong>。初めは <strong>全員・閲覧のみ</strong> になっています。</li>
-      <li><strong>閲覧のみ</strong>: 相手にはチャットのログだけが見えます。画面パネル・送信・停止はできません。<strong>全員</strong> はこのサーバーの AI座 の全ユーザーです。</li>
-      <li><strong>共同作業</strong>: 「ユーザーを指定」で名前を入れたときだけ選べます。相手もメッセージの送信・キー入力・停止ができます。ホストのセッションを共同作業で共有すると、相手はあなたの権限でコマンドを実行できます。</li>
-      <li>ルートのセッションは閲覧のみでしか共有できません。mailbox のセッションは、<strong>名前を指定した相手にだけ</strong>共有できます(「全員」には出せません)。閲覧のみならチャットのログだけ、共同作業なら送信・停止までできます。外へ送る許可のカードに答えられるのは、あなただけです。</li>
-      <li>やめるときは、パネルに並んだ相手の <strong>解除</strong> を押します。</li>
-    </ul>
-  </div>
-</div>
-<div class="shot">
-  <figure><img src="img/10-shared.png" alt="仕事の一番下の「共有ログ」を開いたところ。持ち主ごとのフォルダ(v)があり、その中に閲覧のみのセッション"><figcaption>人から共有されたセッションは「🧑‍🤝‍🧑 共有ログ」に入る</figcaption></figure>
-  <div class="side">
-    <p>人から共有されたセッションは、一番下の <strong>🧑‍🤝‍🧑 共有ログを開く</strong> に入ります(アーカイブと同じく、初めは閉じています)。開くと持ち主ごとのフォルダ(📁)が並び、フォルダを開くとその人のセッションが出ます。閲覧のみのセッションを開くと入力欄は出ず、上に「〇〇さんの共有ログ(閲覧のみ)」と出ます。</p>
-  </div>
-</div>
-
-<p>フォルダごと共有することもできます(<a href="advanced.html#folders">発展編</a>)。</p>
-
-<!-- ===================================================================== -->
-<h2 id="keys">5. キー入力</h2>
-
-<h3>送信と実行</h3>
+<h2 id="faq">12. 困ったとき</h2>
 <div class="scroll"><table>
-  <tr><th>ボタン</th><th>送るもの</th><th>使うとき</th></tr>
-  <tr><td><strong>実行</strong></td><td>文字 + Enter。入力欄が空なら Enter だけ</td><td>普段の指示。選択メニューで今の項目に決めたいときは、空のまま実行</td></tr>
-  <tr><td><strong>送信</strong></td><td>文字だけ(Enter なし)</td><td>メニューが出ている最中に文字を入れたいとき、コマンドを途中まで打って Tab 補完したいとき</td></tr>
+  <tr><th>困ったこと</th><th>すること</th></tr>
+  <tr><td>AI座 にログインできない</td><td>許可された Google アカウントを選んでいるか確かめる。だめなら管理者に聞く(<a href="#account">1章</a>)</td></tr>
+  <tr><td>AI が返事をしない</td><td>設定で devbox が「未ログイン」になっていないか見る(<a href="#login">2章</a>)。質問のカードに答えていないだけのこともある</td></tr>
+  <tr><td>AI の作業を止めたい</td><td>■ を押す。チャットごと止めるなら、名前の左の緑の点を押す</td></tr>
+  <tr><td>「上限」と出て止まった</td><td>AI の使用量の上限です。上限が明けると、AI座 が続きを頼みます</td></tr>
+  <tr><td>チャットが見つからない</td><td><strong>探す</strong> で名前か中身を探す。フォルダや枝、アーカイブの中も見る</td></tr>
+  <tr><td>画面が古いまま</td><td>ページを読み直す。ホーム画面に追加したものは、一度閉じて開き直す</td></tr>
+  <tr><td>表示の言葉や明るさを変えたい</td><td>設定の「表示など」</td></tr>
+  <tr><td>不具合や要望を伝えたい</td><td>管理者に伝える。窓口のあるサーバーでは、チャットの ☰ の <strong>窓口</strong> から送れる</td></tr>
 </table></div>
+<p>整理のしかた、devbox の外での作業、パスキーなどは<a href="advanced.html">発展編</a>にあります。</p>
 
-<h3>キーの列(ソフトキーボード)</h3>
-<div class="shot">
-  <figure><img src="img/05-menu-down.png" alt="画面パネルに Claude のモデル選択メニューが出ていて、カーソル記号が2番目の項目にある"><figcaption><code>/model</code> のメニューで <kbd>↓</kbd> を押したところ。❯ が動いたのは画面パネルでだけ見えます</figcaption></figure>
-  <figure><img src="img/06-ctrl.png" alt="Ctrl を押して青くなり、英数字のキーが並んだ状態"><figcaption><kbd>Ctrl</kbd> を押すと英数字が並びます。続けて <kbd>c</kbd> で Ctrl+C</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>Tab</kbd> <kbd>⇧Tab</kbd> <kbd>Esc</kbd> <kbd>⏎</kbd>(Enter)<kbd>⌫</kbd> <kbd>Del</kbd> <kbd>🏡</kbd>(Home)<kbd>End</kbd> <kbd>PgU</kbd> <kbd>PgD</kbd> <kbd>Spc</kbd> はタップするとすぐ送られます。</li>
-      <li><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Alt</kbd> は<strong>押しっぱなし扱い</strong>です。タップすると色が付き、次に押したキーと組み合わせて送られ、元に戻ります。Ctrl を押すと英数字のキーが現れます。</li>
-    </ul>
-    <h3>よく使う組み合わせ</h3>
-    <table>
-      <tr><th>したいこと</th><th>押すキー</th></tr>
-      <tr><td>Claude の作業を止める</td><td><kbd>Esc</kbd></td></tr>
-      <tr><td>シェルのコマンドを中断</td><td><kbd>Ctrl</kbd> → <kbd>c</kbd></td></tr>
-      <tr><td>メニューの項目を選ぶ</td><td><kbd>↑</kbd> <kbd>↓</kbd> で動かし <kbd>⏎</kbd>(または空のまま <strong>実行</strong>)</td></tr>
-      <tr><td>メニューを閉じる</td><td><kbd>Esc</kbd></td></tr>
-      <tr><td>Claude のモード(権限確認・計画モード)を切り替える</td><td><kbd>⇧Tab</kbd></td></tr>
-      <tr><td>前に送った指示を呼び出す</td><td><kbd>↑</kbd></td></tr>
-    </table>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="screen-vs-chat">6. ターミナル画面とチャットの関係</h2>
-
-<p>サーバー上では、Claude やシェルは<strong>本物のターミナルの中</strong>で動いています。AI座 はその様子を2つの形で見せます。</p>
-
-<div class="diagram" role="img" aria-label="ターミナルの中身は、チャットには記録として追記され、画面パネルにはそのままの姿で映る">
-<svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg" font-size="13">
-  <defs><marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker></defs>
-  <text x="24" y="28" font-size="15" font-weight="600">ターミナルの中身が、2つの形で見える</text>
-  <rect class="acc" x="24" y="88" width="210" height="96" rx="8"/>
-  <text x="129" y="122" text-anchor="middle" font-weight="600">サーバー上のターミナル</text>
-  <text x="129" y="146" text-anchor="middle" class="q" font-size="12">Claude Code やシェルが</text>
-  <text x="129" y="164" text-anchor="middle" class="q" font-size="12">実際に動いている場所</text>
-  <rect class="box" x="436" y="52" width="300" height="72" rx="8"/>
-  <text x="586" y="80" text-anchor="middle" font-weight="600">チャット(吹き出し)</text>
-  <text x="586" y="104" text-anchor="middle" class="q" font-size="12">出力を順に書き足す記録。後から読み返せる</text>
-  <rect class="box" x="436" y="150" width="300" height="72" rx="8"/>
-  <text x="586" y="178" text-anchor="middle" font-weight="600">画面パネル(🖥️)</text>
-  <text x="586" y="202" text-anchor="middle" class="q" font-size="12">今の画面そのもの。メニューのカーソルも見える</text>
-  <path class="ln" d="M234 120 C 330 120, 330 88, 434 88" marker-end="url(#ar1)"/>
-  <path class="ln" d="M234 156 C 330 156, 330 186, 434 186" marker-end="url(#ar1)"/>
-  <text x="334" y="96" text-anchor="middle" class="q" font-size="12">新しく出た行</text>
-  <text x="334" y="196" text-anchor="middle" class="q" font-size="12">0.3秒ごとの画面</text>
-  <text x="129" y="226" text-anchor="middle" class="q" font-size="12">キーの列と入力欄から操作が届く</text>
-</svg>
-</div>
-
-<div class="shot">
-  <figure><img src="img/03-screen.png" alt="画面パネルを開いたチャット画面。上半分が等幅のターミナル画面、下半分がチャットの吹き出し"><figcaption>🖥️ を押すと上に画面パネルが開く。下はいつものチャット</figcaption></figure>
-  <div class="side">
-    <ul>
-      <li><strong>チャット</strong>は記録です。新しく出た出力が吹き出しとして順に積み重なり、あとで読み返したり、⋯ の中の 💾 で保存したりできます。</li>
-      <li><strong>画面パネル</strong>は今の画面そのものです。選択メニューの ❯ が動く、進み具合の表示が変わる、といった「その場での書き換え」はチャットには出ないので、画面パネルで見ます。</li>
-      <li>キーは両方に効きます。メニューが出たら画面パネルを開いて、キーの列で操作してください。</li>
-      <li>画面パネルをいちばん上までスクロールすると、過去に消えていった画面を遡れます。左上の「● ライブに戻る」で今の画面に戻ります。</li>
-      <li>右上の 🤖 は、Claude が裏で動かしているサブエージェントの様子です。</li>
-    </ul>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<h2 id="faq">7. 困ったとき</h2>
-<div class="scroll"><table>
-  <tr><th>症状</th><th>対処</th></tr>
-  <tr><td>AI座 にログインできない</td><td>許可されたドメインのアカウントを選んでいるか確認。管理者が作ったアカウントなら、SSH で <code>aiza-set-email</code> を実行(<a href="#account">1章</a>)</td></tr>
-  <tr><td>SSH が繋がらない・時間切れになる・知らないホストの鍵を聞かれる</td><td>SSH が内側のネットワークからだけのサーバーかもしれません。管理者が案内する方法で内側に入ってから SSH する(<a href="#account">1章</a>)。外から繋いで違う鍵を保存してしまったら、<code>ssh-keygen -R &lt;サーバー&gt;</code> で消す</td></tr>
-  <tr><td>Claude が何も返さない・ログインを求められる</td><td>設定画面で、その場所の行が「未ログイン」(黄色)になっていないか確認してログイン(<a href="#login">3章</a>)。ログインしたのに動かないときは、カードの見出しの横の ⟳ で取り直し、別のアカウントになっていないかも見る</td></tr>
-  <tr><td>チャットが止まって見える</td><td>🖥️ で画面パネルを開く。メニューや確認の質問で止まっていることが多いので、キーの列で答える</td></tr>
-  <tr><td>実行したのに Claude が動かない(入力欄に文が残っている)</td><td>AI座 が数秒で気づいてチャットに ⚠ を出し、30秒ごとに Enter を送り直します。受け付けられると「受け付けました」と出ます。急ぐときは、文字を入れずに <strong>実行</strong> を押しても同じです</td></tr>
-  <tr><td>画面を英語や中国語にしたい</td><td>設定のタブの「表示」で選ぶ(<a href="advanced.html#settings">発展編</a>)</td></tr>
-  <tr><td>キーを押しても反応が見えない</td><td>チャットにはその場の書き換えが出ないため。画面パネルで確認する(<a href="#screen-vs-chat">6章</a>)</td></tr>
-  <tr><td>mailbox やホストのセッションが「解錠」を求めて進まない</td><td>パスキーを登録したか、その端末で登録したかを確認(<a href="advanced.html#passkey">発展編</a>)。施錠中の帯が出ていればタップ</td></tr>
-  <tr><td>Claude の作業を止めたい</td><td><kbd>Esc</kbd>。セッションごと止めるなら、名前の左の緑の ● をタップして停止(会話は保存され、灰色の ● のタップで続きから再開できます)</td></tr>
-  <tr><td>画面が古いまま</td><td>ページを再読み込みする(ホーム画面に追加したアプリなら、一度閉じて開き直す)</td></tr>
-  <tr><td>セッションがどこにあるか分からない</td><td>フォルダや仕事の木の枝の下かもしれません。📁 の行をタップして開く。止まったものは「止まったセッションも」で出ます。アーカイブした覚えがあれば、一番下の「🗄 アーカイブを開く」(<a href="advanced.html#folders">発展編</a>)</td></tr>
-  <tr><td>それでも分からない</td><td>管理者に相談</td></tr>
-</table></div>
-
-<footer>AI座 チュートリアル 基本編 · 2026-11-27 · 画面写真はスマホ幅で撮影。ユーザー名・マシン名などは置き換えたもの、または模擬のデータを載せた同じ画面で撮ったもの</footer>
+<footer>AI座 チュートリアル 基本編 · 2026-12-26 · 画面写真はスマホの幅で、仮のデータを使って撮ったもの</footer>
 </div>
 </body>
 </html>

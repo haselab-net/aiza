@@ -28,13 +28,24 @@ payload=$(cat 2>/dev/null)
 if [ -z "${AIZA_TALKTO_ID:-}" ]; then
     exit 0
 fi
-if [ "$mode" = start ]; then
+# AIZA_RULE_SYS: aiza passed the rule as --append-system-prompt (the machine's "rule_flag", 2026-12-07)
+if [ "$mode" = start ] && [ -z "${AIZA_RULE_SYS:-}" ]; then
     cat <<'AIZA_RULE_END'
 @RULE@
 AIZA_RULE_END
 fi
-case "$mode" in start|event) ;; *) exit 0 ;; esac
 case "$AIZA_TALKTO_ID" in *[!A-Za-z0-9_-]*|'') exit 0 ;; esac
+# UserPromptSubmit (2026-12-04): aiza's note for this session's AI, printed once (枝分けの促し)
+if [ "$mode" = prompt ]; then
+    n="$HOME/.aiza-talkto/$AIZA_TALKTO_ID.note"
+    if [ -f "$n" ] && [ ! -L "$n" ]; then
+        t=$(head -c 2000 "$n" 2>/dev/null)
+        case "$t" in "[AI座 より。利用者には見えていません]"*) printf '%s\n' "$t" ;; esac   # only aiza's own words
+        rm -f "$n" 2>/dev/null
+    fi
+    exit 0
+fi
+case "$mode" in start|event) ;; *) exit 0 ;; esac
 d="$HOME/.aiza-talkto"
 mkdir -p "$d" 2>/dev/null || exit 0
 pane=0

@@ -5,10 +5,14 @@ Description=Per-user aiza backend for %i (AF_UNIX socket, mobile AI control pane
 Type=simple
 User=%i
 # Shared SSH ControlMaster socket dir for the ssh:<machine> locations (see
-# the deployment notes) -- 1777 like /tmp because every aiza-backend@
-# <user> (a different Unix user each) needs to create its own socket here.
+# the deployment notes) -- root 0755; each aiza-backend@<user> gets its own
+# folder below it (made here, as root, before the backend starts).
 # "+" runs this one line as root regardless of User= above.
-ExecStartPre=+/usr/bin/install -d -m 1777 -o root -g root /run/aiza-ssh-mux
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /run/aiza-ssh-mux
+# One folder per user for ssh sockets (漏洩対策 audit 2026-12-10): only root can make entries in the
+# parent, so nobody can plant a socket for another user. The backend checks it with lstat and runs
+# ssh without sockets when it is not its own 0700 folder.
+ExecStartPre=+/usr/bin/install -d -m 0700 -o %i -g %i /run/aiza-ssh-mux/%i
 # /run/aiza-backend/ (the deployment notes -- see aiza-backend's own
 # BACKEND_SOCKET_PATH comment for why a loopback TCP port became this)
 # holds every user's aiza-backend AF_UNIX socket AND

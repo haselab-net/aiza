@@ -1,0 +1,9 @@
+[Unit]
+Description=aiza public demo: rooms used for long, every 15 min (aiza-demo-notify)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

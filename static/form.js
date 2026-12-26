@@ -9,6 +9,8 @@
 // app.js 2026-11-24 as it was; the indentation is app.js's.
 "use strict";
 
+  const { ICON: formIcon, ic: formIc } = window.aizaIcons;
+
   // If the same index.html/app.js is ever served identically from more than
   // one host, which server a tab/PWA icon (and the machine selector's
   // "local" entry, see MACHINE_LABELS) belongs to has to come from the
@@ -17,8 +19,7 @@
   // file diff.
   const SHORT_HOSTNAME = location.hostname.split(".")[0];
   document.title = `${t("common.ai_za")} (${SHORT_HOSTNAME})`;
-  // What to run x where (2026-11-14, the user: Claude/Codex/Shell と
-  // Email/Dev/ホスト/ルート の全部の組み合わせ). These two pick #preset's value
+  // What to run x where (2026-11-14, the user). These two pick #preset's value
   // (KIND_PLACE); everything else keeps reading #preset. The combinations
   // with no preset of their own (claude-host, codex-mail, ...) are the place's
   // shell with the program typed in (aiza-backend LAUNCH_PRESETS).
@@ -30,6 +31,8 @@
     // Mailbox Codex is enabled only after the backend reports its guards ready.
     codex: { dev: "codex-tui", mail: "codex-mail", host: "codex-host", root: "codex-root" },
     shell: { dev: "shell", mail: "mail-shell", host: "host-shell", root: "root-shell" },
+    // the Claude Agent SDK, one turn per message in the devbox (the public demo's AI, 2026-11-29 here too)
+    agent: { dev: "agent" },
   };
   // Who may start a tree's session on the host / as root (applyCapabilities):
   // the same people the new-session form offers those places to.
@@ -41,17 +44,38 @@
   const skipRowEl = document.getElementById("skip-row");
   const skipLabelEl = document.getElementById("skip-label");
   // The preset for 何で × どこで; on an ssh machine (ssh:<m>) Claude or Shell.
+  let windowsCodex = [];
   function presetOf(kind, place) {
+    if (kind === "codex" && place.startsWith("ssh:") && windowsCodex.includes(place.slice(4)))
+      return "codex-win-" + place.slice(4);
     if (place.startsWith("ssh:")) return kind === "claude" ? `claude-tui-${place.slice(4)}` : kind === "shell" ? `shell-${place.slice(4)}` : null;
     return (KIND_PLACE[kind] || {})[place] || null;
+  }
+  // The values of this host's presets (from the snapshot; empty before the capabilities).
+  let localPresetSet = null, localPresetSetOf = null;
+  function localPresets() {
+    if (localPresetSetOf !== localPresetOptionsHtml) {
+      const tpl = document.createElement("select");
+      tpl.innerHTML = localPresetOptionsHtml || "";
+      localPresetSet = new Set([...tpl.options].map((o) => o.value));
+      localPresetSetOf = localPresetOptionsHtml;
+    }
+    return localPresetSet;
   }
   function presetFromKindPlace() {
     // The backend must offer the exact combination, including mailbox guards.
     // (An ssh machine other than the one the form is on: its presets are
     // made when it is picked, so only 何で decides there.)
+    // This host's places stay choosable while the form is on an ssh machine
+    // (2026-11-29, the user): their
+    // presets are this host's own (localPresetOptionsHtml); picking one goes
+    // back to this host (placeEl's change: selectMachine("local")).
     for (const o of placeEl.options) {
       const p = presetOf(kindEl.value, o.value);
-      o.disabled = !p || (!presetEl.querySelector(`option[value="${p}"]`) && !(o.value.startsWith("ssh:") && o.value !== `ssh:${currentMachine}`));
+      const ssh = o.value.startsWith("ssh:");
+      o.disabled = !p || (!presetEl.querySelector(`option[value="${p}"]`)
+        && !(ssh && o.value !== `ssh:${currentMachine}`)
+        && !(!ssh && currentMachine !== "local" && localPresets().has(p)));
     }
     if (placeEl.selectedOptions[0] && placeEl.selectedOptions[0].disabled) {
       const ok = [...placeEl.options].find((o) => !o.disabled);
@@ -73,15 +97,11 @@
   const sshCwdNewBtn = document.getElementById("ssh-cwd-new");
   const sshCwdChildEl = document.getElementById("ssh-cwd-child");
   const sshResumeEl = document.getElementById("ssh-resume");
-  // 🐚/🪟 toggle on the #ssh-resume row (the deployment notes): 🐚 runs the new
-  // session in the Windows machine's sshd session 0 (no desktop), 🪟 in the
-  // logged-on user's desktop session 1, via that machine's desktop variant
-  // (GET /capabilities' ssh_desktop, {base: variant}). One row in the
-  // machine picker per machine either way. Two copies of the button: one on
-  // the Claude preset's #ssh-resume row, one in #ssh-shell-opts for "Shell"
-  // (which has no such row) -- both show and flip the same desktopMode.
-  const desktopToggleEls = document.querySelectorAll(".desktop-toggle");
-  const sshShellOptsEl = document.getElementById("ssh-shell-opts");
+  // The background choice uses the machine's SSH session. The screen choice
+  // uses its desktop variant (the deployment notes).
+  const startModeEl = document.getElementById("start-mode");
+  const desktopModeEl = document.getElementById("start-mode-desktop");
+  const backgroundModeEl = document.getElementById("start-mode-background");
   const shellCwdOptsEl = document.getElementById("shell-cwd-opts");
   const shellCwdCrumbEl = document.getElementById("shell-cwd-crumb");
   const shellCwdUpBtn = document.getElementById("shell-cwd-up");
@@ -100,13 +120,16 @@
   let mailboxLabel = "mailbox";
   let hasMailbox = false;
   let hasMailboxCodex = false;
+  let hasMailboxChat = false;     // the Email box's 会話だけ can start on this host (caps.mailbox.chat)
 
 
   // Presets driven headlessly through a request/response API (no real
   // terminal underneath) instead of a raw tmux pane -- see aiza-backend's
   // own HEADLESS_PRESETS. These have no notion of "keys" or intermediate
   // TUI redraws.
-  const HEADLESS_PRESETS = ["claude"];
+  // The agent too (the Claude Agent SDK, one turn per message; the public demo's and, since 2026-11-29, here):
+  // without it the page waited for a pane it never has and sent nothing to an ended one.
+  const HEADLESS_PRESETS = ["claude", "agent", "ask"];
 
   // Each preset's own current position, independently -- switching the
   // preset dropdown between e.g. "host-shell" and "root-shell" must not
@@ -124,9 +147,12 @@
   // whenever the machine selector changes (applyMachineFilter) so switching
   // machines never carries over a path from a different one.
   let currentSshCwd = "";
+  // {machine, home}: a Linux machine with the user's own account (caps.ssh_machines_folders) has no drives;
+  // "" is the home there.
+  let sshOwn = null;
+  const sshOwnHere = () => (sshOwn && sshOwn.machine === currentMachine ? sshOwn : null);
   // {base machine: desktop variant} and its inverse, from GET /capabilities'
-  // ssh_desktop; desktopMode is the 🐚(false)/🪟(true) toggle's state, reset
-  // to 🐚 whenever the machine changes.
+  // ssh_desktop. The launch mode returns to background when the machine changes.
   let sshDesktop = {};
   let desktopBase = {};
   let desktopMode = false;
@@ -147,12 +173,14 @@
   // the archive and shared sections -- is list.js's; taskSeq is todo.js's.)
   // ✓/💤/⏰ set from this page (the deployment notes): a list refresh that started
   // before the change came back must not put the old state back (2026-11-10,
-  // the user: 済みにしたら一度消えて、また出て、その後消えた).
+  // the user).
   const taskLocal = new Map();
   // A fixed "このホスト" label was ambiguous whenever more than one host
   // shares this same static file -- the actual hostname (2026-08-17, at
   // the user's request) says which one without guessing.
   const MACHINE_LABELS = { local: SHORT_HOSTNAME };
+  // A machine's name to show; a home PC's own name is known only while the passkey window is open.
+  ui.machineLabel = (m) => MACHINE_LABELS[m] || (ui.isHomeMachine(m) ? t("home_pc.numbered", { n: m.slice(4) }) : m);
   const machineSelectEl = document.getElementById("machine-select");
   // Snapshot of the local preset <option>s (including "root-shell" if this
   // user has it), taken once in applyCapabilities() after they're all in
@@ -164,6 +192,7 @@
   // "ssh:<machine>" for a GPU machine -- so this is the one place that needs
   // to know that scheme to answer "which machine is this session's".
   function sessionMachine(meta) {
+    if (String(meta.preset || "").startsWith("codex-win-")) return meta.preset.slice(10);
     const loc = meta.tmux_location || "";
     if (!loc.startsWith("ssh:")) return "local";
     const m = loc.slice(4);
@@ -171,12 +200,13 @@
     // (the deployment notes) -- screenBadge below tells the two kinds apart.
     return desktopBase[m] || m;
   }
+  ui.sessionMachine = sessionMachine;
 
 
   // The list view's own location.hash: "" for this host, "machine=<name>"
   // for any other, so a reload (or a shared link) comes back to the same
   // machine's list instead of always this host's (2026-10-04, at the
-  // user's request: "マシンを選んでもurlのハッシュ部分が変わらない").
+  // user's request).
   function listHash() {
     return currentMachine === "local" ? "" : `machine=${encodeURIComponent(currentMachine)}`;
   }
@@ -213,28 +243,15 @@
     if (!boardMachines.has(m) || [...machineSelectEl.options].some((o) => o.value === m)) return;
     const opt = document.createElement("option");
     opt.value = m;
-    opt.textContent = "🪟 " + m;
+    opt.textContent = m;
     opt.dataset.board = "1";
     machineSelectEl.insertBefore(opt, [...machineSelectEl.options].find((o) => o.value === "auth") || null);
   }
-  // From the blackboard: that machine's sessions.
-  function openBoardMachine(m) {
-    closeBoard();
-    if (chatNow.id) chatNow.close();
-    if (m !== "auth") syncBoardMachineOption(m);
-    machineSelectEl.value = m;
-    applyMachineFilter();
-  }
-  // The header shows the machine being looked at as a button that opens
-  // the machine panel (the <select> stays, hidden, as the state).
-  const machineBtnEl = document.getElementById("machine-btn");
-  function updateMachineBtn() {
-    const v = machineSelectEl.value;
-    const o = [...machineSelectEl.options].find((x) => x.value === v);
-    // The machines' panel (blackboard) at the bottom of 仕事's tree (段4): its name only.
-    machineBtnEl.textContent = "🖥 " + t("common.machines");
-  }
-  machineBtnEl.addEventListener("click", () => openBoard());
+  // From the blackboard: that machine's chats, 探す's 状態 narrowed to it (search.js).
+  // A jump (the deployment notes): stacked, Back returns to where it was opened.
+  ui.machineHref = (m) => `${window.aizaBase}/work/search${location.search}#machine=${encodeURIComponent(m)}`;
+  // The machines (blackboard) are in 📊 利用 now (2026-12-16), not a row of the list: nothing to show here.
+  function updateMachineBtn() {}
 
   // Shows currentMachine in the <select> once it exists; a machine that is
   // not offered (unreachable right now, or gone) falls back to this host.
@@ -245,8 +262,7 @@
       setMachine("local");
       rebuildPresetOptions();
     }
-    // The header names the page being shown (2026-11-23, the user: 設定から
-    // ログインしたあと、左上が「設定」からこのホストの名前に切り替わるのに画面が設定のまま).
+    // The header names the page being shown (2026-11-23, the user).
     machineSelectEl.value = pageNow() === "auth" ? "auth" : currentMachine;
     updateMachineBtn();
   }
@@ -255,15 +271,15 @@
   // desktop variant (the deployment notes), so desktop and no-desktop sessions
   // are distinguishable at a glance; "" everywhere else.
 
-  // The kind of session as an icon before its name (2026-11-05, the user:
-  // "セッションのタイプをセッション名の前にアイコンで。メールボックスは新着一覧の
-  // メールと同じ物、devbox:🛠️ root:🔒。文字での表示はなくして"): 📫 the Email box
+  // The kind of session as an icon before its name (2026-11-05, the user): 📫 the Email box
   // (the mail icon of the Email box's own pages), 🛠️ devbox, 🔒 root, 🏠 the host itself,
   // 💻 an ssh machine.
   const PLACE_ICON = { mail: "📫", root: "🔒", host: "🏠", ssh: "💻", dev: "🛠️" };
   function typeIcon(meta) {
     const k = sessionKind(meta);
-    let icon = PLACE_ICON[k.place];
+    // A marked group's icon (meta.origin_icon, an extension's: 2026-12-01, the
+    // user), not one the user started.
+    let icon = meta.origin_icon || PLACE_ICON[k.place];
     // 📦: moved out of ~/sandhome when the host-only store came in
     // (the deployment notes); its record was in a tree a container could write.
     if (meta.migrated && !k.root) icon += "📦";
@@ -293,7 +309,8 @@
       if (placeEl.value.startsWith("ssh:")) placeEl.value = "dev";
     } else {
       presetEl.textContent = "";
-      for (const [value, label] of [[`claude-tui-${currentMachine}`, "Claude"], [`shell-${currentMachine}`, "Shell"]]) {
+      for (const [value, label] of [[`claude-tui-${currentMachine}`, "Claude"], [`shell-${currentMachine}`, "Shell"],
+        ...(windowsCodex.includes(currentMachine) ? [[`codex-win-${currentMachine}`, "Codex"]] : [])]) {
         const o = document.createElement("option");
         o.value = value;
         o.textContent = label;
@@ -314,7 +331,7 @@
     syncBoardMachineOption(currentMachine);
     updateMachineBtn();
     currentSshCwd = ""; // a path on the previous machine means nothing on this one
-    desktopMode = false; // 🐚 is the default on every machine
+    desktopMode = false;
     if (pageNow() === "auth") {
       // Was viewing the auth page -- picking any real machine here is now
       // the only way to leave it (no back button there
@@ -324,7 +341,6 @@
     setHash(listHash());
     rebuildPresetOptions();
     await refreshSessions();
-    await refreshTmuxSessions();
   }
 
   // "Claude 認証" is its own page (view-auth) rather than part of the session
@@ -353,7 +369,8 @@
   // themselves regardless.
   async function applyCapabilities() {
     let caps = await api("/capabilities").catch(() => ({}));
-    document.getElementById("login-list-row").hidden = !caps.login_list;
+    document.getElementById("login-list-row").hidden = !caps.login_list || !!caps.demo;
+    if (caps.research === false) document.querySelector('[data-fold="research"]').hidden = true;
     if (caps.demo) {
       // A public demo's room (the deployment notes): only the AI the demo offers,
       // in one's own box (the backend refuses the rest as well). The rest
@@ -364,16 +381,16 @@
       kindEl.replaceChildren(...opts());
       presetEl.replaceChildren(...opts());
       for (const o of [...placeEl.options]) if (o.value !== "dev") o.remove();
-      const logins = document.getElementById("auth-rows");
-      if (logins && logins.closest(".set-card")) logins.closest(".set-card").hidden = true;
+      document.querySelectorAll('[data-fold="claude-login"], [data-fold="codex-login"], [data-fold="research"]')
+        .forEach((card) => { card.hidden = true; });
       // Nothing else to offer, whatever the answer said.
       caps = { ...caps, root_shell: false, unlock: null, login_list: false, mailbox: null,
-               ssh_machines: [], ssh_machines_drives: [], ssh_desktop: {}, board: false };
+               ssh_machines: [], ssh_machines_drives: [], ssh_machines_folders: [], ssh_desktop: {}, board: false };
       // The room's owner: the door's own page (invite, send someone out).
       fetch(window.aizaBase + "/agents/demo/room").then((r) => (r.ok ? r.json() : null)).then((room) => {
         if (!room || !room.door || document.getElementById("demo-room-card")) return;
         const card = document.createElement("section");
-        card.className = "set-card";
+        card.className = "set-card card";
         card.id = "demo-room-card";
         const h = document.createElement("h3");
         h.textContent = t("form.demo_room");
@@ -419,7 +436,7 @@
       placeEl.appendChild(placeOpt);
       // Same gate as the preset option above: the root Claude-auth row is
       // only ever useful to a user who can reach the root tmux server at all.
-      setAuth({ root: true });
+      allowRootAuth();
     }
     // The second-sandbox preset (aiza-backend's MAILBOX): a Claude Code TUI
     // in a sandbox container separate from devbox-<user>, for material that
@@ -428,9 +445,11 @@
     // caps.mailbox as null and never shows the option. The label comes from
     // that host's own config file, not from here.
     if (caps.mailbox && caps.mailbox.label) {
+      allowMailAuth();          // 設定: the 新着まとめ's Claude login (settings.js)
       mailboxLabel = caps.mailbox.label;
       hasMailbox = true;
       hasMailboxCodex = caps.mailbox.codex === true;
+      hasMailboxChat = caps.mailbox.chat === true;
       const opt = document.createElement("option");
       opt.value = "mail-tui";
       opt.textContent = caps.mailbox.label;
@@ -455,7 +474,9 @@
     localPresetOptionsHtml = presetEl.innerHTML;
     presetFromKindPlace();
 
-    sshCwdMachines = caps.ssh_machines_drives || [];
+    windowsCodex = caps.windows_codex || [];
+    if (caps.windows_codex_login) allowWindowsAuth();
+    sshCwdMachines = [...(caps.ssh_machines_drives || []), ...(caps.ssh_machines_folders || [])];
     sshDesktop = caps.ssh_desktop || {};
     desktopBase = {};
     for (const [base, variant] of Object.entries(sshDesktop)) desktopBase[variant] = base;
@@ -486,7 +507,7 @@
     knownMachines = new Set([...(caps.ssh_machines || []), ...boardMachines]);
     for (const machine of caps.ssh_machines || []) {
       MACHINE_LABELS[machine] = machine;
-      addSshAuthRow(machine);
+      addSshAuthRow(machine, (caps.ssh_keyshare || []).includes(machine));
       if (boardMachines.has(machine)) continue;
       const opt = document.createElement("option");
       opt.value = machine;
@@ -498,15 +519,48 @@
     // "設定" (2026-08-18) once that page grew a second, unrelated concern
     // (Kill Chrome) -- see index.html's comment on #auth-header.
     // The blackboard of the Windows machines (the deployment notes): an entry
-    // here instead of its own 📋 in the header (2026-11-09, the user: the
-    // header was full again).
+    // here instead of its own 📋 in the header (2026-11-09, the user).
     const authOpt = document.createElement("option");
     authOpt.value = "auth";
     authOpt.textContent = t("common.settings");
     machineSelectEl.appendChild(authOpt);
+    applyHomes(caps);
     machineSelectEl.addEventListener("change", applyMachineFilter);
     updateMachineBtn();
   }
+
+  // This user's own PCs at home (the deployment notes), beside the ssh machines: in どこで and the machine menu.
+  // Again whenever a registration began or ended (homepc.js), so it puts its own entries in place of the old.
+  function applyHomes(caps) {
+    const homes = caps.home_machines || [], picked = placeEl.value;
+    for (const o of [...placeEl.querySelectorAll("optgroup.home"), ...machineSelectEl.querySelectorAll("option[data-home]")]) o.remove();
+    sshCwdMachines = [...sshCwdMachines.filter((m) => !ui.isHomeMachine(m)), ...homes.filter((h) => h.drives).map((h) => h.machine)];
+    knownMachines = new Set([...[...knownMachines].filter((m) => !ui.isHomeMachine(m)), ...homes.map((h) => h.machine)]);
+    const g = document.createElement("optgroup");
+    g.className = "home";
+    g.label = t("home_pc.title");
+    for (const h of homes) {
+      const name = MACHINE_LABELS[h.machine] = h.label || t("home_pc.numbered", { n: h.machine.slice(4) });
+      const o = document.createElement("option");
+      o.value = `ssh:${h.machine}`;
+      o.textContent = name + (h.connected === false ? t("home_pc.option_off") : "");
+      g.appendChild(o);
+      const m = document.createElement("option");
+      m.value = h.machine;
+      m.textContent = name;
+      m.dataset.home = "1";
+      machineSelectEl.insertBefore(m, [...machineSelectEl.options].find((x) => x.value === "auth") || null);
+    }
+    if (homes.length) placeEl.appendChild(g);
+    if ([...placeEl.options].some((o) => o.value === picked)) placeEl.value = picked;
+    ui.homePc.allow(!!caps.home_pc);
+  }
+  ui.homesChanged = async () => {
+    const caps = await api("/capabilities").catch(() => null);
+    if (!caps || knownMachines === null) return;
+    applyHomes(caps);
+    syncMachineSelect();
+  };
 
   // ---- working directory + resume, for the headless "claude" preset ------
   //
@@ -528,7 +582,14 @@
     // The Email Claude always runs with --dangerously-skip-permissions
     // (the sandbox CLI builds that command line), so no checkbox for it.
     const skipCodex = form.skip === "codex";
-    skipRowEl.hidden = !form.skip;
+    const devboxCodex = presetEl.value === "codex-chat" || presetEl.value === "codex-tui";
+    // On one's own PC a choice of its own, 自動 first (the deployment notes), not the box.
+    const atHome = form.skip === "home";
+    skipRowEl.hidden = !form.skip || devboxCodex || atHome;
+    document.getElementById("home-mode-row").hidden = !atHome;
+    document.getElementById("home-skip-note").hidden = !atHome;
+    document.getElementById("home-screen-row").hidden = !atHome;      // both kinds can be picked there (the deployment notes)
+    document.getElementById("codex-devbox-note").hidden = !devboxCodex;
     skipLabelEl.textContent = skipCodex
       ? t("form.dont_ask_before_each_ai")
       : t("common.dont_ask_before_each_ai");
@@ -544,31 +605,31 @@
     // machine gets no picker either, same as the local "shell" preset.
     const showSshCwd = form.picker === "ssh";
     sshCwdOptsEl.classList.toggle("visible", showSshCwd);
-    sshShellOptsEl.classList.toggle("visible",
-      !!sshDesktop[currentMachine] && presetEl.value === `shell-${currentMachine}`);
-    updateDesktopToggle();
+    const hasDesktop = !!sshDesktop[currentMachine];
+    if (!hasDesktop) desktopMode = false;
+    startModeEl.hidden = !hasDesktop || !(showSshCwd || presetEl.value === `shell-${currentMachine}`);
+    updateDesktopChoice();
     if (showSshCwd) refreshSshWorkdirs();
     const showShellCwd = form.picker === "shell";
     shellCwdOptsEl.classList.toggle("visible", showShellCwd);
     if (showShellCwd) refreshShellCwdWorkdirs();
+    applyFolderWd();
   }
 
-  function updateDesktopToggle() {
-    const available = !!sshDesktop[currentMachine];
-    if (!available) desktopMode = false;
-    for (const el of desktopToggleEls) {
-      el.style.display = available ? "" : "none";
-      el.textContent = desktopMode ? "🪟" : "🐚";
-      el.title = desktopMode
-        ? t("form.screen_runs_in_desktop_session")
-        : t("form.no_screen_runs_in_session");
-    }
+  function updateDesktopChoice() {
+    desktopModeEl.checked = desktopMode;
+    backgroundModeEl.checked = !desktopMode;
   }
-  for (const el of desktopToggleEls) {
-    el.addEventListener("click", () => {
-      desktopMode = !desktopMode;
-      updateDesktopToggle();
-    });
+  startModeEl.addEventListener("change", () => {
+    desktopMode = desktopModeEl.checked;
+  });
+
+  function launchPreset(preset) {
+    const variant = sshDesktop[currentMachine];
+    if (desktopMode && !startModeEl.hidden && variant && preset.endsWith(`-${currentMachine}`)) {
+      return preset.slice(0, -currentMachine.length) + variant;
+    }
+    return preset;
   }
 
   // Re-reads the level `currentCwd` points at. A directory that has since
@@ -622,18 +683,41 @@
     await refreshConversations(interactive);
   }
 
+  // The start screen's folder's 作業フォルダ (its own, else the nearest above, else the top's; a tree item's is
+  // its tree's folder's) as the picker's default, the place's own form (2026-12-11, the user). Not once a directory was picked by hand; ssh machines and root have none here (the
+  // backend still applies it for root).
+  let cwdPicked = false;
+  let folderWdDefault = "";
+  async function applyFolderWd() {
+    if (!folderWdDefault || cwdPicked) return;
+    const preset = presetEl.value, form = presetForm(preset);
+    if (form.picker === "claude" && cwdScope === "sandhome") {
+      if (currentCwd !== folderWdDefault) navigateTo(folderWdDefault);
+    } else if (form.picker === "shell" && form.scope === "sandhome") {
+      if (shellCwdByPreset[preset] !== folderWdDefault) { shellCwdByPreset[preset] = folderWdDefault; refreshShellCwdWorkdirs(); }
+    } else if (form.picker === "shell" && form.scope === "host") {
+      const r = await api("/workdirs?scope=host&dir=").catch(() => null);
+      const want = r && r.dir ? `${r.dir.replace(/\/+$/, "")}/${folderWdDefault}` : null;
+      if (want && !cwdPicked && presetEl.value === preset && shellCwdByPreset[preset] !== want) {
+        shellCwdByPreset[preset] = want; refreshShellCwdWorkdirs();
+      }
+    }
+  }
+
   async function navigateTo(rel) {
     currentCwd = rel;
     await refreshWorkdirs();
   }
 
   cwdChildEl.addEventListener("change", () => {
+    cwdPicked = true;
     const name = cwdChildEl.value;
     if (!name) return;
     navigateTo(currentCwd ? `${currentCwd}/${name}` : name);
   });
 
   cwdUpBtn.addEventListener("click", () => {
+    cwdPicked = true;
     if (!currentCwd) return;
     const cut = currentCwd.lastIndexOf("/");
     navigateTo(cut === -1 ? "" : currentCwd.slice(0, cut));
@@ -643,6 +727,7 @@
   // (POST /workdirs, the deployment notes). Both trees -- the user asked for it
   // on Email, and the two pickers are meant to behave the same.
   document.getElementById("cwd-new").addEventListener("click", async () => {
+    cwdPicked = true;
     const name = ((await ui.ask(t("form.name_new_folder"), "")) || "").trim();
     if (!name) return;
     const scope = cwdScope;
@@ -673,6 +758,11 @@
     return m ? `${m[1].toUpperCase()}:${m[2] || "/"}` : path;
   }
 
+  // The same nicety on a Linux machine: "/home/me/foo" -> "~/foo".
+  function ownPathLabel(path) {
+    return path.startsWith(`${sshOwn.home}/`) ? `~${path.slice(sshOwn.home.length)}` : path;
+  }
+
   async function refreshSshWorkdirs() {
     const machine = currentMachine;
     const asked = currentSshCwd;
@@ -688,23 +778,26 @@
     }
     currentSshCwd = r.dir;
     const atRoot = currentSshCwd === "";
-    sshCwdCrumbEl.textContent = atRoot ? t("common.choose_drive_2") : mountPathLabel(currentSshCwd);
+    sshOwn = r.home ? { machine, home: r.home } : null;
+    const drives = atRoot && !sshOwn;
+    sshCwdCrumbEl.textContent = sshOwn ? (atRoot ? "~" : ownPathLabel(currentSshCwd))
+      : atRoot ? t("common.choose_drive_2") : mountPathLabel(currentSshCwd);
     sshCwdUpBtn.disabled = atRoot;
-    sshCwdNewBtn.disabled = atRoot; // a folder needs a drive to go in
+    sshCwdNewBtn.disabled = drives; // a folder needs a drive to go in
 
     sshCwdChildEl.innerHTML = "";
-    const items = atRoot ? r.drives : r.subdirs;
+    const items = drives ? r.drives : r.subdirs;
     const head = document.createElement("option");
     head.value = "";
     head.textContent = items.length
-      ? (atRoot ? t("common.choose_drive") : t("common.open_subfolder"))
-      : (atRoot ? t("form.no_drives_found") : t("form.no_subfolders"));
+      ? (drives ? t("common.choose_drive") : t("common.open_subfolder"))
+      : (drives ? t("form.no_drives_found") : t("form.no_subfolders"));
     sshCwdChildEl.appendChild(head);
     sshCwdChildEl.disabled = !items.length;
     for (const name of items) {
       const opt = document.createElement("option");
       opt.value = name;
-      opt.textContent = atRoot ? `${name.toUpperCase()}:` : name;
+      opt.textContent = drives ? `${name.toUpperCase()}:` : name;
       sshCwdChildEl.appendChild(opt);
     }
     await refreshSshConversations();
@@ -716,24 +809,31 @@
   }
 
   sshCwdChildEl.addEventListener("change", () => {
+    cwdPicked = true;
     const name = sshCwdChildEl.value;
     if (!name) return;
     // At the root, `name` is a bare drive letter ("d"), not a child of the
     // current path -- everywhere else this is exactly navigateTo()'s own
     // "append below the current directory" move.
-    navigateSshTo(currentSshCwd ? `${currentSshCwd}/${name}` : `/${name}`);
+    // (At a Linux machine's home it is a child of that.)
+    navigateSshTo(`${currentSshCwd || sshOwnHere()?.home || ""}/${name}`);
   });
 
   sshCwdUpBtn.addEventListener("click", () => {
+    cwdPicked = true;
     if (!currentSshCwd) return;
     const cut = currentSshCwd.lastIndexOf("/");
+    const own = sshOwnHere();
+    // (nothing above the home is offered)
+    if (own && currentSshCwd.slice(0, cut) === own.home) return navigateSshTo("");
     navigateSshTo(cut === -1 ? "" : currentSshCwd.slice(0, cut));
   });
 
   // ＋ on a Windows machine (2026-10-08, user request): the same new-folder
   // move as #claude-opts' own, created on that machine over ssh.
   sshCwdNewBtn.addEventListener("click", async () => {
-    if (!currentSshCwd) return;
+    cwdPicked = true;
+    if (!currentSshCwd && !sshOwnHere()) return;
     const name = ((await ui.ask(t("form.name_new_folder"), "")) || "").trim();
     if (!name) return;
     const machine = currentMachine;
@@ -814,6 +914,7 @@
   }
 
   shellCwdChildEl.addEventListener("change", () => {
+    cwdPicked = true;
     const name = shellCwdChildEl.value;
     if (!name) return;
     const scope = presetForm(presetEl.value).scope;
@@ -826,6 +927,7 @@
   });
 
   shellCwdUpBtn.addEventListener("click", () => {
+    cwdPicked = true;
     const scope = presetForm(presetEl.value).scope;
     const cur = shellCwdByPreset[presetEl.value];
     if (scope === "sandhome") {
@@ -843,6 +945,7 @@
   // new-folder move as #claude-opts' own. "host"/"root" create on the real
   // filesystem, behind the same unlock window the pane itself needs.
   shellCwdNewBtn.addEventListener("click", async () => {
+    cwdPicked = true;
     const preset = presetEl.value;
     const scope = presetForm(preset).scope;
     if (!scope) return;
@@ -879,6 +982,10 @@
       // Claude Code's own auto-generated summary since it's what the user
       // actually chose to call it (2026-08-29, at the user's request).
       opt.textContent = c.aiza_label ? `${when} [${c.aiza_label}] ${rest}` : `${when} ${rest}`;
+      // ssh list only: a conversation of the machine's shared ~/.claude from
+      // before each user had their own (the deployment notes); resuming
+      // it takes a copy over to this user's own login.
+      if (c.shared) opt.textContent = `[${t("form.conv_shared")}] ${opt.textContent}`;
       // Read back by wireResumeLabelPrefill below -- aiza-backend's own
       // create_session() already falls back to this same label server-side
       // when the field is left blank, so this prefill is purely so the name
@@ -916,7 +1023,7 @@
   async function refreshSshConversations() {
     const machine = currentMachine;
     const cwd = currentSshCwd;
-    if (!cwd) {
+    if (!cwd && !sshOwnHere()) {
       populateConversationSelect(sshResumeEl, []);
       return;
     }
@@ -955,15 +1062,15 @@
   }
   wireResumeLabelPrefill(resumeEl);
   wireResumeLabelPrefill(sshResumeEl);
-  // Picking a conversation to resume also puts the 🐚/🪟 toggle back to how
+  // Picking a conversation to resume also puts the launch mode back to how
   // it last ran (2026-10-05, at the user's request) -- only when aiza knows
   // (it ran there before) and this machine has a desktop variant at all.
-  // Still just a default: the toggle can be flipped again before 開始.
+  // The user can still choose another mode before starting.
   sshResumeEl.addEventListener("change", () => {
     const d = sshResumeEl.selectedOptions[0]?.dataset.desktop;
     if (d === undefined || !sshDesktop[currentMachine]) return;
     desktopMode = d === "1";
-    updateDesktopToggle();
+    updateDesktopChoice();
   });
 
   presetEl.addEventListener("change", applyPresetOptions);
@@ -1017,6 +1124,13 @@
   // issue or someone's item to take on, only the folder can change.
   const startPlaceEl = document.getElementById("start-place");
   let startBase = {};
+  // The mark left of it is what is chosen: a folder, a tree item, or neither.
+  const startPlaceIconEl = document.querySelector("#start-place-row .nsb-icon");
+  function paintStartPlaceIcon() {
+    const v = startPlaceEl.value;
+    const [name, ch] = v.startsWith("n:") ? [formIcon.workTree, "🌳"] : v.startsWith("f:") ? [formIcon.folder, "📁"] : [formIcon.place, "📍"];
+    startPlaceIconEl.replaceChildren(formIc(name, ch));
+  }
   function fillStartPlace() {
     startPlaceEl.innerHTML = "";
     startPlaceEl.add(new Option(t("form.in_no_folder"), ""));
@@ -1028,12 +1142,23 @@
     }
     const want = startCtx.node ? "n:" + startCtx.node : startCtx.folder ? "f:" + startCtx.folder : "";
     startPlaceEl.value = [...startPlaceEl.options].some((o) => o.value === want) ? want : "";
+    paintStartPlaceIcon();
   }
   function showStartNote() {
     startNoteEl.hidden = !startCtx.note;
-    startNoteEl.querySelector(".what").textContent = startCtx.note || "";
+    const what = startNoteEl.querySelector(".what");
+    const note = startCtx.note || "";
+    const [heading, ...details] = note.split("\n");
+    const mark = /^(🔗|🤛) /u.exec(heading);
+    what.replaceChildren(heading);
+    if (mark) what.replaceChildren(window.aizaIcons.labelNodes(mark[0]), heading.slice(mark[0].length));
+    for (const detail of details) {
+      const warning = detail.startsWith("⚠ ");
+      what.append("\n", warning ? formIc(formIcon.warning, "⚠") : "", warning ? detail.slice(1) : detail);
+    }
   }
   startPlaceEl.addEventListener("change", () => {
+    paintStartPlaceIcon();
     const v = startPlaceEl.value;
     if (v.startsWith("n:")) {
       const nc = ui.trees.startCtx(v.slice(2));
@@ -1061,7 +1186,17 @@
     startModalEl.classList.toggle("inline", !!slot);
     startInline = !!slot;
   }
+  // Keep one Claude conversation ready while the start screen is open.
+  let chatWarmAt = 0;
+  function chatWarm() {
+    if (Date.now() - chatWarmAt < 20 * 1000) return;
+    chatWarmAt = Date.now();
+    api("/chat/warm", { method: "POST" }).catch(() => { chatWarmAt = 0; });
+  }
+  ui.chatWarm = chatWarm;
+
   function openStart(ctx = {}, opts = {}) {
+    chatWarm();
     // Opened over the page while it was open inline: the panel lets it go.
     if (!opts.inline && startInline && !startModalEl.hidden) {
       startModalEl.hidden = true;
@@ -1071,14 +1206,29 @@
     startCtx = ctx || {};
     startBase = startCtx;
     labelTouched = false;
-    if (startCtx.place) {
-      const m = startCtx.place.startsWith("ssh:") ? startCtx.place.slice(4) : "local";
+    // A tree item's ▶ names no place: this host (its sessions are this host's
+    // by default), not whichever ssh machine the page was last on (2026-11-29).
+    const place = startCtx.place || (startCtx.node ? "local" : null);
+    if (place) {
+      const m = place.startsWith("ssh:") ? place.slice(4) : "local";
       if (m !== currentMachine) selectMachine(m);
     }
     if (startCtx.kind) kindEl.value = startCtx.kind;
     if (startCtx.place && [...placeEl.options].some((o) => o.value === startCtx.place)) placeEl.value = startCtx.place;
+    document.getElementById("home-mode").value = "auto";     // asked anew each time
     presetFromKindPlace();
+    // The working directory to start in (🤝 協力セッションを作る: the 担当's,
+    // 2026-12-01), in the shape each picker keeps; still changeable.
+    if (typeof startCtx.cwd === "string") {
+      const form = presetForm(presetEl.value);
+      if (form.picker === "claude" || form.picker === "mail") navigateTo(startCtx.cwd);
+      else if (form.picker === "ssh") { currentSshCwd = startCtx.cwd; refreshSshWorkdirs(); }
+      else if (form.picker === "shell") shellCwdByPreset[presetEl.value] = startCtx.cwd;
+    }
     ui.start.setFolder(startCtx.folder || null);
+    cwdPicked = false;
+    folderWdDefault = typeof startCtx.cwd === "string" ? "" : ((ui.start.folderWorkdir && ui.start.folderWorkdir(startCtx.folder || null)) || "");
+    applyFolderWd();
     labelEl.value = startCtx.title || "";
     suggestName();
     showStartNote();
@@ -1120,14 +1270,12 @@
   startModalEl.addEventListener("click", (e) => {
     if (e.target === startModalEl || e.target.closest(".start-head .close")) closeStart(false);
   });
-  // With a folder or a tree item selected (list.js ui.sel): in it / on it.
-  // ＋ 🤖 AI: in the top row's panel (list.js ui.tool opens it with opts.inline).
-  document.getElementById("start-btn").addEventListener("click", () => {
-    if (ui.tool) ui.tool.open("start");
-    else openStart(ui.sel ? ui.sel.startCtx() : {});
-  });
+  // Opened from a ⋯ (a folder's, a tree item's, the top's row; 2026-11-28):
+  // over the page.
   ui.start = Object.assign(ui.start || {}, {
     open: (ctx, opts) => openStart(ctx, opts),
+    cwdChosen: () => cwdPicked,
+    launchPreset,
     close: (keep) => closeStart(keep),
     ctx: () => startCtx,
     linked: () => !!startCtx.note && startLinkEl.checked,

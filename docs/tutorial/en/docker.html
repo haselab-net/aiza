@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI-za Tutorial: Try it with Docker</title>
+<title>AI-za Tutorial: Try with Docker</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1d2330; --muted: #5b6575; --line: #dde2ea; --card: #f5f7fa;
@@ -29,12 +29,13 @@
   a { color: var(--accent); }
   code, kbd, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .92em; }
   code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
-  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; }
+  pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   pre code { background: none; padding: 0; }
   kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--card); }
   .lead { color: var(--muted); margin-top: 0; }
   table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: .95rem; }
   th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  @media (max-width: 480px) { table { font-size: .85rem; } th, td { padding: 6px; } td code { font-size: .8rem; padding: 1px 3px; } }
   th { background: var(--card); }
   .scroll { overflow-x: auto; }
   .note { background: var(--accent-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
@@ -44,7 +45,7 @@
   nav.toc ol { margin: 4px 0; padding-left: 1.4em; }
   .shot { display: flex; gap: 20px; align-items: flex-start; margin: 16px 0; flex-wrap: wrap; }
   .shot figure { margin: 0; flex: 0 0 auto; }
-  .shot img { width: 260px; max-width: 100%; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
+  .shot img { width: 260px; max-width: 100%; height: auto; border: 1px solid var(--shot-border); border-radius: 14px; display: block; }
   .shot figcaption { font-size: .85rem; color: var(--muted); margin-top: 4px; max-width: 260px; }
   .shot .side { flex: 1 1 280px; min-width: 0; }
   ol.steps > li { margin-bottom: 6px; }
@@ -70,153 +71,134 @@
 <body>
 <div class="wrap">
 
-<h1>AI-za Tutorial: Try it with Docker</h1>
+<h1>AI-za Tutorial: Try with Docker</h1>
 <nav class="langs" aria-label="Language"><a href="../docker.html" lang="ja">日本語</a><a href="docker.html" lang="en" class="here" aria-current="page">English</a><a href="../zh/docker.html" lang="zh-CN">简体中文</a></nav>
 <div class="editions"><a href="index.html">Start</a><a href="docker.html" class="here">Try with Docker</a><a href="basic.html">Basics</a><a href="advanced.html">Advanced</a></div>
 
-<p class="lead">How to run AI-za in a single Docker container on your own PC (or a server you control) and try it out. No administrator needed: in about 15 minutes you can use shell and Claude Code sessions from your browser.</p>
+<p class="lead">How to run AI-za in a single Docker container on your own PC and try it. You need neither a server nor an administrator.</p>
 
-<p>The Basics and Advanced parts describe a production server set up by an administrator (Google login, one container per user). This demo is a stand-in setup for running AI-za for one person locally, and some features are not available (<a href="#limits">chapter 8</a>).</p>
+<p>This setup is for one person trying it out. Some features of a real server are missing (<a href="#limits">chapter 8</a>).</p>
 
 <nav class="toc">
 <strong>Contents</strong>
 <ol>
   <li><a href="#need">What you need</a></li>
-  <li><a href="#build">Get the code and build the image</a></li>
+  <li><a href="#build">Download it and build the image</a></li>
   <li><a href="#run">Start it</a></li>
   <li><a href="#login">Open it and log in</a></li>
-  <li><a href="#shell">Use a shell session</a></li>
-  <li><a href="#claude">Use Claude Code</a></li>
-  <li><a href="#stop">Stopping, removing, and where your data lives</a></li>
-  <li><a href="#limits">What the demo cannot do</a></li>
+  <li><a href="#shell">Try a shell</a></li>
+  <li><a href="#claude">Use Claude</a></li>
+  <li><a href="#stop">Stop, remove and update</a></li>
+  <li><a href="#limits">What the Docker version cannot do</a></li>
   <li><a href="#next">What to read next</a></li>
 </ol>
 </nav>
 
-<!-- ===================================================================== -->
 <h2 id="need">1. What you need</h2>
 <ul>
-  <li><strong>Docker</strong>: Docker Desktop on Windows or Mac, Docker Engine on Linux. If <code>docker run hello-world</code> works, you are set.</li>
-  <li><strong>git</strong> (to get the repository; downloading the ZIP works too).</li>
-  <li><strong>A browser</strong>: Chrome, Edge or Firefox. <strong>Safari cannot log in</strong> (<a href="#login">chapter 4</a>).</li>
-  <li>About 3 GB of free disk (the finished image with Claude Code is about 940 MB, but the base image and intermediate layers take space while building).</li>
-  <li>For Claude Code, a Claude account (a Pro or Max plan, or an API key). Not needed for shells only.</li>
+  <li><strong>Docker</strong>: Docker Desktop on Windows and Mac, Docker Engine on Linux. If <code>docker run hello-world</code> works, you are ready.</li>
+  <li><strong>git</strong>: to download the program.</li>
+  <li><strong>A browser</strong>: Chrome, Edge or Firefox. <strong>You cannot log in with Safari.</strong></li>
+  <li><strong>A Claude account</strong>: only if you want to use Claude. A shell does not need one.</li>
+  <li>About 3 GB of free disk space.</li>
 </ul>
 
-<!-- ===================================================================== -->
-<h2 id="build">2. Get the code and build the image</h2>
+<h2 id="build">2. Download it and build the image</h2>
 <pre><code>git clone https://github.com/haselab-net/aiza.git
 cd aiza
 docker build -f docker/Dockerfile -t aiza-demo .</code></pre>
-<p>This takes a few minutes (Debian, Python, tmux and the native build of Claude Code). Without Claude Code, <code>docker build --build-arg WITH_CLAUDE=0 -f docker/Dockerfile -t aiza-demo .</code> is smaller and faster.</p>
+<p>This takes a few minutes. If you do not need Claude, add <code>--build-arg WITH_CLAUDE=0</code> after <code>docker build</code> for a smaller image.</p>
 
-<!-- ===================================================================== -->
 <h2 id="run">3. Start it</h2>
-<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo aiza-demo</code></pre>
+<pre><code>docker run -d --name aiza-demo -p 127.0.0.1:8878:8878 -v aiza-demo-home:/home/demo -v aiza-demo-tree:/var/lib/aiza-tree aiza-demo</code></pre>
 <div class="scroll"><table>
   <tr><th>Option</th><th>Meaning</th></tr>
-  <tr><td><code>-d --name aiza-demo</code></td><td>Run in the background, named <code>aiza-demo</code></td></tr>
-  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>Reachable on port <code>8878</code> from this PC only. <strong>Keep the <code>127.0.0.1:</code></strong> (without it, anyone on the same network can get into the demo)</td></tr>
-  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>Keep the demo user's home (your files, the Claude Code login) in a Docker volume, so it survives recreating the container</td></tr>
+  <tr><td><code>-p 127.0.0.1:8878:8878</code></td><td>Can be opened only from this PC</td></tr>
+  <tr><td><code>-v aiza-demo-home:/home/demo</code></td><td>Keeps your files, conversations and Claude login</td></tr>
+  <tr><td><code>-v aiza-demo-tree:/var/lib/aiza-tree</code></td><td>Keeps your work trees</td></tr>
 </table></div>
-<p>If port <code>8878</code> is taken, change the left number, e.g. <code>-p 127.0.0.1:18878:8878</code>, and use that number in the URLs below.</p>
-<div class="note"><strong>Running it on a remote server</strong>: do not publish the port; connect from your own PC with <code>ssh -L 8878:127.0.0.1:8878 &lt;server&gt;</code> and open it in your local browser.</div>
+<div class="warn"><strong>Do not leave out <code>127.0.0.1:</code>.</strong> Without it, anyone on the same network can use the shell in the container as you.</div>
+<p>If port 8878 is already in use, change the number on the left, as in <code>-p 127.0.0.1:18878:8878</code>, and use that number when you open the page.</p>
+<p>To run it on a remote server, run <code>ssh -L 8878:127.0.0.1:8878 &lt;server&gt;</code> on your PC first, then open it in the browser on your PC.</p>
 
-<!-- ===================================================================== -->
 <h2 id="login">4. Open it and log in</h2>
 <div class="shot">
-  <figure><img src="../img/21-docker-login.png" alt="The demo login page"><figcaption>The page before logging in</figcaption></figure>
+  <figure><img src="img/21-docker-login.png" alt="The login page of the Docker version, with the button “Log in as the demo user”" width="390" height="844" loading="lazy"><figcaption>The login page</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>Open <code>http://localhost:8878/agents/</code> in your browser.</li>
-      <li>Press “<strong>Log in as the demo user</strong>” and the Work screen appears.</li>
-    </ol>
-    <div class="warn"><strong>The demo has no Google login.</strong> Anyone who can open this page becomes the single demo user (<code>demo</code>) and gets a shell inside the container. Do not let untrusted people use it, and do not keep untrusted pages open in the browser you logged into the demo with.</div>
-    <p>The login only works when opened as <code>localhost</code> or <code>127.0.0.1</code>. To open it under another name, add <code>-e AIZA_DEMO_HOSTS=name</code> to <code>docker run</code>.</p>
-    <p>Safari does not accept the login cookie over plain-http localhost, so after logging in you would land back on this page. Use Chrome, Edge or Firefox.</p>
+<ol class="steps">
+  <li>Open <code>http://localhost:8878/agents/</code> in your browser.</li>
+  <li>Press <strong>Log in as the demo user</strong>. The Work page appears.</li>
+</ol>
+<p>There is no Google login. Everyone who can open this page becomes the same single user (<code>demo</code>).</p>
+<div class="warn">Do not keep pages you do not trust open in the browser where you are logged in to AI-za.</div>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="shell">5. Use a shell session</h2>
+<h2 id="shell">5. Try a shell</h2>
 <div class="shot">
-  <figure><img src="img/22-docker-list.png" alt="The Work screen. Under the top row of buttons (＋ 🤖 AI and others), rows for a shell session and a Claude login session"><figcaption>The Work screen (after making two sessions)</figcaption></figure>
+  <figure><img src="img/22-docker-list.png" alt="The Work page with one shell, and “Start a chat” with a ☰ at the bottom" width="390" height="844" loading="lazy"><figcaption>The Work page after making one shell</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>Press “<strong>＋ 🤖 AI</strong>” on the top row; the Start a session form opens right below it.</li>
-      <li>Set what to run to “<strong>Shell</strong>” and where to “<strong>devbox</strong>”, check the name (a suggestion is already filled in), and press “<strong>Start</strong>”.</li>
-      <li>The chat screen opens. Go back to Work with <code>←</code> and there is one more row. Press the row to open it again.</li>
-    </ol>
-    <p>Of the places, only devbox works in the demo (host and root need the passkey unlock, which the demo does not have).</p>
-    <p>The ⋯ at the right of a row has rename, link to another session (Advanced), archive and delete. A session keeps running in the container until you stop it, and you can pick up where you left off even after closing the browser.</p>
+<ol class="steps">
+  <li>Press the ☰ to the right of “Start a chat →” at the bottom of the list and choose <strong>Start a chat</strong>.</li>
+  <li>Choose <strong>Shell</strong> as what to run and <strong>devbox</strong> as where.</li>
+  <li>Press <strong>Start</strong>. The chat opens.</li>
+</ol>
   </div>
 </div>
 <div class="shot">
-  <figure><img src="img/23-docker-shell.png" alt="A shell session. The command you sent on the right, the output on the left"><figcaption>After sending a command</figcaption></figure>
+  <figure><img src="img/23-shell.png" alt="A shell. The commands typed are on the right, their output on the left" width="390" height="844" loading="lazy"><figcaption>Your commands are on the right, the output on the left</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>Type a command in the box at the bottom and press “<strong>Run</strong>” (sends it with Enter). “Send” sends only the text, without Enter.</li>
-      <li>What you sent appears on the right and what the terminal printed on the left, like a chat.</li>
-      <li>The <kbd>Ctrl</kbd>, <kbd>Alt</kbd>, arrow and other buttons above the box send special keys, even from a phone (press <kbd>Ctrl</kbd>, then <kbd>C</kbd>, and so on).</li>
-      <li>🖥️ at the top shows the terminal screen itself.</li>
-    </ol>
-    <p>The shell runs in the container as <code>demo</code>, with its home at <code>/home/demo/sandhome</code> (standing in for the “container of your own” on a real server).</p>
+<p>Write a command such as <code>ls</code> in the box at the bottom and press ↑ to run it. The output appears on the left.</p>
+<p>The shell runs in <code>/home/demo/sandhome</code> inside the container. It keeps running after you close the browser.</p>
   </div>
 </div>
 
-<!-- ===================================================================== -->
-<h2 id="claude">6. Use Claude Code</h2>
+<h2 id="claude">6. Use Claude</h2>
 <div class="shot">
-  <figure><img src="img/24-docker-claude.png" alt="The “Claude ログイン” (Claude login) chat. Instructions at the top and the login URL below"><figcaption>The login chat that opens the first time you start Claude</figcaption></figure>
+  <figure><img src="img/20-login.png" alt="The login chat, showing a URL and asking for a code" width="390" height="844" loading="lazy"><figcaption>The login chat that opens the first time you start Claude</figcaption></figure>
   <div class="side">
-    <ol class="steps">
-      <li>With “<strong>＋ 🤖 AI</strong>”, set what to run to “<strong>Claude</strong>” and where to “<strong>devbox</strong>” (the default pair) and press “<strong>Start</strong>”. The row with the gray <strong>&gt;_</strong> mark picks the working directory (under <code>sandhome</code>).</li>
-      <li><strong>The first time</strong>, Claude Code is not logged in yet, so a “<strong>Claude ログイン</strong>” (Claude login) chat opens instead. Tap the URL to open it in your browser, approve with your Claude account, then paste the code it shows into the chat’s input box and press “<strong>Run</strong>”.</li>
-      <li>Once logged in, start Claude again from “＋ 🤖 AI”. The first time, Claude Code may ask for some settings (such as the text style): open the screen with 🖥️, choose with <kbd>↑</kbd> <kbd>↓</kbd> above the input box, and press “Run” with the box empty.</li>
-      <li>From then on, just write instructions in the chat and press “Run”. Claude Code creates files and runs commands inside <code>sandhome</code>.</li>
-    </ol>
-    <p>The login is kept in <code>/home/demo</code>, so with <code>-v aiza-demo-home:/home/demo</code> it survives recreating the container.</p>
-    <p>With “Don’t ask before each AI action” on, Claude Code runs commands without asking each time. It only acts inside the container, but if you turn it off it asks every time.</p>
+<ol class="steps">
+  <li>Choose <strong>Start a chat</strong> from the same ☰, leave it at <strong>Claude</strong> and <strong>devbox</strong>, and press <strong>Start</strong>.</li>
+  <li>The first time, a login chat opens. Open the URL it shows and approve your Claude account.</li>
+  <li>Paste the code you are given into the box at the bottom of the chat and send it.</li>
+  <li>When it is done, start Claude again as in step 1.</li>
+</ol>
+<p>After that, just write what you want and send it. Claude makes files and runs commands inside <code>sandhome</code>.</p>
+<p>With the checkbox that stops the AI from asking before each action turned on, Claude runs commands without asking. They run only inside the container, but files you keep there can still be deleted.</p>
   </div>
 </div>
-<p>Chapters 2, 3, 5 and 6 of <a href="basic.html">Basics</a> (the screens, key input, the chat and the terminal screen) apply as they are.</p>
 
-<!-- ===================================================================== -->
-<h2 id="stop">7. Stopping, removing, and where your data lives</h2>
+<h2 id="stop">7. Stop, remove and update</h2>
 <div class="scroll"><table>
   <tr><th>To</th><th>Command</th></tr>
-  <tr><td>Stop / start again</td><td><code>docker stop aiza-demo</code> / <code>docker start aiza-demo</code></td></tr>
-  <tr><td>Update to a new version</td><td><code>git pull</code>, then chapter 2's <code>docker build</code>, <code>docker rm -f aiza-demo</code>, and chapter 3's <code>docker run</code></td></tr>
-  <tr><td>Remove the container (keep the data)</td><td><code>docker rm -f aiza-demo</code></td></tr>
-  <tr><td>Remove the data too</td><td>The above, plus <code>docker volume rm aiza-demo-home</code></td></tr>
-  <tr><td>Get a shell in the container</td><td><code>docker exec -it -u demo aiza-demo bash</code></td></tr>
+  <tr><td>Stop it</td><td><code>docker stop aiza-demo</code></td></tr>
+  <tr><td>Start it again</td><td><code>docker start aiza-demo</code></td></tr>
+  <tr><td>Remove the container (your data stays)</td><td><code>docker rm -f aiza-demo</code></td></tr>
+  <tr><td>Remove your data too (cannot be undone)</td><td>Remove the container, then <code>docker volume rm aiza-demo-home aiza-demo-tree</code></td></tr>
+  <tr><td>Update to a new version</td><td>Run <code>git pull</code>, build the image as in chapter 2, remove the container, and start it as in chapter 3</td></tr>
 </table></div>
-<p>Your files are in <code>/home/demo/sandhome</code> (inside the <code>aiza-demo-home</code> volume). The session list and history are under <code>/home/demo</code> too, so keeping the volume lets you continue where you left off. Recreating the container logs you out; press “Log in as the demo user” again.</p>
+<p>A new container logs you out of AI-za. Press <strong>Log in as the demo user</strong> again.</p>
 
-<!-- ===================================================================== -->
-<h2 id="limits">8. What the demo cannot do</h2>
+<h2 id="limits">8. What the Docker version cannot do</h2>
 <div class="scroll"><table>
-  <tr><th>Feature</th><th>In the demo</th></tr>
-  <tr><td>Google login, several users, self sign-up</td><td>None. There is one user, <code>demo</code></td></tr>
-  <tr><td>The “host” and “root” places, passkeys</td><td>Not available (the passkey unlock is not installed). They may be selectable but fail</td></tr>
-  <tr><td>The “mailbox” place</td><td>Not set up, so it does not appear</td></tr>
-  <tr><td>Codex</td><td>Not in the image</td></tr>
-  <tr><td>Other machines over ssh, the Windows machines board</td><td>Not shown (not configured)</td></tr>
-  <tr><td>Phone notifications (Web Push)</td><td>Not sent (no keys)</td></tr>
-  <tr><td>Sharing</td><td>No other user to share with, so effectively unavailable</td></tr>
-  <tr><td>Separation into per-user containers</td><td>None. Sessions and the backend run in the same container</td></tr>
+  <tr><th>Feature</th><th>In the Docker version</th></tr>
+  <tr><td>Google login, more than one user, sharing</td><td>Not available, because there is only one user</td></tr>
+  <tr><td>Codex</td><td>Not included</td></tr>
+  <tr><td>Root, passkeys</td><td>Not available</td></tr>
+  <tr><td>Host, mailbox</td><td>You can choose them, but they run in the same container as the devbox</td></tr>
+  <tr><td>Other machines, your PC at home</td><td>None are connected, so none are shown</td></tr>
+  <tr><td>Notifications to a phone</td><td>Not sent</td></tr>
 </table></div>
-<p>The differences from a production setup are summarized in <code>docker/README.md</code>.</p>
+<p>Unlike on a real server, the AI's work area is not separated from the rest. Do not keep important files in it or let people you do not trust use it. <code>docker/README.md</code> describes the differences in detail.</p>
 
-<!-- ===================================================================== -->
 <h2 id="next">9. What to read next</h2>
 <ul>
-  <li><a href="basic.html">Basics</a>: the screens, everyday AI coding, key input, the terminal screen and the chat (chapter 1, creating an account, and chapter 4, sharing, do not apply to the demo).</li>
-  <li><a href="advanced.html">Advanced</a>: folders, waiting for you and patrol, the notification list, linking sessions and more (host, root, passkeys and other machines are not available in the demo).</li>
-  <li>To run a production setup, see “導入時に必要な設定” (setup) in the repository's <code>README.md</code>.</li>
+  <li><a href="basic.html#screens">Basics</a>: everything from chapter 3 on applies here, except sharing.</li>
+  <li><a href="advanced.html">Advanced</a>: keeping things in order, searching, connecting chats.</li>
+  <li>To install AI-za on your own server, read <code>README.md</code> in the repository.</li>
 </ul>
 
-<footer>AI-za Tutorial · Try it with Docker · 2026-11-27 · Screenshots taken at phone width, running this demo (<code>docker/</code>)</footer>
+<footer>AI-za Tutorial: Try with Docker · 2026-12-26 · Screens are phone-sized and show made-up data</footer>
 </div>
 </body>
 </html>

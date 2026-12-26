@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""aiza-keyshare -- ssh の Windows 機の Claude の設定(鍵を含む)をホストに置き、
+Samba で見せるための root の受け口(the deployment notes)。
+
+  sudo -n /usr/local/sbin/aiza-keyshare open     呼んだ本人の置き場所と共有を用意し、
+                                                 Samba のパスワードを1行出す
+  sudo -n /usr/local/sbin/aiza-keyshare status   本人の共有につながっている数を1行
+
+- だれの分かは sudo が渡す呼び手(SUDO_UID)だけで決める。ほかの人の分は扱えない。
+- 置き場所は /srv/aiza-keys/<本人>/claude(本人だけ、700)。共有は [aizakey-<本人>]
+  (/etc/samba/aiza-shares.conf)。Samba は 127.0.0.1 だけで聞く(/etc/samba/smb.conf)。
+- パスワードは、本人の共有に今だれもつながっていないときだけ新しく作る(つながって
+  いる機械があるときは、その機械がつなぎ直せるよう今のものを返す)。本人の backend が
+  /srv/aiza-keys/<本人>/.servers を置いている間(どこかの機械に本人の tmux サーバーが
+  残っている。眠っている機械は SMB が切れていて「つながっている数」に出ない)も今の
+  ものを返す。7 日より古い印は見ない。root だけが読む
+  /var/lib/aiza-keys/<本人>.pw に置き、Samba にも入れる。標準出力の1行のほかには出さない。
+sudoers: /etc/sudoers.d/aiza-keyshare(%sandboxusers が open・status だけを呼べる)。
+"""
+import fcntl
+import os
+import pwd
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+KEYS_ROOT = "/srv/aiza-keys"
+STATE = "/var/lib/aiza-keys"
+SHARES_CONF = "/etc/samba/aiza-shares.conf"
+SERVERS_MAX_AGE = 7 * 86400
+USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
+
+
+def share_block(user):
+    return (f"[aizakey-{user}]\n"
+            f"   path = {KEYS_ROOT}/{user}\n"
+            f"   valid users = {user}\n"
+            "   read only = no\n"
+            "   browseable = no\n"
+            "   create mask = 0600\n"
+            "   directory mask = 0700\n")
+
+
+def ensure_dirs(pw):
+    os.makedirs(KEYS_ROOT, mode=0o755, exist_ok=True)
+    for d in (f"{KEYS_ROOT}/{pw.pw_name}", f"{KEYS_ROOT}/{pw.pw_name}/claude"):
+        if not os.path.isdir(d):
+            os.mkdir(d, 0o700)
+            os.chown(d, pw.pw_uid, pw.pw_gid)
+        st = os.lstat(d)
+        if st.st_uid != pw.pw_uid or not os.path.isdir(d) or os.path.islink(d):
+            raise SystemExit(f"aiza-keyshare: {d} is not the caller's own directory")
+        os.chmod(d, 0o700)
+
+
+def ensure_share(user):
+    """Adds the user's share block once; reloads smbd only when it changed."""
+    with open(SHARES_CONF + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(SHARES_CONF) as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        if f"[aizakey-{user}]\n" in text:
+            return
+        tmp = SHARES_CONF + ".tmp"
+        with open(tmp, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text + ("" if not text or text.endswith("\n") else "\n") + share_block(user))
+        os.rename(tmp, SHARES_CONF)
+        subprocess.run(["smbcontrol", "smbd", "reload-config"], capture_output=True, timeout=30)
+
+
+def connections(user):
+    """How many SMB sessions are open as this user (smbstatus -b)."""
+    r = subprocess.run(["smbstatus", "-b"], capture_output=True, text=True, timeout=30)
+    n = 0
+    for line in (r.stdout or "").splitlines():
+        cols = line.split()
+        if len(cols) >= 2 and cols[0].isdigit() and cols[1] == user:
+            n += 1
+    return n
+
+
+def servers_marked(user):
+    """The user's backend says a tmux server of theirs may still be up on a
+    machine (2026-12-01: a sleeping machine's server, holding the old
+    password, could not reconnect after another machine's open made a new
+    one). Only a plain file of the user's own, at most SERVERS_MAX_AGE old."""
+    try:
+        st = os.lstat(f"{KEYS_ROOT}/{user}/.servers")
+    except OSError:
+        return False
+    import stat as _stat
+    return (_stat.S_ISREG(st.st_mode) and st.st_uid == pwd.getpwnam(user).pw_uid
+            and time.time() - st.st_mtime < SERVERS_MAX_AGE)
+
+
+def password(user):
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    path = f"{STATE}/{user}.pw"
+    with open(f"{STATE}/{user}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(path) as f:
+                cur = f.read().strip()
+        except FileNotFoundError:
+            cur = ""
+        if cur and (connections(user) > 0 or servers_marked(user)):
+            return cur
+        new = secrets.token_urlsafe(24)
+        r = subprocess.run(["smbpasswd", "-s", "-a", user], input=f"{new}\n{new}\n",
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise SystemExit("aiza-keyshare: smbpasswd failed")
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(new + "\n")
+        os.rename(path + ".tmp", path)
+        return new
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ("open", "status"):
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    uid = os.environ.get("SUDO_UID", "")
+    if not uid.isdigit() or int(uid) == 0:
+        print("aiza-keyshare: run through sudo as the user", file=sys.stderr)
+        return 2
+    pw = pwd.getpwuid(int(uid))
+    if not USER_RE.match(pw.pw_name):
+        return 2
+    if sys.argv[1] == "status":
+        print(connections(pw.pw_name))
+        return 0
+    ensure_dirs(pw)
+    ensure_share(pw.pw_name)
+    print(password(pw.pw_name))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

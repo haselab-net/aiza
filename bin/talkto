@@ -22,6 +22,7 @@ import os as _aiza_os  # aigw-legacy: sessions started before the rename (2026-1
 for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
     _aiza_os.environ.setdefault("AIZA_" + _k[5:], _aiza_os.environ[_k].replace("/.aigw/", "/.aiza/").replace("/.aigw-state/", "/.aiza-state/"))
 import json
+import re
 import os
 import secrets
 import sys
@@ -33,7 +34,7 @@ if not (_lib / 'aiza_session_io.py').is_file():
 sys.path.insert(0, str(_lib))
 from aiza_session_io import open_output_directory, open_private, open_talkto
 
-WAIT_SECONDS = 12
+WAIT_SECONDS = float(os.environ.get("AIZA_TALKTO_WAIT") or 12)  # the env: tests only
 
 HELP = """\
 使い方: talkto [オプション] "相手に送る文"
@@ -41,33 +42,55 @@ HELP = """\
         複数行の文
         END
 
-aiza の「セッション連携」でこのセッションとつながっている相手のセッション
+aiza の「接続」(🔗 連携・🧭 担当・🐝 協力・⤴ 親・⤵ 子)でこのセッションとつながっている相手のセッション
 (別の Claude Code など)に、文を1つ送ります。送られるのは talkto に渡した文だけで、
 あなたの応答が自動で転送されることはありません。
-送り先は必ず指定します: 1人に送るときは --to にその名前(aiza の一覧の名前)、
+送り先は必ず指定します: 1人に送るときは --to にその ID(talkto --list の行の頭。
+先頭6桁でも可。名前でも送れますが、名前は人が書き換えるので ID を使ってください)、
 つながっている全員に送るときは --all を付けます。どちらも無いときは送らずに、
 今の相手の一覧を出して終わります(終了コード 1。相手が1人だけでも同じ)。
 相手はあとから加わったり、別の連携とまとめられたりします(そのとき知らせは来ません)。
-今つながっている相手の名前・種類・動いているかは talkto --list で分かります(何も送りません)。
-相手のセッションが止まっていても連携は残ります。devbox のセッションなら aiza が続きから
+今つながっている相手の ID・名前・種類・動いているかは talkto --list で分かります(何も送りません)。
+相手のセッションが止まっていても接続は残ります。devbox のセッションなら aiza が続きから
 再開して送ります(ホスト・root・Email など、再開に解錠が要るものは再開されるまで届きません)。
 
 送ったあと、aiza が転送した結果を最大{wait}秒待って表示します:
   届きました(…)            相手の入力欄に入った(終了コード 0)
   …は止まっていたので…再開   相手を再開した。立ち上がったら入力に入る(終了コード 0)
-  つながっている相手がいない…  連携が無い、または切れている(終了コード 1)
+  つながっている相手がいない…  接続が無い、または切れている(終了コード 1)
   …は止まっていて…          ここからは再開できない。再開されればまた送れる(終了コード 1)
-  解錠が閉じている…          相手が sandbox の外で、解錠を待っている(終了コード 1)
+  箱の外の鍵が閉まっている…  相手が箱の外で、解錠を待っている(終了コード 1)
   まだ確認できません          時間内に結果が来なかった。あとで届くことがあるので、
                              同じ文を送り直さないでください(終了コード 0)
 「届きました」は相手の入力欄に入ったところまでで、相手が返事をするかは分かりません。
 
 オプション:
   -h, --help, -help   この説明を表示する(何も送らない)
-  --to 名前           つながっている相手のうち、その名前の1人だけに送る
+  --to ID             つながっている相手のうち、その ID(先頭6桁でも可。名前でも可)の1人だけに送る
   --all               つながっている全員に送る(--to か --all のどちらかが要る)
-  --list              今つながっている相手(--to に渡す名前・種類・動いているか)を表示する(何も送らない)
-  --no-wait           結果を待たずに終わる
+  --list              今つながっている相手(--to に渡す ID・名前・種類・動いているか)を表示する(何も送らない)
+  --node ID           依頼の枝(仕事の木の枝の ID)。--node 付きが依頼、無しは連絡(--to と一緒に)。
+                      相手はその枝に加わる(枝の担当は変わらない。ほかのチャットが担当する枝でも、自分の木の枝ならよい)。
+                      相手の済みは報告として枝に残り、全員済んだら番が担当へ戻る。枝を閉じるのは担当と利用者だけ。
+                      同じ依頼の追加は同じ --node で送る(枝は増えない。閉じていれば同じ枝が開き直る)。
+                      --node の無い文には、返事・報告を除き「これは連絡です…」の一文が自動で付く
+                      届く文には、その枝の説明の全文と、前回その相手に送った後のノートが自動で入る(木だけ読めば続けられる)。
+                      依頼の中身は木に書き(説明=何を・なぜ・済みの条件、ノート=作業場・sha・手順・途中の結果・追加の依頼)、
+                      talkto は「枝を読んで/ノートを足した」の合図だけでよい: 本文は省ける(書けば「補足」として後ろに付く)。
+                      説明もノートも本文も無ければ送らない。
+                      相手が ssh の子・チャットなら、説明とノートの全文がその機械へ渡る
+  --review            --node と一緒に: 相手を協力でなく見直し役として加える
+  --hand-over         --node と一緒に: 枝を丸ごと渡し、相手を担当にする(自分が担当する枝か、担当のいない枝だけ。子には使えない)。
+                      枝をほかの人に見せているなら、その人たちは新しい担当のチャットも読めるようになる
+  --model 名          送る前に相手のモデルを切り替える(名は default・opus・sonnet・haiku。--to と一緒に)。
+                      効くのは、root・ホスト・devbox の Claude(会話だけ・画面あり)の、接続・協力の相手か
+                      aiza-spawn で作った自分の子。画面ありは入力待ちのときだけ端末に /model を打つ。
+                      Codex・Email・ssh の機械の Claude・ほかの利用者との連携・親には使えない(送らずにエラー)。
+                      相手が応答中・止まっている・カード待ちなら切り替えずに送り、結果に「切り替えず」と出る。
+                      切り替えたことは相手の会話にも1行出る
+  --urgent            急ぎ。担当・親が30分以上止まっていると、協力・子からの報告はためて後でまとめて届きます
+                      (最長2時間。ためた時はそう表示)。担当の返事が無いと進めない時だけ付けると、すぐ届きます
+  --no-wait           届くのを待たずに終わる(相手・枝の確かめは待ち、だめなら送らずにエラー)
   -                   文を標準入力から読む(文の引数が無いときも同じ)
   --                  ここから後はオプションでなく文として扱う(- で始まる文を送るとき)
 
@@ -78,22 +101,28 @@ aiza の「セッション連携」でこのセッションとつながってい
 
 def usage_error(msg):
     print(f"talkto: {msg}", file=sys.stderr)
-    print('使い方: talkto --to 名前 "相手に送る文"   (全員へは --all。詳しくは talkto --help)', file=sys.stderr)
+    print('使い方: talkto --to ID "相手に送る文"   (全員へは --all。詳しくは talkto --help)', file=sys.stderr)
     return 2
 
 
 LIST = object()
 ALL = object()
-NEED_TO = "--to <名前> か --all(全員へ)を付けてください。送っていません。"
+NEED_TO = "--to <ID> か --all(全員へ)を付けてください。送っていません。"
+NODE_RE = re.compile(r"^n[0-9a-f]{12}$")
+MODELS = ("default", "opus", "sonnet", "haiku")   # the backend's TALKTO_MODELS (the deployment notes)
 
 
 def parse(argv):
-    """(text or None to read stdin, no_wait, to) or an int exit code; text
+    """(text or None to read stdin, no_wait, to, node, model, urgent, how) or an int exit code; text
     is LIST for `talkto --list`. `to` is ALL for `--all` (2026-11-27, the
-    user: "引数なしだとエラーで、放送はオプションにしてください"), None
+    user), None
     when neither --to nor --all was given."""
     no_wait = False
+    urgent = False
     to = None
+    node = None
+    model = None
+    how = None          # with --node: "review" / "hand_over"
     words = []
     i = 0
     while i < len(argv):
@@ -107,9 +136,35 @@ def parse(argv):
         if a == "--list":
             if len(argv) > 1:
                 return usage_error("--list にはほかの引数を付けられません")
-            return LIST, False, None
+            return LIST, False, None, None, None, False, None
         if a == "--no-wait":
             no_wait = True
+        elif a == "--urgent":
+            urgent = True
+        elif a in ("--review", "--hand-over"):
+            if how is not None:
+                return usage_error("--review と --hand-over は一緒に(二度)使えません")
+            how = a[2:].replace("-", "_")
+        elif a == "--node" or a.startswith("--node="):
+            if a == "--node":
+                if i + 1 >= len(argv):
+                    return usage_error("--node のあとに枝の ID がありません")
+                i += 1
+                node = argv[i]
+            else:
+                node = a[len("--node="):]
+            if not NODE_RE.match(node):
+                return usage_error("--node の ID の形が違います(aiza-tree が出す n で始まる ID)")
+        elif a == "--model" or a.startswith("--model="):
+            if a == "--model":
+                if i + 1 >= len(argv):
+                    return usage_error("--model のあとにモデルの名前がありません")
+                i += 1
+                model = argv[i]
+            else:
+                model = a[len("--model="):]
+            if model not in MODELS:
+                return usage_error(f"--model に使える名前は {'・'.join(MODELS)} です")
         elif a == "--all":
             if to not in (None, ALL):
                 return usage_error("--to と --all は一緒に使えません")
@@ -119,29 +174,39 @@ def parse(argv):
                 return usage_error("--to と --all は一緒に使えません")
             if a == "--to":
                 if i + 1 >= len(argv):
-                    return usage_error("--to のあとに相手の名前がありません")
+                    return usage_error("--to のあとに相手の ID がありません")
                 i += 1
                 to = argv[i]
             else:
                 to = a[len("--to="):]
             if not to.strip():
-                return usage_error("--to の名前が空です")
+                return usage_error("--to の ID が空です")
         elif a == "-":
             words = argv[i + 1:]
             if words:
                 return usage_error("'-'(標準入力から読む)のあとに文は付けられません")
-            return None, no_wait, to
+            break
         elif a.startswith("-") and len(a) > 1:
             return usage_error(f"知らないオプションです: {a}('-' で始まる文は talkto -- \"{a}…\" で送れます)")
         else:
             words = argv[i:]
             break
         i += 1
-    return (" ".join(words) if words else None), no_wait, to
+    if node is not None and to is ALL:
+        return usage_error("--node は --to(1人)と一緒に使ってください(--all とは使えません)")
+    if how is not None and node is None:
+        return usage_error(f"--{how.replace('_', '-')} は --node <枝ID> と一緒に使ってください")
+    if model is not None and to is ALL:
+        return usage_error("--model は --to(1人)と一緒に使ってください(--all とは使えません)")
+    return (" ".join(words) if words else None), no_wait, to, node, model, urgent, how
 
 
-def wait_for_status(status_path, item_id):
+def wait_for_status(status_path, item_id, early=False):
+    """The backend's word on item_id, or None after WAIT_SECONDS. "accepted"
+    (every check passed, the text is going: the deployment notes) ends the
+    wait only when `early`; otherwise the final word is waited for."""
     deadline = time.time() + WAIT_SECONDS
+    seen = None
     while time.time() < deadline:
         try:
             target = Path(status_path)
@@ -156,7 +221,11 @@ def wait_for_status(status_path, item_id):
                     except ValueError:
                         continue
                     if isinstance(obj, dict) and obj.get("id") == item_id:
-                        return obj
+                        if obj.get("status") != "accepted":
+                            return obj
+                        seen = obj
+            if early and seen is not None:
+                return seen
         except (OSError, ValueError):
             pass
         time.sleep(0.3)
@@ -167,7 +236,7 @@ def main():
     parsed = parse(sys.argv[1:])
     if isinstance(parsed, int):
         return parsed
-    text, no_wait, to = parsed
+    text, no_wait, to, node, model, urgent, how = parsed
     path = os.environ.get("AIZA_TALKTO")
     if not path:
         print("talkto: $AIZA_TALKTO is not set -- this shell was not started by AI-za, "
@@ -183,17 +252,28 @@ def main():
         item = {"ts": time.time(), "id": item_id, "list": True}
     elif text is None:
         if sys.stdin.isatty():
-            return usage_error("送る文がありません")
-        text = sys.stdin.read()
+            if node is None:
+                return usage_error("送る文がありません")
+            text = ""                    # --node: the branch's 説明 and notes go (木だけ読めば)
+        else:
+            text = sys.stdin.read()
     if text is not LIST:
-        if not text.strip():
-            return usage_error("送る文が空です")
+        if not text.strip() and node is None:
+            return usage_error("送る文が空です(本文を省けるのは --node <枝ID> のときだけ)")
         item_id = secrets.token_hex(8)
         item = {"ts": time.time(), "id": item_id, "text": text}
         if to is ALL:
             item["all"] = True
         else:
             item["to"] = to
+            if node is not None:
+                item["node"] = node
+            if how is not None:
+                item[how] = True
+            if model is not None:
+                item["model"] = model
+        if urgent:
+            item["urgent"] = True
     line = json.dumps(item)
     try:
         target = Path(path)
@@ -213,8 +293,18 @@ def main():
             print(st.get("msg") or st.get("status"), file=sys.stderr)
         return 1
     if no_wait and text is not LIST:
-        print("talkto: 送りました(結果は待っていません)")
-        return 0
+        # Only the checks are waited for (the deployment notes, 2026-12-03:
+        # a mistyped --node said 「送りました」 and sent nothing).
+        st = wait_for_status(os.path.join(os.path.dirname(path), "talkto_status.jsonl"), item_id, early=True)
+        if st is None:
+            print("talkto: 受け付けましたが、送れるかはまだ確認できません。あとで届くことがあるので、"
+                  "同じ文を送り直さないでください。")
+            return 0
+        if st.get("status") in ("accepted", "delivered"):
+            print("talkto: 送りました(届いたかは待っていません)")
+            return 0
+        print(f"talkto: {st.get('msg') or st.get('status')}", file=sys.stderr)
+        return 1
     st = wait_for_status(os.path.join(os.path.dirname(path), "talkto_status.jsonl"), item_id)
     if text is LIST:
         if st is None:

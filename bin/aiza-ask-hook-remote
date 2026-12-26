@@ -58,7 +58,7 @@ trap 'done_line terminal; exit 0' TERM HUP INT
 printf '{"ts":%s,"id":"%s","ask_hook":"%s","pane":%s,"b64":"%s"}\n' \
     "$(date +%s)" "$id" "$mode" "$pane" "$(printf '%s' "$payload" | b64)" >> "$d/$AIZA_TALKTO_ID.jsonl" 2>/dev/null || exit 0
 
-# No time limit (2026-11-25, the user: claude も切れないように): 20 days, as
+# No time limit (2026-11-25, the user): 20 days, as
 # the settings allow (Claude Code's timer cannot go past about 24.8 days); the
 # parent check below ends it when Claude goes away.
 wait_s=1728000

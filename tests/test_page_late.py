@@ -18,10 +18,12 @@ CASES = {
     "late: a share answered after moving to another session": ({f"POST /sessions/{S0}/share": [
         {"after": OPENED_S1, "body": {"shared_with": ["bob"], "shared_read": []}}]}, [
         ("document.getElementById('share-btn').click()", 300),
-        ("const p = document.getElementById('share-pane'); p.querySelector('#share-target').value = 'user';"
+        ("document.getElementById('share-open-btn').click()", 400),
+        ("const p = document.querySelector('.aiza-pop-share'); p.querySelector('#share-target').value = 'user';"
          " p.querySelector('#share-target').dispatchEvent(new Event('change'));"
          " p.querySelector('#share-username').value = 'bob'; p.querySelector('#share-add-btn').click();"
          f" window.aizaExt.app.openSessionById('{S1}')", 2500),
+        ("out.oldShareClosed = !document.querySelector('.aiza-pop-share')", 200),
         ("document.getElementById('share-btn').click()", 300),
         ("out.at = window.__aizaSession();"
          " out.rows = [...document.querySelectorAll('#share-pane .share-row')].map((e) => e.dataset.user)", 100),
@@ -50,6 +52,7 @@ class PageLateTest(unittest.TestCase):
     def test_a_late_share_does_not_show_on_the_session_moved_to(self):
         out = self.got("late: a share answered after moving to another session")
         self.assertEqual(out["at"], S1)
+        self.assertTrue(out["oldShareClosed"])
         self.assertEqual(out["rows"], [])
 
     def test_a_late_patrol_step_does_not_move_away_from_where_the_user_went(self):

@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""aiza-redact -- 発言を「(利用者の依頼で削除)」に置き換える(the deployment notes)。
+
+2026-11-29、利用者の決定。行は抜かず、
+文字列の中の当たる「行」(改行で区切った1行)を置き換える。何を消したかは、ここも呼び手も出さない(数だけ)。
+
+  import(backend、木): Matcher・redact_jsonl・redact_text・map_offset(中身の変換だけ。ファイルは呼び手が開く)
+  aiza-redact apply --spec SPEC FILE...      本人のファイル(~/.aiza-state の下など)を置き換える
+  aiza-redact-root --user U --spec SPEC      root の手で(root のセッションの Claude Code の会話記録)。
+      root tmux の道(backend の run-shell)から呼ばれる。SPEC は ~U/.aiza-state/redact/pending/ の
+      本人のファイル、置き換えるのは SPEC の transcript(/root/.claude/projects/ の下の .jsonl)と
+      その subagents/ だけ。結果(数と、頼まれた行数のバイト位置)は SPEC の隣の .result に。
+
+SPEC(JSON): {"keywords": [語], "lines": [行], "whole": [文], "after_ts": 秒 | ISO | null,
+             "transcript": パス, "lines_at": {パス: [行数]}}
+- keywords: その語を含む行。lines: その行(4字以上)を含む行。whole: 文字列全体がこれと同じなら全体を。
+- 消さない所: ID・時刻・署名・画像などの値(KEEP_KEYS・ID_KEY_RE)。空白の無い長い文字列(base64・トークン)は、
+  頼まれた文・行・語と同じか、区切り(= :。鍵らしい形なら / も)の後にそれが丸ごと入っている時だけ
+  (貼った鍵そのものを消すため)。差分の行(structuredPatch)は、行頭の + と - を外して比べる。
+  thinking ブロックは文だけを置き換え、署名は残す(2026-11-29、2.1.332 で再開が通ることを確かめた)。
+"""
+import json
+import os
+import re
+import stat
+import sys
+
+REPLACEMENT = "(利用者の依頼で削除)"
+LINE_MIN = 4
+KEEP_KEYS = frozenset({
+    "id", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "session_id", "tool_use_id", "requestId",
+    "promptId", "prompt_id", "signature", "data", "media_type", "ts", "timestamp", "seq", "type", "kind", "op",
+    "owner", "user", "members", "session", "session_owner", "via", "state", "role", "preset", "model", "version",
+    "gitBranch", "cwd", "msg", "file", "path", "conv", "parent", "visibility", "links", "tmux_name",
+    "tmux_location", "claude_session_id", "ask_id", "agentId", "slug", "userType", "entrypoint",
+    "deploy", "filePath", "file_path", "worktreePath", "gitCommit",
+})
+OPAQUE_RE = re.compile(r"[A-Za-z0-9+/=_.:\-]{24,}")
+
+
+# keys whose long unbroken strings are never what someone wrote: ids, digests, images
+ID_KEY_RE = re.compile(r"(?:^|_)(?:id|ids|uuid|hash|digest|ref|base64|blob)$|(?:Id|ID|Ids|IDs|Uuid|UUID|Hash|Hashes|Digest|Ref)$")
+UUID_ANY_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+TEXT_KEYS = frozenset({None, "text", "content", "prompt", "lastPrompt", "result", "thinking", "note", "desc", "title"})
+TOKEN_MIN = 16      # a piece shorter than this is not looked for inside a long unbroken string
+
+
+def _opaque(s):
+    return len(s) >= 24 and OPAQUE_RE.fullmatch(s) is not None
+
+
+def _key_like(x):
+    """Whether x looks like a key someone pasted, not a name in a path: a run of 16 letters and digits mixed, or
+    (base64url, broken by its own - and _) capitals, small letters and digits all through."""
+    if any(re.search(r"[A-Za-z]", r) and re.search(r"[0-9]", r) for r in re.findall(r"[A-Za-z0-9+]{16,}", x)):
+        return True
+    x = re.sub(r"[-_]", "", x)
+    return (re.fullmatch(r"[A-Za-z0-9]{20,}", x) is not None and all(re.search(c, x) for c in ("[A-Z]", "[a-z]", "[0-9]"))
+            and len(re.findall(r"[A-Za-z][0-9]|[0-9](?=[A-Za-z])", x)) >= 6)
+
+
+def may_be_text(s, key=None):
+    """Whether `s`, the value of `key`, may be something someone wrote: a long unbroken string (a key pasted alone)
+    is, but for an id, a digest or an image by its key; one that has an id's form only where text goes."""
+    if key in KEEP_KEYS:
+        return False
+    s = s.strip()
+    return not _opaque(s) or not (isinstance(key, str) and ID_KEY_RE.search(key)
+                                  or UUID_ANY_RE.fullmatch(s) and key not in TEXT_KEYS)
+
+
+class Matcher:
+    def __init__(self, keywords=(), lines=(), whole=(), replacement=REPLACEMENT):
+        self.keywords = [k for k in keywords if isinstance(k, str) and k]
+        self.lines = sorted({x.strip() for x in lines if isinstance(x, str) and len(x.strip()) >= LINE_MIN})
+        self.whole = {x.strip() for x in whole if isinstance(x, str) and x.strip()}
+        self.replacement = replacement
+
+    @classmethod
+    def of(cls, spec):
+        return cls(spec.get("keywords") or (), spec.get("lines") or (), spec.get("whole") or (),
+                   spec.get("replacement") or REPLACEMENT)
+
+    def empty(self):
+        return not (self.keywords or self.lines or self.whole)
+
+    def line_hit(self, line):
+        s = line.strip()
+        if not s or s == self.replacement:
+            return False
+        return (any(k in line for k in self.keywords) or any(x in line for x in self.lines)
+                or _opaque(s) and s in self.whole)
+
+    def token_hit(self, s):
+        """Whether a long unbroken string is what is removed, or has it after one of = : / (KEY=…) to its end or
+        another = : . -- a path is not hit by one above it, and after a / only what looks like a key is."""
+        for x in (*self.whole, *self.lines, *self.keywords):
+            if x == s:
+                return True
+            at = s.find(x) if len(x) >= TOKEN_MIN else -1
+            before = "=:/" if at > 0 and _key_like(x) else "=:"
+            while at >= 0:
+                end = at + len(x)
+                if (at == 0 or s[at - 1] in before) and (end == len(s) or s[end] in "=:."):
+                    return True
+                at = s.find(x, at + 1)
+        return False
+
+    def text(self, s, key=None):
+        """(s with its hit lines replaced, how many). `key`: the JSON key it is the value of."""
+        if not s:
+            return s, 0
+        if _opaque(s.strip()):
+            return (self.replacement, 1) if may_be_text(s, key) and self.token_hit(s.strip()) else (s, 0)
+        if s.strip() in self.whole:
+            return self.replacement, 1
+        out, n = [], 0
+        for line in s.split("\n"):
+            if self.line_hit(line):
+                out.append(self.replacement)
+                n += 1
+            else:
+                out.append(line)
+        return ("\n".join(out), n) if n else (s, 0)
+
+    def diff_line(self, s):
+        """A line of a diff (structuredPatch): as text without its mark (+, -, space), which stays."""
+        if isinstance(s, str) and s[:1] in ("+", "-", " "):
+            new, n = self.text(s[1:])
+            if n:
+                return s[0] + new, n
+        return self.value(s)
+
+    def value(self, v, key=None):
+        """A JSON value with its free-text strings redacted: (new, how many). What a key of KEEP_KEYS holds is
+        kept whole, but for the text of a file Read gave (toolUseResult's "file": {"content": …})."""
+        if key in KEEP_KEYS:
+            if key == "file" and isinstance(v, dict) and isinstance(v.get("content"), str):
+                y, n = self.text(v["content"], "content")
+                return (dict(v, content=y), n) if n else (v, 0)
+            return v, 0
+        if isinstance(v, str):
+            return self.text(v, key)
+        if isinstance(v, list):
+            out, n = [], 0
+            for x in v:
+                y, k = self.value(x, key if isinstance(key, str) and ID_KEY_RE.search(key) else None)
+                out.append(y)
+                n += k
+            return (out, n) if n else (v, 0)
+        if isinstance(v, dict):
+            out, n = {}, 0
+            for k, x in v.items():
+                # a tool's input is kept by tool id in Claude Code's log (wireToolInputs): its keys are ids
+                if k == "lines" and isinstance(x, list) and "oldStart" in v:      # a hunk of structuredPatch
+                    done = [self.diff_line(line) for line in x]
+                    y, c = [d[0] for d in done], sum(d[1] for d in done)
+                else:
+                    y, c = self.value(x, None if key == "wireToolInputs" else k)
+                out[k] = y
+                n += c
+            return (out, n) if n else (v, 0)
+        return v, 0
+
+
+def _ts_of(obj):
+    """A row's time in seconds (aiza's "ts", Claude Code's "timestamp"), or None."""
+    t = obj.get("ts") if isinstance(obj, dict) else None
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        return float(t)
+    t = obj.get("timestamp") if isinstance(obj, dict) else None
+    if isinstance(t, str):
+        return _iso(t)
+    return None
+
+
+def _iso(s):
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def after_of(spec):
+    a = spec.get("after_ts")
+    if isinstance(a, (int, float)) and not isinstance(a, bool):
+        return float(a)
+    if isinstance(a, str):
+        return _iso(a)
+    return None
+
+
+def _encode_like(obj, raw):
+    """JSON of obj written the way raw was (\\u escapes or not)."""
+    return json.dumps(obj, ensure_ascii=b"\\u" in raw).encode()
+
+
+def _same_length(obj, raw, m, base):
+    """The redacted row as bytes no longer than raw, padded with spaces to
+    its length (JSON allows them), so a reader's byte positions in the file
+    stay right (the record's cursor, talkto's offset, a tailer). None when
+    it cannot be made to fit (the caller then maps the positions)."""
+    new = _encode_like(obj, raw)
+    if len(new) > len(raw):
+        # a hit row's own replacement as "" (a whole event, by row(), stays as it was made)
+        bare = Matcher(m.keywords, m.lines, m.whole, "")
+        obj2, _ = bare.value(base)
+        new = _encode_like(obj2, raw)
+    if len(new) > len(raw):
+        return None
+    return new + b" " * (len(raw) - len(new))
+
+
+def redact_jsonl(data, m, after=None, row=None, keep_len=True):
+    """bytes of a .jsonl -> (new bytes, how many, old line ends, new line ends).
+    A row before `after` (by its ts/timestamp) is left as it is; a row
+    without a time after one that is kept counts as after. row(obj) may
+    change a row first (whole events by seq) and return (obj, n). A line
+    that is not JSON is redacted as text. The last line without its end is
+    left alone (still being written). keep_len: every line keeps its byte
+    length where it can (_same_length)."""
+    out, n = [], 0
+    old_ends, new_ends = [], []
+    pos = newpos = 0
+    started = after is None
+    parts = data.split(b"\n")
+    tail = parts.pop()
+    for raw in parts:
+        pos += len(raw) + 1
+        new = raw
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = None
+        if obj is not None and not started:
+            t = _ts_of(obj)
+            started = t is not None and t >= after
+        if started:
+            if obj is not None:
+                c0 = 0
+                if row is not None:
+                    obj, c0 = row(obj)
+                obj2, c = m.value(obj)
+                if c or c0:
+                    new = (_same_length(obj2, raw, m, obj) if keep_len else None) or _encode_like(obj2, raw)
+                    n += c + c0
+            elif raw.strip():
+                txt, c = m.text(raw.decode("utf-8", "replace"))
+                if c:
+                    new = txt.encode()
+                    n += c
+        out.append(new)
+        newpos += len(new) + 1
+        old_ends.append(pos)
+        new_ends.append(newpos)
+    body = b"\n".join(out) + (b"\n" if out else b"") + tail
+    return body, n, old_ends, new_ends
+
+
+def redact_text(data, m):
+    """bytes of a plain text log -> (new bytes, how many)."""
+    txt, n = m.text(data.decode("utf-8", "replace"))
+    return (txt.encode(), n) if n else (data, 0)
+
+
+def map_offset(off, old_ends, new_ends):
+    """A byte position at a line end in the old file -> the same place in the new one."""
+    if off <= 0:
+        return off
+    import bisect
+    i = bisect.bisect_left(old_ends, off)
+    if i < len(old_ends) and old_ends[i] == off:
+        return new_ends[i]
+    # inside a line or past the last whole line: shift by what changed before it
+    before = old_ends[i - 1] if i else 0
+    return off - before + (new_ends[i - 1] if i else 0)
+
+
+def line_offset(lines, new_ends):
+    """The byte position after `lines` whole lines of the new file."""
+    if lines <= 0:
+        return 0
+    return new_ends[min(lines, len(new_ends)) - 1] if new_ends else 0
+
+
+# ---- files (the CLI; the backend opens its own through its sandbox-safe calls) ----
+
+def _read_nofollow(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+        return b"".join(chunks), st
+    finally:
+        os.close(fd)
+
+
+def _write_like(path, data, st):
+    """Replace path with data, same mode and owner, by a rename in its folder."""
+    d, name = os.path.split(path)
+    tmp = os.path.join(d, f".{name}.redact.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(st.st_mode))
+    try:
+        os.write(fd, data)
+        if os.geteuid() == 0:
+            os.fchown(fd, st.st_uid, st.st_gid)
+        os.fchmod(fd, stat.S_IMODE(st.st_mode))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def apply_file(path, m, after=None, lines_at=()):
+    """Redact one file in place: (how many, {lines: new byte offset})."""
+    data, st = _read_nofollow(path)
+    if path.endswith(".jsonl"):
+        for _ in range(5):
+            new, n, _old, ends = redact_jsonl(data, m, after)
+            data2, st2 = _read_nofollow(path)
+            if data2 == data:
+                break
+            data, st = data2, st2     # grew while reading: once more
+        offsets = {int(k): line_offset(int(k), ends) for k in lines_at}
+    else:
+        new, n = redact_text(data, m)
+        offsets = {}
+    if n:
+        _write_like(path, new, st)
+    return n, offsets
+
+
+def load_spec(path):
+    data, _ = _read_nofollow(path)
+    spec = json.loads(data)
+    if not isinstance(spec, dict):
+        raise ValueError("bad spec")
+    return spec
+
+
+def cmd_apply(argv):
+    if len(argv) < 3 or argv[0] != "--spec":
+        sys.exit(__doc__)
+    spec = load_spec(argv[1])
+    m, after = Matcher.of(spec), after_of(spec)
+    total = 0
+    for p in argv[2:]:
+        n, _ = apply_file(p, m, after)
+        total += n
+    print(json.dumps({"replaced": total}))
+
+
+ROOT_PROJECTS = "/root/.claude/projects/"
+PENDING_RE = re.compile(r"^[0-9a-f-]{8,64}(\.[0-9]+)?\.json$")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _user_spec(user, name):
+    """The user's own pending spec, reached from /home without following a link."""
+    import pwd
+    pw = pwd.getpwnam(user)
+    if pw.pw_uid < 1000 or not PENDING_RE.match(name):
+        raise PermissionError("bad user or name")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in [x for x in pw.pw_dir.split("/") if x] + [".aiza-state", "redact", "pending"]:
+            nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        sfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            st = os.fstat(sfd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != pw.pw_uid or st.st_size > (4 << 20):
+                raise PermissionError("not the user's file")
+            spec = json.loads(os.read(sfd, 4 << 20))
+        finally:
+            os.close(sfd)
+        return spec, fd, pw
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def cmd_root(argv):
+    if os.geteuid() != 0:
+        sys.exit("root で")
+    try:
+        user = argv[argv.index("--user") + 1]
+        name = argv[argv.index("--spec") + 1]
+    except (ValueError, IndexError):
+        sys.exit(__doc__)
+    spec, dfd, pw = _user_spec(user, os.path.basename(name))
+    try:
+        t = spec.get("transcript")
+        if (not isinstance(t, str) or not t.startswith(ROOT_PROJECTS) or os.path.realpath(t) != t
+                or not t.endswith(".jsonl") or not UUID_RE.match(os.path.basename(t)[:-6])):
+            raise PermissionError("not a root conversation log")
+        m, after = Matcher.of(spec), after_of(spec)
+        want = spec.get("lines_at") if isinstance(spec.get("lines_at"), dict) else {}
+        result = {"replaced": 0, "offsets": {}}
+        files = [t]
+        sub = t[:-6] + "/subagents"
+        if os.path.isdir(sub) and not os.path.islink(sub) and not os.path.islink(t[:-6]):
+            files += sorted(os.path.join(sub, x) for x in os.listdir(sub) if x.endswith(".jsonl"))
+        for p in files:
+            if not os.path.exists(p):
+                continue
+            n, offs = apply_file(p, m, after, want.get(p) or ())
+            result["replaced"] += n
+            if offs:
+                result["offsets"][p] = offs
+        out = os.path.basename(name) + ".result"
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        try:
+            os.write(fd, json.dumps(result).encode())
+            os.fchown(fd, pw.pw_uid, pw.pw_gid)
+        finally:
+            os.close(fd)
+        print(json.dumps({"replaced": result["replaced"]}))
+    finally:
+        os.close(dfd)
+
+
+def main(argv):
+    if os.path.basename(sys.argv[0]) == "aiza-redact-root" or argv[:1] == ["root"]:
+        return cmd_root(argv[1:] if argv[:1] == ["root"] else argv)
+    if argv[:1] == ["apply"]:
+        return cmd_apply(argv[1:])
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

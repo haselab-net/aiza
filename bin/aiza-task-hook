@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """aiza-task-hook -- Claude Code hooks for aiza's to-do list (the deployment notes).
 
 Run from managed settings (the sandbox image's and the host's
@@ -37,6 +37,7 @@ if _aiza_os.path.basename(_aiza_sys.argv[0]).startswith("aigw-"):
 import json
 import os
 import re
+import socket
 import sys
 
 from pathlib import Path
@@ -48,6 +49,7 @@ from aiza_status import RULE, rule
 from aiza_session_io import open_output_directory, open_talkto, record_failure
 
 KEEP = ("hook_event_name", "notification_type", "message", "stop_hook_active", "session_id", "transcript_path", "source")
+NOTE_HEAD = "[AI座 より。利用者には見えていません]"   # aiza-backend NUDGE_HEAD
 TAIL = 1500  # the status line is the last line; keeps the write one small append
 
 
@@ -138,11 +140,33 @@ def main():
         return
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "start":
-        print(rule())
-        sys.stdout.flush()
+        # The rule is in Claude's system prompt instead when aiza launched it so (AIZA_RULE_SYS, set
+        # with --append-system-prompt-file, 2026-12-07): printed here it was context the model went
+        # over again before each answer (about 2 s on a short one). A launch without it still gets it.
+        if not os.environ.get("AIZA_RULE_SYS"):
+            print(rule())
+            sys.stdout.flush()
         payload = read_payload()
         if payload.get("session_id"):
             append(talkto, {"conv": conv_info(payload)})
+        return
+    if mode == "prompt":
+        # UserPromptSubmit (2026-12-04): a note aiza left for this session's AI (枝分けの促し),
+        # printed once -- stdout becomes context for Claude, never shown on the user's screen
+        # Not in a box (box-<name>: the Email box, whose new-mail session reads mail from outside and
+        # could leave a note for another session there); only aiza's own words (漏洩対策, 2026-12-04)
+        if socket.gethostname().startswith("box-"):
+            return
+        note = Path(talkto).with_name("aiza_note.txt")
+        try:
+            if note.is_file() and not note.is_symlink():
+                text = note.read_text(encoding="utf-8", errors="replace")[:2000]
+                note.unlink()
+                if text.startswith(NOTE_HEAD):
+                    print(text.strip())
+                    sys.stdout.flush()
+        except OSError:
+            pass
         return
     if mode != "event":
         return

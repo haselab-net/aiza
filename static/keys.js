@@ -30,8 +30,7 @@
   ];
   const GRID_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789".split("");
   // Claude Code's two-key Ctrl chords, one tap each while Ctrl is armed
-  // (2026-11-20, the user: キーボードのctlにxsやbbなどclaude で２キー連続で
-  // 入れるよく使うものを足して). From Claude Code's own default bindings.
+  // (2026-11-20, the user). From Claude Code's own default bindings.
   // 「b b」 is what a terminal under tmux needs to pass one Ctrl+B through
   // (tmux eats the first); keys sent here go straight to the pane, so one
   // Ctrl+B is what Claude gets either way.
@@ -60,8 +59,7 @@
     gridEl.innerHTML = "";
 
     // File attach (2026-09-08, at the user's request; first at the far
-    // right of this row, at the far left since 2026-11-27, the user:
-    // ファイル添付のボタンを一番左に移動). Deliberately only here, not in #composer -- this
+    // right of this row, at the far left since 2026-11-27, the user). Deliberately only here, not in #composer -- this
     // whole toolbar is already hidden for the headless "claude" preset
     // (buildKeyToolbar is never even reached for it, see hasPane below), so
     // this button is tmux-preset-only by the same rule everything else in
@@ -69,7 +67,7 @@
     // by pasting one directly into the composer (see the "paste" listener
     // on textEl further down).
     const attachBtn = document.createElement("button");
-    attachBtn.textContent = "📎";
+    attachBtn.append(window.aizaIcons.ic(window.aizaIcons.ICON.attach, "📎"));
     attachBtn.title = t("keys.attach_file");
     attachBtn.addEventListener("click", () => attachFileInputEl.click());
     modRowEl.appendChild(attachBtn);
@@ -77,8 +75,10 @@
     for (const [label, get, set] of MODIFIERS) {
       const btn = document.createElement("button");
       btn.textContent = label;
-      btn.className = "mod";
+      btn.className = "mod toggle";
+      btn.setAttribute("aria-pressed", "false");
       btn.dataset.mod = label;
+      btn.title = t("keys.mod_title", { k: label });
       btn.addEventListener("click", () => {
         set(!get());
         updateModButtons();
@@ -87,7 +87,9 @@
     }
     for (const [label, key] of NAMED_KEYS) {
       const btn = document.createElement("button");
-      btn.textContent = label;
+      // a key's name stays letters (the table), but an emoji's (🏡) is the icon
+      if (/\p{Extended_Pictographic}/u.test(label)) window.aizaIcons.setLabel(btn, label); else btn.textContent = label;
+      btn.title = t("keys.key_title", { k: key });
       btn.addEventListener("click", () => sendKey(key));
       modRowEl.appendChild(btn);
     }
@@ -98,6 +100,7 @@
       btn.textContent = k; // deliberately lowercase as displayed -- shift is
       // a separate explicit modifier now (Ctrl+Shift+a vs Ctrl+a must be
       // distinguishable), not implied by how the key label looks.
+      btn.title = t("keys.key_title", { k });
       btn.addEventListener("click", () => sendKey(k));
       gridEl.appendChild(btn);
     }
@@ -130,7 +133,9 @@
 
   function updateModButtons() {
     for (const [label, get] of MODIFIERS) {
-      modRowEl.querySelector(`button[data-mod="${label}"]`).classList.toggle("active", get());
+      const b = modRowEl.querySelector(`button[data-mod="${label}"]`);
+      b.classList.toggle("active", get());
+      b.setAttribute("aria-pressed", get() ? "true" : "false");
     }
     gridEl.classList.toggle("visible", armCtrl || armAlt || armShift);
     gridEl.classList.toggle("ctrl-only", armCtrl && !armAlt && !armShift);

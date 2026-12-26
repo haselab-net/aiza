@@ -46,6 +46,23 @@ class FolderWorkdirTest(unittest.TestCase):
         self.assertTrue((B.HOME / "proj/a/b").is_dir())
         self.assertIsNone(B.folder_cwd_for_new_session("mail-tui", "fa"))
 
+    def test_the_tops_workdir(self):
+        # The top's row's ⋯ (2026-11-28): a session made in no folder starts
+        # there, and a folder with none of its own or above it too; a
+        # folder's own still wins. Cleared, nothing is kept.
+        self.assertIsNone(B.folder_cwd_for_new_session("claude-tui", None))
+        B.apply_folder_ops([{"op": "root", "workdir": "~/top/"},
+                            {"op": "put", "folder": {"id": "fn", "name": "N"}}])
+        self.assertEqual(B.load_folders()["root_workdir"], "top")
+        self.assertEqual(B.folder_cwd_for_new_session("claude-tui", None), "top")
+        self.assertTrue((B.SANDHOME / "top").is_dir())
+        self.assertEqual(B.folder_cwd_for_new_session("claude-tui", "fn"), "top")
+        self.assertEqual(B.folder_cwd_for_new_session("claude-tui", "fc"), "proj/a")
+        with self.assertRaises(ValueError):
+            B.apply_folder_ops([{"op": "root", "workdir": "../x"}])
+        B.apply_folder_ops([{"op": "root", "workdir": ""}])
+        self.assertNotIn("root_workdir", B.load_folders())
+
     def test_auto_filing(self):
         B.file_new_session({"id": "s1", "cwd": str(B.SANDHOME / "proj/a/b/deep")}, "claude-tui")
         B.file_new_session({"id": "s2", "cwd": str(B.SANDHOME / "proj/a")}, "shell")

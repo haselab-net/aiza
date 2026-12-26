@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+"""aiza-root-card -- a root duty asks a person to allow something (the deployment notes, 2026-12-09).
+
+  aiza-root-card card --to <user> --text <text> --options <a>,<b>[,...] [--effect <text>] [--ttl <days>d]
+      -> the card's id (16 hex) on one line
+  aiza-root-card status <id>   -> the chosen option once it has taken effect, else an empty line
+                                  (not answered yet, taken back, cancelled, expired, or still in the
+                                  CARD_HOLD minutes after the answer in which it can be taken back)
+  aiza-root-card cancel <id>   -> withdraw it (a newer card for the same matter replaces it)
+  aiza-root-card clean         -> remove records ended more than KEEP_DAYS ago (also on every `card`)
+
+Root only (installed root:root 0700). The person answers on AI-za's page with their passkey
+(aiza-unlockd checks it); nothing of theirs can answer for them. --text and --effect are the duty's
+own fixed wording, never a member's text: shown as plain text. The card is never changed once made.
+"""
+import hashlib
+import json
+import os
+import pwd
+import re
+import secrets
+import stat
+import sys
+import tempfile
+import time
+
+CARD_DIR = "/var/lib/aiza-root-cards"
+OWNER_UID = 0   # who owns the records (a test's own uid in tests/unlockd_card_cases.py)
+KEEP_DAYS = 30
+TEXT_MAX, LINES_MAX, EFFECT_MAX = 500, 10, 200
+OPTION_MAX, OPTIONS_MIN, OPTIONS_MAX = 12, 2, 4
+TTL_DEFAULT, TTL_MAX = 7, 30
+ID_RE = re.compile(r"^[0-9a-f]{16}$")
+BAD_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁦-⁩﻿]")
+
+
+def content_hash(rec):
+    # the same as aiza-unlockd's card_content_hash
+    body = json.dumps([rec.get("text"), rec.get("effect"), rec.get("options")], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def die(msg, code=2):
+    print(f"aiza-root-card: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def ensure_dir():
+    try:
+        os.mkdir(CARD_DIR, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(CARD_DIR)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != OWNER_UID or st.st_mode & 0o077:
+        die(f"{CARD_DIR} must be root's own directory, mode 0700", 1)
+
+
+def load(card):
+    if not ID_RE.match(card or ""):
+        die("bad id")
+    try:
+        fd = os.open(os.path.join(CARD_DIR, card + ".json"), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != OWNER_UID or not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
+            return None
+        rec = json.loads(os.read(fd, 65536) or b"null")
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return rec if isinstance(rec, dict) and rec.get("id") == card else None
+
+
+def save(rec):
+    fd, tmp = tempfile.mkstemp(dir=CARD_DIR, prefix=".card-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(rec, f, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, os.path.join(CARD_DIR, rec["id"] + ".json"))
+
+
+def check_text(name, v, most, lines):
+    if not isinstance(v, str) or not v.strip() or len(v) > most or v.count("\n") > lines or BAD_CHARS.search(v):
+        die(f"{name}: 1-{most} characters, at most {lines} line breaks, no control or invisible characters")
+
+
+def clean(now):
+    """A card's record goes KEEP_DAYS after it ended: an open one's end is its expiry, an answered
+    one's when the answer took effect, a cancelled one's when it was cancelled."""
+    for n in os.listdir(CARD_DIR):
+        m = re.match(r"^([0-9a-f]{16})\.json$", n)
+        rec = load(m.group(1)) if m else None
+        if rec is None:
+            continue
+        ended = {"open": rec.get("expires_at"), "answered": rec.get("takes_effect_at"),
+                 "cancelled": rec.get("cancelled_at")}.get(rec.get("state"))
+        if isinstance(ended, (int, float)) and now - ended > KEEP_DAYS * 86400:
+            os.unlink(os.path.join(CARD_DIR, n))
+
+
+def main(argv):
+    if os.geteuid() != OWNER_UID:
+        die("root only", 1)
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    ensure_dir()
+    now = time.time()
+    op = argv[0]
+    if op == "status" and len(argv) == 2:
+        rec = load(argv[1])
+        ok = (rec is not None and rec.get("state") == "answered" and rec.get("content") == content_hash(rec)
+              and isinstance(rec.get("takes_effect_at"), (int, float)) and now >= rec["takes_effect_at"]
+              and isinstance(rec.get("answer"), str) and rec["answer"] in (rec.get("options") or []))
+        print(rec["answer"] if ok else "")
+        return 0
+    if op == "cancel" and len(argv) == 2:
+        rec = load(argv[1])
+        if rec is None:
+            die("no such card", 1)
+        rec.update(state="cancelled", cancelled_at=now)
+        save(rec)
+        return 0
+    if op == "clean" and len(argv) == 1:
+        clean(now)
+        return 0
+    if op != "card":
+        die("card / status <id> / cancel <id> / clean (--help)")
+    args, i = {}, 1
+    while i < len(argv):
+        k = argv[i]
+        if k not in ("--to", "--text", "--options", "--effect", "--ttl") or i + 1 >= len(argv) or k[2:] in args:
+            die(f"unknown, repeated or empty option: {k}")
+        args[k[2:]] = argv[i + 1]
+        i += 2
+    for k in ("to", "text", "options"):
+        if k not in args:
+            die(f"--{k} is needed")
+    try:
+        if pwd.getpwnam(args["to"]).pw_uid < 1000:
+            raise KeyError
+    except KeyError:
+        die("--to: no such person")
+    check_text("--text", args["text"], TEXT_MAX, LINES_MAX)
+    if "effect" in args:
+        check_text("--effect", args["effect"], EFFECT_MAX, 2)
+    options = args["options"].split(",")
+    if not OPTIONS_MIN <= len(options) <= OPTIONS_MAX or len(set(options)) != len(options) \
+            or any(not o.strip() or len(o) > OPTION_MAX or "\n" in o or BAD_CHARS.search(o) for o in options):
+        die(f"--options: {OPTIONS_MIN}-{OPTIONS_MAX} different ones, each 1-{OPTION_MAX} characters, comma-separated")
+    ttl = args.get("ttl", f"{TTL_DEFAULT}d")
+    m = re.match(r"^([0-9]{1,2})d$", ttl)
+    if not m or not 1 <= int(m.group(1)) <= TTL_MAX:
+        die(f"--ttl: 1d-{TTL_MAX}d")
+    clean(now)
+    rec = {"id": secrets.token_hex(8), "to": args["to"], "text": args["text"], "effect": args.get("effect"),
+           "options": options, "made_at": now, "expires_at": now + int(m.group(1)) * 86400, "state": "open"}
+    rec["content"] = content_hash(rec)
+    save(rec)
+    print(rec["id"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

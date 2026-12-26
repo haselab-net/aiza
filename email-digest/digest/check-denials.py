@@ -33,9 +33,8 @@ print(f"check-denials: 断られた操作 {len(denied)} 件")
 for d in denied:
     print("  - " + d[:300].replace("\n", " "))
 if denied:
-    msg = f"{len(denied)}件。最初: {denied[0]}"
-    body = json.dumps({"title": f"定期チェック: Auto モードで断られた操作 {len(denied)} 件"[:60],
-                       "message": msg[:299], "url": re.sub(r"^https?://[^/]+", "", cget("pageUrl", "/email/"))}).encode()
+    # 種類だけ(R5、2026-12-05): ロック画面の文は AI座 が決める。何が断られたかはこの記録(run.log)にだけ
+    body = json.dumps({"kind": "denied", "url": re.sub(r"^https?://[^/]+", "", cget("pageUrl", "/email/"))}).encode()
     try:
         req = urllib.request.Request(notify_url(), data=body, headers={"content-type": "application/json"})
         print("check-denials: notify ->", urllib.request.urlopen(req, timeout=5).status)

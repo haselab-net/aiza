@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+"""aiza-demo-check — the first steps of a new room, for real, through the public door
+(root, on the demo host; after a new room or box image, or a change to the door or relay).
+
+Makes a 1-seat room, comes in by its owner's link, then: many page requests at once
+(the page asks ~6 at once on opening: none may hang), the room says it is the demo
+(capabilities.demo, presets ["agent"]), the work tree makes a tree, an agent session
+starts and answers one turn through the relay, and ↻ opens it again once stopped. Closes the room at the end, whatever
+happened. Prints statuses only, never the link, token or cookie. Exit 0 when all passed.
+"""
+import http.client, json, re, subprocess, sys, threading, time
+
+fails = []
+
+
+def check(name, ok, info=""):
+    print(("ok  " if ok else "NG  ") + name, info, flush=True)
+    if not ok:
+        fails.append(name)
+
+
+out = subprocess.run(["aiza-demo-door", "create", "--seats", "1", "--hours", "1", "--label", "democheck"],
+                     capture_output=True, text=True)
+m = re.search(r"room ([0-9a-f]+)\n.*?https://([^/\s]+)/r/([a-z0-9]{24})/_door/join#(\S+)", out.stdout, re.S)
+if not m:
+    sys.exit("create failed: " + (out.stdout + out.stderr)[-300:].replace("#", "<#>"))
+rid, HOST, seat, tok = m.groups()       # the public name, as the door's own link has it
+cookie = None
+
+
+def req(method, path, body=None, timeout=30):
+    c = http.client.HTTPSConnection(HOST, timeout=timeout)
+    h = {"X-Door": "1"} if "/_door/" in path else {}
+    if cookie:
+        h["Cookie"] = cookie
+    if body is not None:
+        h["Content-Type"] = "application/json"
+        body = json.dumps(body)
+    c.request(method, f"/r/{seat}{path}", body=body, headers=h)
+    r = c.getresponse()
+    return r.status, r.getheader("set-cookie"), r.read()
+
+
+try:
+    print("room", rid)
+    st, sc, _ = req("POST", "/_door/claim", {"token": tok})
+    cookie = (sc or "").split(";")[0]
+    check("claim", st == 200 and bool(cookie), st)
+    for _ in range(30):                       # the room's gateway may still be starting
+        st, _, d = req("GET", "/agents/api/me")
+        if st == 200:
+            break
+        time.sleep(1)
+    check("me", st == 200 and b"demo1" in d, st)
+    res = []
+
+    def one(p):
+        t = time.time()
+        try:
+            st, _, _ = req("GET", "/agents/api" + p, timeout=15)
+        except Exception as e:
+            st = type(e).__name__
+        res.append((p, st, time.time() - t))
+    ps = ["/prefs", "/sessions", "/shared-with-me", "/session-order", "/folders", "/capabilities"] * 2
+    th = [threading.Thread(target=one, args=(p,)) for p in ps]
+    [x.start() for x in th]
+    [x.join() for x in th]
+    check("12 requests at once", all(s == 200 and t < 10 for _, s, t in res),
+          sorted({(p, s) for p, s, _ in res if s != 200}))
+    st, _, d = req("GET", "/agents/api/capabilities")
+    caps = json.loads(d) if st == 200 else {}
+    check("the room says it is the demo", caps.get("demo") is True and caps.get("presets") == ["agent"],
+          (caps.get("demo"), caps.get("presets")))
+    # the 新着 tab (ext/digest in the room): its script is listed, and /email/ is the seat's sample digest
+    st, _, d = req("GET", "/agents/api/config")
+    exts = [e.get("name") for e in json.loads(d).get("ext", [])] if st == 200 else []
+    check("the 新着 tab's script is there", "digest" in exts, (st, exts))
+    st, h, d = req("GET", "/email/")
+    check("新着 shows the sample items", st == 200 and "見本".encode() in d, (st, len(d)))
+    check("its titles open the sample mails, 設定 the sample settings",
+          b'href="mail?id=sample%3A1"' in d and b'href="settings"' in d and b'"withMail":true' in d)
+    st, _, d = req("GET", "/email/mail?id=sample%3A1")
+    check("a sample mail opens", st == 200 and "12月2日".encode() in d, (st, len(d)))
+    st, _, d = req("GET", "/email/settings")
+    check("the settings sample, nothing to change", st == 200 and "変えられません".encode() in d and b"disabled" in d, st)
+    check("no Slack or Discord in the room's 新着", not any(w in d for w in (b"Slack", b"Discord")))   # the user, 2026-11-28
+    # what an item's AI button does (client.js claude()): a session of the digest group, the item as its first message
+    st, _, d = req("POST", "/agents/api/sessions", {"preset": "agent", "label": "digest: democheck", "cwd": "",
+                                                   "group": "digest", "cols": 100, "rows": 40,
+                                                   "initial_message": "見本の項目です。Answer just: ok"})
+    check("an item starts an AI session", st == 201, (st, d[:120]))
+    st, _, d = req("POST", "/agents/api/tree", {"op": "add", "title": "democheck"})
+    check("make a tree", st == 200, (st, d[:100]))
+    st, _, d = req("GET", "/agents/api/tree")
+    check("the tree has it", st == 200 and any(n.get("title") == "democheck" for n in json.loads(d).get("nodes", [])), st)
+    st, _, d = req("POST", "/agents/api/sessions", {"preset": "agent", "label": "democheck"})
+    sid = json.loads(d).get("id") if st == 201 else None
+    check("start an agent session", bool(sid), st)
+    said = None
+    if sid:
+        st, _, _ = req("POST", f"/agents/api/sessions/{sid}/messages", {"text": "Answer just: ok", "typed": True})
+        for _ in range(36):
+            time.sleep(5)
+            st, _, d = req("GET", f"/agents/api/sessions/{sid}/events/page?limit=100")
+            for e in json.loads(d).get("events", []) if st == 200 else []:
+                if e.get("type") == "agent_output":
+                    said = (e.get("text") or "")[:40]
+            if said:
+                break
+    check("one turn through the relay", bool(said), repr(said))
+    # ↻ on a stopped agent session: the same session again (2026-11-29, the user)
+    if sid:
+        req("POST", f"/agents/api/sessions/{sid}/stop", {})
+        st, _, d = req("GET", "/agents/api/sessions")
+        m = next((x for x in json.loads(d).get("sessions", []) if x.get("id") == sid), {}) if st == 200 else {}
+        st, _, d = req("POST", "/agents/api/sessions", {"preset": "agent", "label": "democheck", "cwd": "",
+                                                       "resume": m.get("claude_session_id"), "replace_session": sid})
+        back = json.loads(d) if st == 201 else {}
+        check("resume a stopped agent session", m.get("stopped") is True and back.get("id") == sid and back.get("stopped") is False,
+              (st, m.get("stopped")))
+finally:
+    r = subprocess.run(["aiza-demo-door", "close", rid], capture_output=True, text=True)
+    print("closed", rid, r.returncode)
+sys.exit(1 if fails else 0)

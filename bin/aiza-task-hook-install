@@ -15,11 +15,15 @@ their machine's home), over the backend's own ssh config:
     AskUserQuestion ("pre"); any earlier aiza-task-hook / aiza-ask-hook
     entries are replaced, everything else is kept. The old file is kept as
     settings.json.bak-aiza-hook-<date>.
+  - the same in each aiza user's own Claude directory there,
+    ~/.aiza-claude/<user>/settings.json (the deployment notes; a new
+    one starts as a copy of the shared ~/.claude/settings.json).
 A machine that cannot be reached is reported and skipped.
 """
 import datetime
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -28,7 +32,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 SSH = ["ssh", "-F", "/opt/aiza-ssh/config", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes"]
 MACHINES = "/etc/aiza/ssh_machines.json"
 CMD = "~/.local/bin/aiza-task-hook"
-EVENTS = {"SessionStart": "start", "Stop": "event", "Notification": "event"}
+EVENTS = {"SessionStart": "start", "Stop": "event", "Notification": "event", "UserPromptSubmit": "prompt"}
 ASK_CMD = "~/.local/bin/aiza-ask-hook"
 # event -> (mode, matcher, timeout): as aiza-ask-hook's own entries on the host
 # (6 hours while the terminal can answer too; 30 minutes when it cannot).
@@ -74,18 +78,36 @@ def ask_script():
         return f.read()
 
 
-def install(host, body, dry, ask_body=""):
-    r = ssh(host, "cat ~/.claude/settings.json 2>/dev/null || true")
+CONF_DIR_RE = re.compile(r"^(\.claude|\.aiza-claude/[a-z_][a-z0-9_.-]{0,31})$")
+
+
+def conf_dirs(host):
+    """The Claude directories on that host, relative to its home: the shared
+    one and every aiza user's own; None if it cannot be reached."""
+    r = ssh(host, 'for d in ~/.aiza-claude/*/; do [ -d "$d" ] && printf "%s\\n" ".aiza-claude/$(basename "$d")"; done; true')
     if r.returncode != 0:
-        return f"unreachable ({r.stderr.decode(errors='replace').strip()[:80]})"
-    raw = r.stdout.decode("utf-8", errors="replace").strip()
-    try:
-        settings = json.loads(raw) if raw else {}
-    except ValueError:
-        return "settings.json is not JSON; left alone"
-    new = json.dumps(merged(settings), ensure_ascii=False, indent=2) + "\n"
+        return None
+    own = [d for d in r.stdout.decode(errors="replace").split() if CONF_DIR_RE.match(d) and d != ".claude"]
+    return [".claude", *sorted(own)]
+
+
+def install(host, body, dry, ask_body=""):
+    dirs = conf_dirs(host)
+    if dirs is None:
+        return "unreachable"
+    news = {}
+    for d in dirs:
+        r = ssh(host, f"cat ~/{d}/settings.json 2>/dev/null || true")
+        if r.returncode != 0:
+            return f"unreachable ({r.stderr.decode(errors='replace').strip()[:80]})"
+        raw = r.stdout.decode("utf-8", errors="replace").strip()
+        try:
+            settings = json.loads(raw) if raw else {}
+        except ValueError:
+            return f"{d}/settings.json is not JSON; left alone"
+        news[d] = json.dumps(merged(settings), ensure_ascii=False, indent=2) + "\n"
     if dry:
-        return "would install; settings would become:\n" + new
+        return "would install; settings would become:\n" + "".join(f"~/{d}/settings.json:\n{new}" for d, new in news.items())
     r = ssh(host, f'mkdir -p ~/.local/bin && cat > {CMD}.new && chmod 755 {CMD}.new && mv -f {CMD}.new {CMD}',
             body.encode())
     if r.returncode != 0:
@@ -94,12 +116,13 @@ def install(host, body, dry, ask_body=""):
     if r.returncode != 0:
         return f"ask hook not installed: {r.stderr.decode(errors='replace').strip()[:120]}"
     stamp = datetime.date.today().strftime("%Y%m%d")
-    r = ssh(host, f'mkdir -p ~/.claude && f=~/.claude/settings.json; '
-                  f'[ -f "$f" ] && [ ! -f "$f.bak-aiza-hook-{stamp}" ] && cp -p "$f" "$f.bak-aiza-hook-{stamp}"; '
-                  f'cat > "$f.new" && mv -f "$f.new" "$f"', new.encode())
-    if r.returncode != 0:
-        return f"settings not written: {r.stderr.decode(errors='replace').strip()[:120]}"
-    return "installed"
+    for d, new in news.items():
+        r = ssh(host, f'mkdir -p ~/{d} && f=~/{d}/settings.json; '
+                      f'[ -f "$f" ] && [ ! -f "$f.bak-aiza-hook-{stamp}" ] && cp -p "$f" "$f.bak-aiza-hook-{stamp}"; '
+                      f'cat > "$f.new" && mv -f "$f.new" "$f"', new.encode())
+        if r.returncode != 0:
+            return f"{d}/settings.json not written: {r.stderr.decode(errors='replace').strip()[:120]}"
+    return f"installed ({len(news)} settings)"
 
 
 def main():

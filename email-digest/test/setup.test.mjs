@@ -96,3 +96,39 @@ test('setup: the logged-in accounts are shown with their steps', () => {
     assert.equal(acct.gmail, 'sato@example.com'); assert.equal(acct.claude, 'sato@example.org'); assert.equal(acct.calendar, '');
   } finally { x.b.cleanup(); }
 });
+
+// aiza's Docker version (2026-11-29, the user): the site's Google settings come from a template
+// ($AIZA_DIGEST_SITE_OAUTH) that keeps one's own OAuth client in one's home; a step puts it there.
+test('setup: a site template with one\'s own OAuth client adds the client step, and client puts Google\'s JSON there', () => {
+  const x = fresh();
+  try {
+    const tpl = path.join(x.b.root, 'site-oauth.json');
+    fs.writeFileSync(tpl, JSON.stringify({ python: '/opt/aiza/venv/bin/python3', oauthClient: '~/.config/mailbox/client.json',
+      redirectUri: 'http://localhost:8878/gdrive', loginHere: true }));
+    const env = { ...x.b.env, AIZA_DIGEST_SITE_OAUTH: tpl };
+    const run = (args, input) => spawnSync(process.execPath, [path.join(x.sh, 'digest', 'setup.mjs'), ...args], { env, encoding: 'utf8', input });
+    let r = run(['init', '--name', 'e2e', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    let s = JSON.parse(r.stdout);
+    assert.deepEqual(s.steps.map(t => t.id), ['choose', 'entries', 'client', 'gmail', 'claude']);
+    const o = JSON.parse(fs.readFileSync(path.join(x.b.home, '.config', 'mailbox', 'oauth.json'), 'utf8'));
+    assert.equal(o.oauthClient, path.join(x.b.home, '.config', 'mailbox', 'client.json'));
+    assert.equal(o.redirectUri, 'http://localhost:8878/gdrive');
+    assert.equal(o.loginHere, true);
+    for (const bad of ['not json', '{"installed": {"client_id": "x", "client_secret": "y"}}', '{"other": {}}'])
+      assert.notEqual(run(['client', '--json'], bad).status, 0, bad);
+    r = run(['client', '--json'], JSON.stringify({ installed: { client_id: '1-a.apps.googleusercontent.com', client_secret: 's', redirect_uris: ['http://localhost'] } }));
+    assert.equal(r.status, 0, r.stderr);
+    s = JSON.parse(r.stdout);
+    assert.equal(s.steps.find(t => t.id === 'client').done, true);
+    const cl = path.join(x.b.home, '.config', 'mailbox', 'client.json');
+    // nothing else kept; Google's own endpoints only, whatever the JSON said (漏洩対策)
+    const put = JSON.parse(fs.readFileSync(cl, 'utf8')).installed;
+    assert.deepEqual(Object.keys(put).sort(), ['auth_uri', 'client_id', 'client_secret', 'token_uri']);
+    assert.equal(put.token_uri, 'https://oauth2.googleapis.com/token'); assert.equal(put.auth_uri, 'https://accounts.google.com/o/oauth2/auth');
+    assert.equal(fs.statSync(cl).mode & 0o077, 0);
+    // without a template (the lab's hosts): no client step, and client refuses
+    assert.ok(!x.st().steps.some(t => t.id === 'client'));
+    assert.notEqual(x.run('client').status, 0);
+  } finally { x.b.cleanup(); }
+});

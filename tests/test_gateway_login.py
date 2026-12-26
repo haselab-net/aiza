@@ -28,6 +28,9 @@ def load_gateway():
 
 
 G = load_gateway()
+# Never the host's real work tree (2026-12-03: a test made 🤝 teams in the real store for made-up
+# sessions; a test that wants a store sets its own TREE_SOCK).
+G.TREE_SOCK = "/nonexistent/aiza-tree.sock"
 
 
 class LoginRouteTest(unittest.TestCase):
@@ -35,7 +38,8 @@ class LoginRouteTest(unittest.TestCase):
         self.saved = G.load_oauth_client
         G.load_oauth_client = lambda: {"client_id": "cid", "client_secret": "x"}
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), G.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()

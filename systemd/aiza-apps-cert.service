@@ -1,0 +1,8 @@
+[Unit]
+Description=The certificate of the names the boxes' pages are on (aiza-apps-cert)
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aiza-apps-cert

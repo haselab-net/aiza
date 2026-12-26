@@ -8,91 +8,105 @@
 <link rel="icon" href="/agents/icons/aiza.svg" type="image/svg+xml">
 <link rel="icon" href="/agents/icons/aiza-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/agents/icons/aiza-180.png">
+<script src="/agents/theme.js"></script>
 <link rel="stylesheet" href="/agents/style.css">
 </head>
 <body>
   <!-- Hidden while a session is open (openSession()/closeSession()) -- a
        chat has its own #chat-header instead, and #reload-btn moves there
        too (next to the download button) so reloading stays reachable
-       without this bar (2026-08-15, at the user's request: this bar plus
-       the chat's own header was too much stacked at the top of a phone
-       screen while chatting). -->
+       without this bar (2026-08-15, at the user's request). -->
   <header id="top-header">
     <div class="header-left">
+      <button id="drawer-close" type="button" hidden data-i18n-title="drawer.close" data-i18n-aria-label="drawer.close">◧</button>
       <!-- The logo, not the word (2026-11-21, the user): a tap says what aiza is. -->
       <h1><button id="about-btn" type="button" title="AI座 とは" data-i18n-title="index.what_ai_za" aria-label="AI座 とは" data-i18n-aria-label="index.what_ai_za"><img src="/agents/icons/aiza.svg" alt="AI座" width="28" height="28"></button></h1>
     </div>
     <!-- The tabs (the deployment notes, 2026-11-25): 仕事, the extensions' own
          (aizaExt tabs: 新着), 設定. Links, so a middle click opens one in a
          new tab; a plain click switches here (page.js showTab). -->
-    <nav id="tabs" role="tablist">
-      <a class="tab" data-tab="work" href="/work" role="tab"><span data-i18n="common.work">仕事</span><span id="todo-badge" class="n" hidden></span></a>
+    <nav id="tabs" class="tabs">
+      <a class="tab tab-item" data-tab="work" href="/work"><span data-i18n="common.work">仕事</span><span id="todo-badge" class="n badge" hidden></span></a>
       <span id="ext-slot-tabs"></span>
-      <a class="tab" data-tab="settings" href="/settings" role="tab" data-i18n="common.settings">設定</a>
+      <a class="tab tab-item" data-tab="settings" href="/settings" data-i18n="common.settings">設定</a>
     </nav>
     <div class="header-right">
       <!-- Extension point (aizaExt slots "header-links", ext/README.md): an
            extension can add its own header link(s) here (an internal docs
            viewer, ...). Left empty without one. -->
       <span id="ext-slot-header-links"></span>
-      <!-- Voice mode (the deployment notes). A plain line mic (2026-11-25, the user: シンプルな方が良い). -->
-      <button id="voice-btn" title="読み上げ・音声モード" data-i18n-title="common.read_aloud_voice_mode" aria-label="読み上げ・音声モード" data-i18n-aria-label="common.read_aloud_voice_mode"><svg class="mic-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
+      <!-- ⓘ 説明を見る (aiza-model#ui-ops U10, 2026-12-05): what a button says only on hover, readable on a phone (page.js). -->
+      <button id="tips-btn" class="toggle bar-btn" type="button" aria-pressed="false" title="説明を見る" data-i18n-title="page.tips_btn" aria-label="説明を見る" data-i18n-aria-label="page.tips_btn"><span>ⓘ</span></button>
+      <!-- Voice mode (the deployment notes). A plain line mic (2026-11-25, the user). -->
+      <button id="voice-btn" class="toggle bar-btn" aria-pressed="false" title="読み上げ・音声モード" data-i18n-title="common.read_aloud_voice_mode" aria-label="読み上げ・音声モード" data-i18n-aria-label="common.read_aloud_voice_mode"><span class="mic-ico" data-ic="voiceButton"></span></button>
+      <!-- ⋯ (2026-12-05, the user): the mic,
+           the extensions' links and the 🔓 are in here; ⓘ stays on the bar (page.js fitTopHeader). -->
+      <button id="top-more-btn" class="bar-btn" type="button" hidden title="ほかのボタン: 音声・ドキュメント・鍵など、バーに並べきれないものをまとめたメニューです。押すと開き、もう一度押すか外を押すと閉じます。鍵が開いている間は点が付きます。" data-i18n-title="page.top_more_tip" aria-label="ほかのボタン" data-i18n-aria-label="page.top_more" aria-haspopup="true" aria-expanded="false">⋯</button>
     </div>
   </header>
+  <div id="top-more-menu" class="menu" role="menu" hidden></div>
+  <!-- 🛡 root cards (the deployment notes): a root duty asks this person to allow something; rootcards.js. -->
+  <div id="root-cards" hidden></div>
   <!-- 仕事's views (the deployment notes): one tree seen four ways. -->
-  <nav id="work-views" role="tablist" hidden>
-    <a data-view="tree" href="/work" role="tab"><span data-i18n="common.tree_view">🌳 木</span></a>
-    <a data-view="ball" href="/work/ball" role="tab"><span data-i18n="common.by_ball">🙋 番ごと</span></a>
-    <a data-view="week" href="/work/week" role="tab"><span data-i18n="common.week_view">📅 週</span></a>
-    <a data-view="usage" href="/work/usage" role="tab"><span data-i18n="common.usage_view">📊 利用</span></a>
+  <nav id="work-views" class="tabs" aria-label="仕事" data-i18n-aria-label="common.work" hidden>
+    <a class="tab-item" data-view="tree" href="/work"><span data-i18n="index.all_of_it">全部</span></a>
+    <a class="tab-item" data-view="ball" href="/work/ball"><span data-i18n="common.people_turn">人の番</span><span id="people-dot" class="people-dot" role="img" aria-label="新着あり" data-i18n-aria-label="common.people_new" hidden></span></a>
+    <a class="tab-item" data-view="search" href="/work/search"><span data-i18n="common.search_view">🔍 探す</span></a>
+    <a class="tab-item" data-view="usage" href="/work/usage"><span data-i18n="common.usage_view">📊 利用</span></a>
+    <!-- ↕ at the row's right end (2026-12-17, the user): what drags rows of the list (全部 / あなたの番) -->
+    <button id="list-arrange-btn" class="arrange-btn toggle btn btn-outline btn-icon" type="button" aria-pressed="false" title="並べ替え" data-i18n-title="common.arrange">↕</button>
   </nav>
-  <div id="todo-modal" hidden><div class="box"></div></div>
+  <!-- あなたの番's own row (2026-12-17, the user): あなたの番 | 皆の番, small shadcn Tabs (list.js, kept in this browser) -->
+  <div id="turn-scope-row" hidden>
+    <div class="tabs tabs-sm" role="tablist" aria-label="人の番" data-i18n-aria-label="common.people_turn">
+      <button type="button" role="tab" class="tab-item" data-scope="me" data-i18n="index.turn_yours">あなたの番</button>
+      <button type="button" role="tab" class="tab-item" data-scope="all" data-i18n="index.turn_everyones">皆の番</button>
+    </div>
+  </div>
+  <div id="todo-modal" class="dialog-backdrop" hidden><div class="box dialog"></div></div>
   <div id="voice-bar" hidden><span class="st"></span><label><input type="checkbox" class="drive"> <span data-i18n="index.driving">運転中</span></label><button class="off">✕</button></div>
-  <div id="board-modal" hidden><div class="box"></div></div>
+  <div id="board-modal" hidden><div class="board-box text-sm"></div></div>
   <!-- セッションを始める (the deployment notes 段3, 2026-11-25): one screen for
        every way of starting one (＋ セッション, a folder's ＋, a work-tree
        item's ▶, 🤛 引き取る, a GitHub issue's link); each fills in what it
        knows, and every field can still be changed. A layer over the tab:
        Back or ✕ closes it, 開始 turns it into the new session's chat. -->
-  <div id="start-modal" hidden><div class="box">
-    <div class="start-head"><span data-i18n="index.start_a_session">＋ セッションを始める</span>
+  <div id="start-modal" class="dialog-backdrop" hidden><div class="box dialog">
+    <div class="start-head"><span data-i18n="index.start_a_session">＋ チャットを始める</span>
       <button type="button" class="close" title="閉じる" data-i18n-title="common.close">✕</button></div>
     <div id="start-note" hidden><span class="what"></span>
       <label><input type="checkbox" id="start-link" checked> <span data-i18n="index.link_it">結びつける</span></label></div>
     <!-- 置く場所 (段4): a folder, or an item of a tree (the session then works on it). -->
     <div class="nsb-row" id="start-place-row"><span class="nsb-icon" title="置く場所" data-i18n-title="index.where_to_put">📍</span>
-      <select id="start-place" title="置く場所" data-i18n-title="index.where_to_put"></select></div>
+      <select id="start-place" class="input" title="置く場所" data-i18n-title="index.where_to_put"></select></div>
     <div id="new-session-bar">
-      <!-- "Claude" is the interactive TUI preset ("claude-tui"). The headless
-           "claude" preset is deliberately absent: the TUI does everything it
-           did and also has selection menus. Existing
-           headless sessions keep working, they just can't be created here.
-           "host-shell" is a shell on the host itself, outside the sandbox
-           container (same host-side tmux server the "attach" preset can
-           already reach). Labelled explicitly so it is never picked by
-           accident: it is not sandboxed. A further option, "root-shell", is
-           appended at runtime by app.js's applyCapabilities() -- only for
-           users the backend reports as able to become root.
-           (A "Codewhale" option lived here until 2026-08-01.) -->
-      <!-- What to run x where (2026-11-14, the user: Claude/Codex/Shell と
-           Email/Dev/ホスト/ルート に分けて全部の組み合わせで): #kind and #place pick
+      <!-- What to run x where (2026-11-14, the user): #kind and #place pick
            the value of #preset (app.js KIND_PLACE), which stays the one the
            rest of the page reads. Another machine (the machine selector)
            shows #preset itself instead, with that machine's own presets.
            Email and ルート are added by app.js applyCapabilities when this
            user has them. -->
       <div class="nsb-row" id="kind-place-row">
-        <select id="kind" title="何を動かすか" data-i18n-title="index.what_run"><option value="claude">Claude</option><option value="codex">Codex</option><option value="shell">Shell</option></select>
-        <select id="place" title="どこで動かすか" data-i18n-title="index.where_run"><option value="dev" selected>devbox</option><option value="host" data-i18n="common.host">ホスト</option></select>
+        <select id="kind" class="input" title="何を動かすか" data-i18n-title="index.what_run"><option value="claude">Claude</option><option value="codex">Codex</option><option value="shell">Shell</option><option value="agent" data-i18n="index.agent_sdk">Agent (SDK)</option></select>
+        <select id="place" class="input" title="どこで動かすか" data-i18n-title="index.where_run"><option value="dev" selected>devbox</option><option value="host" data-i18n="common.host">ホスト</option></select>
       </div>
       <div class="nsb-row">
-        <select id="preset" hidden><option value="claude-tui">Claude</option><option value="codex-tui">Codex</option><option value="shell" data-i18n="index.shell_devbox">Shell (devbox)</option><option value="host-shell" data-i18n="index.shell_host">Shell (ホスト)</option><option value="claude-host" data-i18n="index.claude_host">Claude (ホスト)</option><option value="codex-host" data-i18n="index.codex_host">Codex (ホスト)</option></select>
-        <input id="label" placeholder="名前(任意)" data-i18n-placeholder="index.name_optional">
-        <button id="create-btn" data-i18n="common.start_2">開始</button>
+        <select id="preset" class="input" hidden><option value="claude-tui">Claude</option><option value="codex-tui">Codex</option><option value="shell" data-i18n="index.shell_devbox">Shell (devbox)</option><option value="host-shell" data-i18n="index.shell_host">Shell (ホスト)</option><option value="claude-host" data-i18n="index.claude_host">Claude (ホスト)</option><option value="codex-host" data-i18n="index.codex_host">Codex (ホスト)</option><option value="agent" data-i18n="index.agent_devbox">Agent (devbox)</option></select>
+        <input id="label" class="input" placeholder="名前(任意)" data-i18n-placeholder="index.name_optional">
+        <div id="start-actions">
+          <div id="start-mode" role="radiogroup" aria-label="画面の有無" data-i18n-aria-label="index.or_without_screen" hidden>
+            <input type="radio" id="start-mode-desktop" class="sr-only" name="start-mode" value="desktop">
+            <label for="start-mode-desktop" class="btn btn-ghost" data-i18n="form.start_with_screen"
+                   data-i18n-title="form.screen_runs_in_desktop_session">画面あり</label>
+            <input type="radio" id="start-mode-background" class="sr-only" name="start-mode" value="background" checked>
+            <label for="start-mode-background" class="btn btn-ghost" data-i18n="form.start_in_background"
+                   data-i18n-title="form.no_screen_runs_in_session">裏で動く</label>
+          </div>
+          <button id="create-btn" class="btn btn-primary" data-i18n="common.start_2">始める</button>
+        </div>
       </div>
       <!-- Set by a folder's ＋ → 新しいセッション (the deployment notes). -->
       <div id="nsb-folder" hidden></div>
-      <div id="folder-share" hidden><div class="box"></div></div>
       <!-- Headless-claude-only knobs (see aiza-backend's create_session):
            which directory under ~/sandhome `claude -p` runs in, and which
            existing Claude Code conversation in that directory to continue
@@ -105,15 +119,15 @@
         <div class="nsb-row">
           <span class="nsb-icon" title="作業ディレクトリ" data-i18n-title="index.working_directory"><span class="dir-icon"></span></span>
           <span id="cwd-crumb" title="作業ディレクトリ" data-i18n-title="index.working_directory">sandhome</span>
-          <button id="cwd-up" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
-          <button id="cwd-new" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
+          <button id="cwd-up" class="btn btn-icon" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
+          <button id="cwd-new" class="btn btn-icon" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
         </div>
         <div class="nsb-row">
-          <select id="cwd-child"><option value="" data-i18n="common.open_subfolder">サブディレクトリを開く…</option></select>
+          <select id="cwd-child" class="input"><option value="" data-i18n="common.open_subfolder">サブディレクトリを開く…</option></select>
         </div>
         <div class="nsb-row">
           <span class="nsb-icon" title="続きから" data-i18n-title="common.continue">⏱</span>
-          <select id="resume"><option value="" data-i18n="common.new_2">新規</option></select>
+          <select id="resume" class="input"><option value="" data-i18n="common.new_2">新規</option></select>
         </div>
       </div>
       <!-- Every Claude and Codex but the Email Claude (the sandbox CLI always
@@ -128,6 +142,24 @@
           <span id="skip-label" data-i18n="common.dont_ask_before_each_ai">AI の操作をいちいち確認しない(--dangerously-skip-permissions)</span>
         </label>
       </div>
+      <div class="nsb-row" id="home-mode-row" hidden>
+        <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.85rem;">
+          <span style="flex:none;" data-i18n="home_pc.mode">モード</span>
+          <select id="home-mode" class="input">
+            <option value="auto" data-i18n="home_pc.mode_auto">自動(Auto)</option>
+            <option value="default" data-i18n="home_pc.mode_ask">確認あり</option>
+            <option value="skip" data-i18n="home_pc.mode_skip">確認しない</option>
+          </select>
+        </label>
+      </div>
+      <p id="home-skip-note" class="set-note" hidden data-i18n="home_pc.skip_note">自動: 危ないと判断した操作だけ止めるか聞き、ほかはその PC であなたが触れる物を聞かずに読み書きします。使えないときは確認ありで始まります。確認あり: 書き換えやコマンドの前にカードで聞きます。作業フォルダの中を読むことなどは聞きません。確認しない: その PC であなたが触れる物すべてを、何も聞かずに読み書きします。</p>
+      <div class="nsb-row" id="home-screen-row" hidden>
+        <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.85rem;">
+          <input type="checkbox" id="home-screen" style="flex:none;">
+          <span data-i18n="home_pc.with_screen">端末の画面も使う(画面あり)</span>
+        </label>
+      </div>
+      <p id="codex-devbox-note" hidden data-i18n="form.codex_devbox_no_confirmation">この箱では Codex の確認つきは動きません。箱の守りの中で、操作の確認なしで動きます。</p>
       <!-- Drive/folder picker for a drives-capable ssh machine's Claude
            preset -- Windows machines only, shown
            instead of #claude-opts, which is ~/sandhome-relative and
@@ -143,29 +175,15 @@
         <div class="nsb-row">
           <span class="nsb-icon" title="作業ドライブ/ディレクトリ" data-i18n-title="index.working_drive_folder"><span class="dir-icon"></span></span>
           <span id="ssh-cwd-crumb" title="作業ドライブ/ディレクトリ" data-i18n-title="index.working_drive_folder" data-i18n="common.choose_drive_2">ドライブを選択…</span>
-          <button id="ssh-cwd-up" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
-          <button id="ssh-cwd-new" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
+          <button id="ssh-cwd-up" class="btn btn-icon" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
+          <button id="ssh-cwd-new" class="btn btn-icon" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
         </div>
         <div class="nsb-row">
-          <select id="ssh-cwd-child"><option value="" data-i18n="common.choose_drive">ドライブを選ぶ…</option></select>
+          <select id="ssh-cwd-child" class="input"><option value="" data-i18n="common.choose_drive">ドライブを選ぶ…</option></select>
         </div>
         <div class="nsb-row">
           <span class="nsb-icon" title="続きから" data-i18n-title="common.continue">⏱</span>
-          <select id="ssh-resume"><option value="" data-i18n="common.new_2">新規</option></select>
-          <!-- 🐚/🪟 screen toggle (the deployment notes), shown only on a
-               machine that has a desktop variant -- see app.js
-               updateDesktopToggle. -->
-          <button class="desktop-toggle" type="button" style="display:none">🐚</button>
-        </div>
-      </div>
-      <!-- "Shell" on a machine with a desktop variant has no #ssh-cwd-opts
-           row to carry the 🐚/🪟 toggle, so it gets this one-row panel
-           holding a second copy of the same toggle (the deployment notes). -->
-      <div id="ssh-shell-opts">
-        <div class="nsb-row">
-          <span class="nsb-icon" title="画面の有無" data-i18n-title="index.or_without_screen">🖥</span>
-          <span class="desktop-toggle-label" data-i18n="common.screen">画面</span>
-          <button class="desktop-toggle" type="button" style="display:none">🐚</button>
+          <select id="ssh-resume" class="input"><option value="" data-i18n="common.new_2">新規</option></select>
         </div>
       </div>
       <!-- Working-directory-only picker for "shell"/"host-shell"/
@@ -182,98 +200,118 @@
         <div class="nsb-row">
           <span class="nsb-icon" title="作業ディレクトリ" data-i18n-title="index.working_directory"><span class="dir-icon"></span></span>
           <span id="shell-cwd-crumb" title="作業ディレクトリ" data-i18n-title="index.working_directory">sandhome</span>
-          <button id="shell-cwd-up" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
-          <button id="shell-cwd-new" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
+          <button id="shell-cwd-up" class="btn btn-icon" title="上のディレクトリへ" data-i18n-title="index.up_one_folder">↑</button>
+          <button id="shell-cwd-new" class="btn btn-icon" title="ここに新しいディレクトリを作る" data-i18n-title="index.create_new_folder_here">＋</button>
         </div>
         <div class="nsb-row">
-          <select id="shell-cwd-child"><option value="" data-i18n="common.open_subfolder">サブディレクトリを開く…</option></select>
+          <select id="shell-cwd-child" class="input"><option value="" data-i18n="common.open_subfolder">サブディレクトリを開く…</option></select>
         </div>
       </div>
     </div>
-    <!-- Shown only while a 🔗 tap is waiting for its second session (see
-         app.js's linkArmedSessionId) -- "セッション連携" (the deployment notes). -->
   </div></div>
-  <div id="about-modal" hidden><div class="box">
+  <div id="about-modal" class="dialog-backdrop" hidden><div class="box dialog">
     <img class="banner" src="/agents/icons/aiza-banner.svg" alt="AI座 — 人々と AI たちの一座">
     <ul>
       <li data-i18n="index.ai_za_company_people_who">AI座 は、会社・部署・研究室など、仕事を共に進める仲間の座です。座の中の人々と AI たちが、一緒に仕事を進めます。</li>
-      <li data-i18n="index.phone_or_pc_browser_start">スマホや PC のブラウザから、Claude Code や Codex などの AI のセッションを作り、チャットで動かします。</li>
-      <li data-i18n="index.sessions_run_in_own_work">セッションは自分の作業箱(devbox)、ホスト、座の Windows マシンなどで動きます(右のマシンのボタンで切り替え)。</li>
-      <li data-i18n="index.share_session_people_in_ai">セッションを座の中の人と共有したり、セッションどうしをつないで AI どうしに相談させたりできます(セッションの ⋯ から)。</li>
+      <li data-i18n="index.phone_or_pc_browser_start">スマホや PC のブラウザから、Claude Code や Codex などの AI とチャットして動かします。</li>
+      <li data-i18n="index.sessions_run_in_own_work">チャットとシェルは自分の devbox、ホスト、座の Windows マシンなどで動きます(右のマシンのボタンで切り替え)。</li>
+      <li data-i18n="index.share_session_people_in_ai">チャットを座の中の人と共有したり、チャットどうしをつないで AI どうしに相談させたりできます(チャットのメニュー ☰ から)。</li>
       <li data-i18n="index.in_work_tree_can_see">✅ の仕事の木で、どの仕事のボールを誰(人か AI か)が持っているかが見えます。</li>
-      <li data-i18n="index.problems_or_wishes_use_send">困ったことや欲しいものは、セッションの ⋯ の「📮 窓口に送る」へ。</li>
+      <li data-i18n="index.problems_or_wishes_use_send">困ったことや欲しいものは、チャットのメニュー ☰ の「📮 窓口に送る」へ。</li>
     </ul>
-    <button type="button" class="close" data-i18n="common.close">閉じる</button>
+    <button type="button" class="close btn" data-i18n="common.close">閉じる</button>
   </div></div>
 
   <div id="view-list">
-    <!-- 仕事's tree, its top (the deployment notes 段4, the user's mock): one thin
-         row to make (＋ セッション, ＋ 📁 a folder, ＋ 🌳 a tree) and to
-         search the chats, then what to show. -->
-    <div id="tree-tools">
-      <!-- 始める (段3): the one screen every way of starting a session opens. -->
-      <button id="start-btn" type="button" data-i18n="index.start_session">＋ 🤖 AI</button>
-      <button id="new-folder-btn" type="button" title="フォルダを作る" data-i18n-title="index.new_folder_title">＋ 📁</button>
-      <button id="new-tree-btn" type="button" title="新しい仕事(木)" data-i18n-title="index.new_tree_title">＋ 🌳</button>
-      <input id="tree-search" type="search" placeholder="🔍 探す" data-i18n-placeholder="index.search_short" title="チャットの中身を探す" data-i18n-title="index.search_chats" enterkeyhint="search" autocomplete="off">
-      <button id="list-arrange-btn" type="button" title="並べ替え" data-i18n-title="common.arrange">↕</button>
+    <!-- 仕事's tree, its top (2026-11-28, the user's mock): what to show, as
+         tabs -- 全部 / 人の番 / 止まり / 探す -- and ↕ to their
+         right. Making (a session, a folder, a tree) is in the ⋯ of the
+         place it goes in: a folder's, a tree item's, or the row with only a
+         ⋯ above 🗄 アーカイブを開く (the top, in no folder). -->
+    <div id="tree-tools" hidden>
       <!-- The machine the start screen starts on (no list filter any more). -->
-      <select id="machine-select" title="操作対象のマシン" data-i18n-title="index.machine_work_on" hidden></select>
-      <button id="search-toggle-btn" type="button" hidden>🔍</button>
-      <!-- What ＋ 🤖 / ＋ 📁 / ＋ 🌳 / ↕ open, one at a time, right under the
-           buttons (2026-11-27, the user: ４つのボタンを押したときの追加の
-           フォームの出方が違います。木と検索のやり方にあわせてほしい).
-           The same button again or Esc closes it (list.js ui.tool). -->
-      <div id="tool-panel" hidden>
-        <div id="new-tree-row" class="tool-row" hidden><input id="new-tree-title" placeholder="新しい仕事の題" data-i18n-placeholder="tree.title_job" enterkeyhint="done"><button id="new-tree-add" type="button" data-i18n="tree.add">足す</button></div>
-        <div id="new-folder-row" class="tool-row" hidden><input id="new-folder-name" placeholder="フォルダの名前" data-i18n-placeholder="list.new_folder_name" enterkeyhint="done"><button id="new-folder-add" type="button" data-i18n="list.make">作る</button></div>
-        <div id="arrange-row" class="tool-row" hidden><span class="what" data-i18n="list.arrange_hint">⠿ をつまんで、セッションやフォルダを動かせます</span><button id="arrange-done" type="button" data-i18n="list.arrange_done">終わる</button></div>
-        <div id="start-slot"></div>
-        <!-- ＋ 🌳 on a selected branch: its ＋ 子を足す (tree.js treeChildPanel) -->
-        <div id="child-slot" hidden></div>
-      </div>
+      <select id="machine-select" class="input" title="操作対象のマシン" data-i18n-title="index.machine_work_on" hidden></select>
+      <button id="search-toggle-btn" class="bar-btn" type="button" hidden>🔍</button>
     </div>
     <div id="tree-filter">
-      <span class="lbl" data-i18n="index.show_what">出すもの</span>
-      <label class="stopped"><input type="checkbox" id="show-stopped"> <span data-i18n="index.stopped_sessions_too">止まったセッションも</span></label>
-      <div class="seg" role="radiogroup">
-        <button type="button" data-f="all" data-i18n="index.all_of_it">全部</button>
-        <button type="button" data-f="you" title="あなたがボールを持つものだけ" data-i18n-title="index.only_your_turn" data-i18n="index.your_turn_short">🙋 あなたの番</button>
-        <button type="button" data-f="stale" title="3日以上動いていないものだけ" data-i18n-title="index.only_stuck_3_days" data-i18n="index.stuck_3_days_short">⏳ 3日止まり</button>
+      <!-- No 表示するもの label above the tabs any more (2026-12-16, the user). -->
+      <div class="view-tabs-row" hidden>
+        <div class="view-tabs tabs" role="tablist">
+          <button type="button" role="tab" class="view-tab tab-item" data-f="all" hidden><span class="tab-main"><span class="tab-ico">🗂️</span><span data-i18n="index.all_of_it">全部</span></span></button>
+          <!-- あなたの番: 自分 / 全員, pressed again while chosen (list.js, kept in this browser) -->
+          <button type="button" role="tab" class="view-tab tab-item" data-f="you" hidden><span class="tab-main"><span class="tab-ico">🙋</span><span data-i18n="index.people_turn_tab">あなたの番</span></span><small class="tab-opt turn-scope"></small></button>
+          <!-- 📅 週の流れ (2026-12-15, the user's decision, in place of ⏳ 止まっている): /work/week, what happened in a week;
+               the stuck branches head each tree there (tree.js renderWeek, which draws these three again at its top). -->
+          <button type="button" role="tab" class="view-tab tab-item" data-f="week" hidden><span class="tab-main"><span class="tab-ico">📅</span><span data-i18n="common.flow_week">週の流れ</span></span></button>
+        </div>
+      </div>
+      <!-- 論点の候補 (the deployment notes): this user's own AI's, a few a day; shown when there are some. -->
+      <button id="issue-cand-btn" type="button" hidden></button>
+      <!-- 発表の形 (the deployment notes): a live or planned lab meeting -- 入る / 準備する (meet.js). -->
+      <div id="meet-bar" hidden></div>
+      <!-- What ↕ opens, right under the tabs; ↕ again or Esc closes it (list.js ui.tool). -->
+      <div id="tool-panel" hidden>
+        <div id="arrange-row" class="tool-row" hidden><span class="what" data-i18n="list.arrange_hint">⠿ をつまんで、チャット・シェルやフォルダを動かせます</span><button id="arrange-done" class="btn btn-primary" type="button" data-i18n="list.arrange_done">終わる</button></div>
+      </div>
+      <!-- 探す's field, kept at the top with the tabs (search.js): 仕事 (what was done, POST /search/work), 名前 (the names
+           the page has: tree items, sessions, folders) or 全文 (GET /search). -->
+      <div id="search-bar" hidden>
+        <div class="search-modes tabs" role="tablist">
+          <button type="button" role="tab" id="search-tab-state" aria-controls="state-results" class="tab-item" data-mode="state" data-i18n="search.mode_state">状態</button>
+          <button type="button" role="tab" id="search-tab-name" aria-controls="name-results" class="tab-item" data-mode="name" data-i18n="search.mode_name">名前</button>
+          <button type="button" role="tab" id="search-tab-work" aria-controls="search-results" class="tab-item" data-mode="work" data-i18n="search.mode_work">仕事</button>
+          <button type="button" role="tab" id="search-tab-full" aria-controls="search-results" class="tab-item" data-mode="full" data-i18n="search.mode_full">全文</button>
+        </div>
+      <form id="search-form">
+        <input id="search-input" class="input" type="search" placeholder="チャットを検索(空白で区切るとすべてを含むもの)" data-i18n-placeholder="index.search_chats_separate_words_spaces" enterkeyhint="search" autocomplete="off">
+        <button type="submit" class="btn btn-primary" data-i18n="common.search">検索</button>
+      </form>
+      <!-- 状態 only, its own row: how long a turn has not moved (the list below is 番ごと; whose turn is in it). -->
+      <div id="state-opts" hidden>
+        <span id="state-machine"></span>
+        <label for="state-days" data-i18n="search.state_since">いつから</label>
+        <select id="state-days" class="input">
+          <option value="0" data-i18n="search.days_any">問わない</option><option value="1" data-i18n="search.days_1">1日</option>
+          <option value="3" data-i18n="search.days_3">3日</option><option value="7" data-i18n="search.days_7">1週間</option></select>
+      </div>
       </div>
     </div>
     <!-- Full-text search of this user's own chat logs (GET /search, see
          app.js's runSearch). Opened by #search-toggle-btn; a hit opens its
          session scrolled to that message. -->
     <div id="search-panel" hidden>
-      <form id="search-form">
-        <input id="search-input" type="search" placeholder="チャットを検索(空白で区切るとすべてを含むもの)" data-i18n-placeholder="index.search_chats_separate_words_spaces" enterkeyhint="search" autocomplete="off">
-        <button type="submit" data-i18n="common.search">検索</button>
-      </form>
       <div id="search-status"></div>
-      <div id="search-results"></div>
+      <div id="state-results" role="tabpanel" aria-labelledby="search-tab-state" hidden></div>
+      <div id="name-results" role="tabpanel" aria-labelledby="search-tab-name"></div>
+      <div id="search-results" role="tabpanel" aria-labelledby="search-tab-full"></div>
     </div>
-    <div id="link-armed-banner">
-      <span id="link-armed-text"></span>
-      <button id="link-armed-cancel" data-i18n="common.cancel_2">キャンセル</button>
+    <!-- 🧳 引っ越した会話 (the deployment notes 段2): conversations moved in from the PC that no session has
+         taken up yet; 続きから starts the devbox's Claude in that folder (movein.js) -->
+    <div id="movein-moved" hidden></div>
+    <div id="sessions">
+      <!-- Kept as its own block between ordinary folders and folderless rows.
+           list.js repositions this stable node at the folder/loose boundary. -->
+      <div id="shared-archive-group">
+        <!-- Sessions shared with me, by owner (the deployment notes, renderSharedSection()). -->
+        <div class="folder-fold">
+          <button id="shared-toggle-btn" class="fold-row" type="button" hidden aria-expanded="false"><span class="ftog">▶</span><span class="ficon">🧑‍🤝‍🧑</span> <span data-i18n="list.shared_name">共有されたもの</span></button>
+          <div class="folder-frame" aria-hidden="true"></div>
+          <div id="shared-list" class="folder-fold-contents" hidden></div>
+        </div>
+        <!-- Closed by default (list.js renderArchivedSection()). -->
+        <div class="folder-fold">
+          <button id="archive-toggle-btn" class="fold-row" type="button" aria-expanded="false"><span class="ftog">▶</span><span class="ficon">🗄</span> <span data-i18n="list.archive_name">アーカイブ</span></button>
+          <div class="folder-frame" aria-hidden="true"></div>
+          <div id="archived-list" class="folder-fold-contents" hidden></div>
+        </div>
+      </div>
     </div>
-    <div id="sessions"></div>
-    <!-- Closed by default, opened by tapping the
-         button -- see renderArchivedSection()/archiveToggleBtn in app.js. -->
-    <button id="archive-toggle-btn" type="button" data-i18n="common.open_archive">🗄 アーカイブを開く</button>
-    <div id="archived-list" hidden></div>
-    <!-- Archives of built-in folders that keep their own (aizaExt folders,
-         ownArchive; renderArchivedSection()), folded on their own. -->
-    <div id="ext-archives"></div>
-    <!-- Sessions shared with me, by owner (the deployment notes, renderSharedSection()). -->
-    <button id="shared-toggle-btn" type="button" hidden data-i18n="common.open_shared_logs">🧑‍🤝‍🧑 共有ログを開く</button>
-    <!-- The machines' blackboard (Windows machines free / in use / asleep), at the bottom (段4). -->
-    <button id="machine-btn" type="button" title="マシン・黒板" data-i18n-title="index.machines_settings_board"></button>
-    <div id="shared-list" hidden></div>
-    <div id="tmux-sessions-section">
-      <h2 data-i18n="index.existing_tmux_sessions">既存のtmuxセッション</h2>
-      <div id="tmux-sessions"></div>
+    <!-- The last list actions: the existing quick question and root-level creation menu. -->
+    <div id="list-bottom-actions">
+      <button id="ask-btn" class="ask-btn toggle btn btn-outline" type="button" aria-expanded="false" title="AIに聞く（本人だけに見える）" data-i18n-title="ask.btn_title" data-i18n="ask.btn">AIに聞く</button>
+      <div id="top-place-row" class="place-row"></div>
     </div>
+    <div id="ask-panel" hidden></div>
   </div>
 
   <div id="view-auth">
@@ -283,54 +321,130 @@
          sign-in rows were the first thing here (2026-08-15 "Claude 認証",
          2026-08-18 "設定"). -->
     <div id="claude-auth-section">
-      <section class="set-card">
-        <h3 data-i18n="index.display">表示</h3>
-        <!-- Display language (the deployment notes): filled and wired by app.js from i18n.js's LANGS. -->
-        <div class="set-row"><span data-i18n="index.language">表示言語</span>
-          <select id="lang-select" title="表示言語" data-i18n-title="index.language" aria-label="表示言語" data-i18n-aria-label="index.language"></select></div>
-      </section>
-      <section class="set-card">
-        <h3><span data-i18n="index.ai_logins">AI のログイン</span>
-          <button id="auth-refresh" title="全部再確認" data-i18n-title="index.check_everything_again">⟳</button></h3>
-        <!-- Whether Claude Code / Codex is signed in, in each of the places
-             one can be: inside devbox-<user>, on the host as this same user,
-             as root (shown only if that is granted at all), and on each
-             reachable ssh:<machine>. Every row is actionable: "ログイン" opens
-             a normal chat session running the tool's login in that same place
-             (the *-login presets), since that flow is a URL plus a pasted code
-             rather than a one-shot command; "ログアウト" is one command and
-             answers inline. Drawn by app.js (AuthRows, Preact) from one table. -->
-        <div id="auth-rows"></div>
-        <!-- Everyone's Claude / Codex logins, read-only (the deployment notes): at
-             the bottom of this card (2026-11-26, the user). Only for
-             administrators (capabilities.login_list); the server decides. -->
-        <div id="login-list-row" hidden>
-          <button id="login-list-btn" class="auth-btn" data-i18n="index.everyones_logins">🧑‍🤝‍🧑 全員のログイン一覧</button>
+      <section class="set-card card card" data-fold="display">
+        <h3 data-i18n="index.display_etc">表示など</h3>
+        <!-- 設定の節は開閉できる (2026-12-18, the user): 表示・通知・読み上げと音声・仕事の木 are small headings of this one,
+             the rest one fold each (settings.js settingsFold; kept in this browser, #set=<id> opens one). -->
+        <div class="set-sub-sec" id="set-appearance">
+        <h4 class="set-sub" data-i18n="index.display">表示</h4>
+          <!-- Display language (the deployment notes): filled and wired by app.js from i18n.js's LANGS. -->
+          <div class="set-row"><span data-i18n="index.language">表示言語</span>
+            <select id="lang-select" class="input" title="表示言語" data-i18n-title="index.language" aria-label="表示言語" data-i18n-aria-label="index.language"></select></div>
+          <!-- Light or dark (2026-12-16): kept in this browser (aiza-theme), applied by the script in <head> before the page draws. -->
+          <div class="set-row"><span data-i18n="index.theme">明暗</span>
+            <select id="theme-select" class="input" title="明暗" data-i18n-title="index.theme" aria-label="明暗" data-i18n-aria-label="index.theme">
+              <option value="dark" data-i18n="index.theme_dark">暗い</option>
+              <option value="light" data-i18n="index.theme_light">明るい</option>
+              <option value="system" data-i18n="index.theme_system">端末に合わせる</option>
+            </select></div>
+          <!-- Theme (2026-12-16): shadcn/ui's base and accent colour sets (tw.css), kept in this browser (aiza-base,
+               aiza-accent) and applied by the script in <head> as html[data-base] / html[data-accent]. -->
+          <div class="set-row"><span data-i18n="index.base">地の色</span>
+            <select id="base-select" class="input" title="地の色" data-i18n-title="index.base" aria-label="地の色" data-i18n-aria-label="index.base">
+              <option value="neutral" data-i18n="index.base_neutral">ニュートラル</option>
+              <option value="stone" data-i18n="index.base_stone">ストーン</option>
+              <option value="zinc" data-i18n="index.base_zinc">ジンク</option>
+              <option value="gray" data-i18n="index.base_gray">グレー</option>
+              <option value="slate" data-i18n="index.base_slate">スレート</option>
+            </select></div>
+          <div class="set-row"><span data-i18n="index.accent">強調の色</span>
+            <select id="accent-select" class="input" title="強調の色" data-i18n-title="index.accent" aria-label="強調の色" data-i18n-aria-label="index.accent">
+              <option value="" data-i18n="index.accent_none">なし</option>
+              <option value="blue" data-i18n="index.accent_blue">青</option>
+              <option value="green" data-i18n="index.accent_green">緑</option>
+              <option value="orange" data-i18n="index.accent_orange">オレンジ</option>
+              <option value="red" data-i18n="index.accent_red">赤</option>
+              <option value="rose" data-i18n="index.accent_rose">ローズ</option>
+              <option value="violet" data-i18n="index.accent_violet">バイオレット</option>
+              <option value="yellow" data-i18n="index.accent_yellow">黄</option>
+            </select></div>
         </div>
-        <div id="logins-modal" hidden><div class="box"></div></div>
+        <div class="set-sub-sec" id="set-notify">
+        <h4 class="set-sub" data-i18n="index.notifications">通知</h4>
+          <!-- This device's own: whether it gets the notifications (its push
+               subscription), and what the browser allows (2026-11-26). -->
+          <label class="set-row"><span data-i18n="index.notify_this_device">この端末に通知する</span>
+            <input type="checkbox" id="notify-on"></label>
+          <div class="set-note" id="notify-status"></div>
+        </div>
+        <div class="set-sub-sec" id="set-voice">
+        <h4 class="set-sub" data-i18n="index.read_aloud_and_voice">読み上げと音声</h4>
+          <!-- Laid open, not a balloon (2026-11-26, the user): speak.js builds it. -->
+          <div id="speak-settings" class="speak-pop inline"></div>
+        </div>
       </section>
-      <section class="set-card">
-        <h3 data-i18n="index.read_aloud_and_voice">読み上げと音声</h3>
-        <!-- Laid open, not a balloon (2026-11-26, the user): speak.js builds it. -->
-        <div id="speak-settings" class="speak-pop inline"></div>
+      <section class="set-card card" data-fold="claude-login">
+        <h3><span data-i18n="index.claude_login_card">Claude Code のログイン</span></h3>
+        <div id="set-login">
+          <div class="set-sub">
+            <button type="button" id="claude-auth-refresh" class="auth-refresh btn btn-sm" data-i18n="index.recheck_login">ログイン状態を再確認</button>
+          </div>
+          <div id="claude-auth-rows"></div>
+        </div>
       </section>
-      <section class="set-card">
-        <h3 data-i18n="index.notifications">通知</h3>
-        <!-- This device's own: whether it gets the notifications (its push
-             subscription), and what the browser allows (2026-11-26). -->
-        <label class="set-row"><span data-i18n="index.notify_this_device">この端末に通知する</span>
-          <input type="checkbox" id="notify-on"></label>
-        <div class="set-note" id="notify-status"></div>
+      <section class="set-card card" data-fold="codex-login">
+        <h3><span data-i18n="index.codex_login_card">Codex のログイン</span></h3>
+        <div class="set-sub">
+          <button type="button" id="codex-auth-refresh" class="auth-refresh btn btn-sm" data-i18n="index.recheck_login">ログイン状態を再確認</button>
+        </div>
+        <div id="codex-auth-rows"></div>
+      </section>
+      <section class="set-card card card" data-fold="research">
+        <h3><span data-i18n="index.research">研究</span></h3>
+        <div class="set-sub-sec" id="set-research">
+          <!-- AI座 の研究 (the deployment notes): the explanation and this user's own
+               consent switch live on a page of their own. -->
+          <div class="set-row"><a href="/agents/research" data-i18n="index.research_about">研究について(説明書・参加の切り替え)</a></div>
+        </div>
       </section>
       <!-- Extension point (aizaExt slots "settings", ext/README.md): a card of
            its own for what an extension adds (a site-specific setting), shown once
            something is in it. -->
-      <section class="set-card" id="ext-slot-settings" hidden></section>
-      <section class="set-card">
-        <h3 data-i18n="index.account">アカウント</h3>
-        <!-- From the old header (2026-11-25). -->
-        <div class="set-row" id="account-row"><span class="who" id="who"></span>
-          <button id="logout-btn" class="auth-btn" data-i18n="index.log_out">ログアウト</button></div>
+      <section class="set-card card card" id="ext-slot-settings" hidden></section>
+      <section class="set-card card card" data-fold="account">
+        <h3 data-i18n="index.account_etc">アカウントなど</h3>
+        <div class="set-sub-sec" id="set-movein">
+        <h4 class="set-sub" data-i18n="index.movein">🧳 Desktop から引っ越す</h4>
+          <!-- the deployment notes: the Desktop Claude Code's settings, skills, commands, agents and rules,
+               received by a one-use receiver or a picked file, looked at and picked here (movein.js). -->
+          <div id="movein-card"></div>
+        </div>
+        <div class="set-sub-sec" id="set-passkey">
+        <h4 class="set-sub" data-i18n="passkey_web.title">🔑 パスキー</h4>
+          <!-- the deployment notes (2026-12-15): a host passkey for this device from the web -- the first one in
+               the day after the account was made, more after a passkey check (api.js; aiza-unlockd decides). -->
+          <div id="passkey-web-card"></div>
+        </div>
+        <div class="set-sub-sec" id="set-boxview">
+        <h4 class="set-sub" data-i18n="index.box_view">📺 箱のブラウザ</h4>
+          <!-- the deployment notes (2026-12-11): let someone open this user's Email box's browser (offered first,
+               within the host passkey window), take it back, or ask another person for theirs (app.js). -->
+          <div id="box-view-card"></div>
+        </div>
+        <div class="set-sub-sec" id="set-appsports" hidden>
+        <h4 class="set-sub" data-i18n="apps_ports.title">ほかの人に見せているページ</h4>
+          <!-- The ports of this user's devbox others may open now, and closing one (appsports.js). -->
+          <div id="apps-ports-card"></div>
+        </div>
+        <div class="set-sub-sec" id="set-homepc" hidden>
+        <h4 class="set-sub" data-i18n="home_pc.title">自宅の PC</h4>
+          <!-- the deployment notes: this user's own PCs at home: register one (a script, then the text it prints), look
+               whether it is there, end it (homepc.js). Shown only where the host has root's tool for it. -->
+          <div id="home-pc-card"></div>
+        </div>
+        <div class="set-sub-sec" id="set-account">
+        <h4 class="set-sub" data-i18n="index.account">アカウント</h4>
+          <!-- From the old header (2026-11-25). -->
+          <div class="set-row" id="account-row"><span class="who" id="who"></span>
+            <button id="logout-btn" class="auth-btn btn" data-i18n="index.log_out">ログアウト</button></div>
+          <!-- The read-only list covers both tools. Only for administrators
+               (capabilities.login_list); the server decides. -->
+          <div id="login-list-row" hidden>
+            <a href="/agents/doctor" data-i18n="index.connection_doctor">接続診断（管理者用）</a>
+            <button id="login-list-btn" class="auth-btn btn" data-i18n="index.everyones_logins">🧑‍🤝‍🧑 全員のログイン一覧</button>
+          </div>
+          <div id="logins-modal" class="dialog-backdrop" hidden><div class="box dialog"></div></div>
+        </div>
       </section>
     </div>
   </div>
@@ -343,10 +457,10 @@
            2026-08-16 (at the user's request) in the slot the now-removed
            停止 button used to occupy; swipe-right still also works
            see the swipe-back handler in app.js. -->
-      <!-- A real link to the list (2026-11-05, the user: "普通のリンクに"), so
+      <!-- A real link to the list (2026-11-05, the user), so
            long-press / Ctrl+click / middle-click open the list elsewhere; a
            plain click still closes the chat in place (app.js). -->
-      <a class="back" id="back-btn" href="/agents/" title="一覧へ" data-i18n-title="common.list">←</a>
+      <a class="back" id="back-btn" href="/agents/" title="一覧へ" data-i18n-title="common.list" aria-controls="list-drawer" data-i18n-aria-label="common.list">◧<span id="drawer-count" hidden></span></a>
       <!-- Status dot: a tap on a running session's (green) dot offers to stop
            it -- Claude Code gets Ctrl+C twice first so its conversation is
            saved for resume; a tap on an ended, resumable session's (grey)
@@ -361,17 +475,21 @@
            what Claude Code's selection menus are — see _latest_screen in
            aiza-backend. Hidden for the headless preset, which has no pane. -->
       <!-- One button for read-aloud (the deployment notes) and voice mode (the deployment notes),
-           2026-11-12 at the user's request: a tap opens a one-line menu
-           (openAudioMenu() in app.js) with the two on/off buttons and the
-           read-aloud settings. Blue while reading aloud, red in voice mode. -->
-      <button class="speak-btn voice-btn" id="audio-btn" title="読み上げ・音声モード" data-i18n-title="common.read_aloud_voice_mode" aria-label="読み上げ・音声モード" data-i18n-aria-label="common.read_aloud_voice_mode"><svg class="mic-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-      <button class="screen-btn" id="screen-btn" title="画面" data-i18n-title="common.screen">🖥️</button>
+           2026-11-12 at the user's request. Blue while reading aloud, red in voice mode. -->
+      <!-- ⓘ 説明を見る in the chat too (2026-12-05, the user): the same mode as
+           the list's #tips-btn (page.js); kept in the bar at any width, never folded into ⋯. -->
+      <button class="tips-btn toggle bar-btn" id="chat-tips-btn" type="button" aria-pressed="false" title="説明を見る" data-i18n-title="page.tips_btn" aria-label="説明を見る" data-i18n-aria-label="page.tips_btn"><span>ⓘ</span></button>
+      <button class="speak-btn voice-btn toggle bar-btn" id="audio-btn" aria-pressed="false" aria-expanded="false" title="読み上げ・音声モード" data-i18n-title="common.read_aloud_voice_mode" aria-label="読み上げ・音声モード" data-i18n-aria-label="common.read_aloud_voice_mode"><span class="mic-ico" data-ic="voiceButton"></span></button>
+      <button class="screen-btn toggle bar-btn" id="screen-btn" title="画面" data-i18n-title="common.screen" aria-pressed="false"><span>🖥️</span></button>
       <!-- Both save (💾) and sharing management live in this one panel now
            (2026-08-28, at the user's request) -- save is available to owner
            and shared viewer alike; the sharing controls rendered inside stay
            owner-only (see renderSharePane() in app.js). Button itself is
            always shown, unlike before, since a shared viewer needs it too. -->
-      <button class="share-btn" id="share-btn" title="連携・共有・保存" data-i18n-title="common.link_share_save" aria-label="その他" data-i18n-aria-label="common.other">⋯</button>
+      <!-- Three lines, the session's menu (2026-12-08; a pen from 2026-12-05): what is in it makes and changes the session. -->
+      <!-- 💬 聞く's conversation: 名前を付けて一覧へ (ask.js) -->
+      <button class="ask-name-btn" id="ask-name-btn" type="button" hidden data-i18n="ask.name_btn">名前を付けて一覧へ</button>
+      <button class="share-btn toggle bar-btn" id="share-btn" aria-expanded="false" title="連携・共有・保存" data-i18n-title="common.link_share_save" aria-label="連携・共有・保存" data-i18n-aria-label="common.link_share_save"><span class="menu-ico" data-ic="menu"></span></button>
       <!-- Moved here from the (now-hidden-while-chatting) top #top-header
            bar at the user's request (2026-08-15) -- same element, same
            click handler, just relocated in the DOM. -->
@@ -380,26 +498,19 @@
     <div id="patrol-bar" hidden>
       <!-- The session's folder in the list (the deployment notes), not its cwd. -->
       <div id="patrol-folder"></div>
-      <button id="patrol-prev" type="button" title="前のセッション" data-i18n-title="index.previous_session" data-i18n="index.prev">‹ 前</button>
+      <button id="patrol-prev" class="btn" type="button" title="前のチャット" data-i18n-title="index.previous_session" data-i18n="index.prev">‹ 前</button>
       <span id="patrol-pos"></span>
-      <select id="patrol-filter" title="巡回するセッション" data-i18n-title="index.sessions_go_through">
+      <select id="patrol-filter" class="input" title="巡回するチャット" data-i18n-title="index.sessions_go_through">
         <option value="all" data-i18n="common.all_2">全部</option>
         <option value="alive" data-i18n="index.running">動いているもの</option>
-        <option value="waiting" data-i18n="common.waiting">確認待ち</option>
+        <option value="waiting" data-i18n="index.patrol_waiting">確認待ち</option>
         <option value="you" data-i18n="common.turn">あなたの番</option>
       </select>
-      <!-- ✏️ renames the session being shown; 🗄 / 🗑 act on it, then go on to the next one. -->
-      <button id="patrol-rename" class="patrol-icon" type="button" title="名前を変更" data-i18n-title="common.rename">✏️</button>
-      <button id="patrol-archive" class="patrol-icon" type="button" title="アーカイブして次へ" data-i18n-title="index.archive_go_next">🗄</button>
-      <button id="patrol-delete" class="patrol-icon" type="button" title="会話ログを削除して次へ" data-i18n-title="index.delete_chat_log_go_next">🗑</button>
-      <button id="patrol-next" type="button" title="次のセッション" data-i18n-title="index.next_session" data-i18n="index.next">次 ›</button>
+      <!-- 🏷️ rename, 🗄 archive / 🗑 delete (then on to the next one) are in
+           the session's ⋯ since 2026-12-02 (share.js). -->
+      <button id="patrol-next" class="btn" type="button" title="次のチャット" data-i18n-title="index.next_session" data-i18n="index.next">次 ›</button>
     </div>
-    <!-- 2026-09-11, at the user's request: a running host/root session whose
-         passkey unlock window has since closed keeps its tmux pane alive
-         ("sever access, don't kill the server" is deliberate), but
-         this backend can no longer read that pane for new output until
-         someone unlocks again -- reading itself was never gated, so nothing
-         else here says so. Previously the only sign was the small header
+    <!-- 2026-09-11, at the user's request. Previously the only sign was the small header
          badge disappearing; a user watching new messages seemingly stop
          arriving after a page reload had no prompt telling them why. Shown/
          hidden by updateUnlockNotice() in app.js, driven by the same
@@ -415,25 +526,31 @@
       <!-- 2026-09-01: shown only while
            screenAtLive is false -- see the CSS comment on button.live-btn
            for why this is a required escape hatch, not just a nicety. -->
-      <button class="live-btn" id="screen-live-btn" title="ライブ表示に戻る" data-i18n-title="index.back_live_view" data-i18n="index.back_live">● ライブに戻る</button>
+      <button class="live-btn" id="screen-live-btn" title="最新の表示に戻る" data-i18n-title="index.back_live_view" data-i18n="index.back_live">● 今の画面に戻る</button>
       <!-- Relocated from #chat-header (2026-08-28, at the user's request):
            floats over this pane's top-right corner instead, so it's only
            reachable while the pane itself is open. -->
-      <button class="agents-btn" id="agents-btn" title="サブエージェント" data-i18n-title="common.subagents">🤖</button>
+      <button class="agents-btn toggle bar-btn" id="agents-btn" aria-pressed="false" title="サブエージェント" data-i18n-title="common.subagents">🤖</button>
     </div>
     <div id="agents-pane"></div>
     <div id="share-pane"></div>
     <div id="messages-wrap">
-      <div id="messages"></div>
+      <div id="messages" data-toast-pad></div>
       <!-- Shown when new output arrives while scrolled up (app.js
            afterChatAppend, 2026-10-05). -->
-      <button id="new-msg-btn" type="button" data-i18n="common.new">↓ 新着</button>
+      <button id="new-msg-btn" type="button" title="下の新しい発言へ" data-i18n-title="index.new_msg_title" data-i18n="common.new">↓ 新着</button>
     </div>
+    <!-- /btw ついでの質問 (the deployment notes): its answers, apart from the chat's history; closable -->
+    <div id="btw-cards" hidden></div>
     <div id="key-toolbar">
       <div id="key-grid"></div>
       <div id="key-modrow"></div>
     </div>
     <div id="composer">
+      <!-- 📎 for a chat with no key row (会話だけ, the headless ones): the key row's 📎 is not there
+           (2026-12-10, the user). Hidden while
+           the key row shows (its own 📎). -->
+      <button id="attach-chat-btn" type="button" title="ファイルを添付" data-i18n-title="keys.attach_file">📎</button>
       <!-- A phone keyboard's autocorrect/autocapitalisation is wrong for
            everything this box is used for: shell command lines, and pasted
            OAuth codes where one changed character is an unexplained failure. -->
@@ -445,7 +562,7 @@
            and merging them makes the composer unusable whenever the pane is
            not sitting at a text prompt). -->
       <button id="send-btn" title="Enterを送らずに文字だけ送る" data-i18n-title="index.send_text_without_enter" data-i18n="common.send_2">送信</button>
-      <button id="run-btn" title="文字を送ってEnter(空ならEnterだけ)" data-i18n-title="index.send_text_enter_just_enter" data-i18n="common.run">実行</button>
+      <button id="run-btn" type="button" title="送信" aria-label="送信" data-i18n-title="index.submit_title" data-i18n-aria-label="index.submit_title"><span aria-hidden="true">↑</span></button>
     </div>
     <!-- Hidden, triggered by the 📎 button #key-toolbar builds (app.js) --
          not visible itself, only its native file picker is. -->
@@ -454,8 +571,9 @@
 
 <!-- Display language (the deployment notes): t() for app.js and the extensions, and
      this page's static text translated here, before any of them runs. -->
-<script src="/agents/i18n.js"></script>
-<script>window.aizaI18n.apply(document.documentElement);</script>
+<script src="/agents/icons.js"></script>
+<script src="/agents/i18n-pick.js"></script>
+<script>window.aizaI18n.apply(document.documentElement); window.aizaIcons.paintStatic(document.body);</script>
 <!-- The extensions' registry (window.aizaExt, ext/README.md), before
      app.js: app.js loads the extensions /config lists, and they register
      here. -->
@@ -467,9 +585,13 @@
 <!-- The page's own scripts, in order (the deployment notes): one
      global scope; page.js first (the page's state), app.js last, it starts
      the page. -->
+<script src="/agents/pops.js"></script>
 <script src="/agents/page.js"></script>
+<!-- ⓘ 説明を見る's words for each thing (aiza-model#ui-ops U10) -->
+<script src="/agents/tips.js"></script>
 <script src="/agents/tree.js"></script>
 <script src="/agents/speak.js"></script>
+<script src="/agents/localtime.js"></script>
 <script src="/agents/chat.js"></script>
 <script src="/agents/share.js"></script>
 <script src="/agents/list.js"></script>
@@ -479,10 +601,14 @@
 <script src="/agents/settings.js"></script>
 <script src="/agents/keys.js"></script>
 <script src="/agents/api.js"></script>
+<script src="/agents/rootcards.js"></script>
 <script src="/agents/links.js"></script>
 <script src="/agents/search.js"></script>
 <script src="/agents/sessionops.js"></script>
 <script src="/agents/compose.js"></script>
+<script src="/agents/movein.js"></script>
+<script src="/agents/homepc.js"></script>
+<script src="/agents/appsports.js"></script>
 <script src="/agents/app.js"></script>
 </body>
 </html>

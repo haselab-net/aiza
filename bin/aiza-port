@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""aiza-port -- which ports of this person's devbox other people of this AI座 may open in a browser.
+
+Like aiza-board, it never talks over the network: it appends one JSON line with a "ports" request to
+$AIZA_TALKTO and waits for this session's backend to answer in talkto_status.jsonl next to it.
+"""
+import json
+import os
+import secrets
+import sys
+import time
+
+WAIT_SECONDS = 20
+
+HELP = """\
+使い方:
+  aiza-port                                  いま開けている番号の一覧
+  aiza-port open <番号> [--for 名前,名前…] [--hours 時間]
+                                             その番号のページを、ほかの人に見せる(標準: AI座 の全員に、24時間)。
+                                             利用者に許可のカードが出て、パスキーで許可された時に開く(結果はチャットに届く)
+  aiza-port close <番号>                      見せるのをやめる(次の要求から効く)
+  aiza-port url <番号>                        自分で開くためのアドレス
+
+devbox の中で動いているアプリのページだけです(Email の箱のページは、ほかの人には開けません)。
+自分は、開けていない番号も開けます。--for は AI座 のアカウント名、--hours は 168 まで。
+開けている番号は、設定の画面でも見て閉じられます。
+"""
+
+
+def parse(argv):
+    """The request, or None when the words are wrong."""
+    if not argv or argv == ["list"]:
+        return {"do": "list"}
+    if argv[0] not in ("open", "close", "url") or len(argv) < 2 or not (argv[1].isascii() and argv[1].isdecimal()):
+        return None
+    req, rest = {"do": argv[0], "port": int(argv[1])}, argv[2:]
+    if rest and argv[0] != "open":
+        return None
+    while rest:
+        if len(rest) < 2:
+            return None
+        k, v, rest = rest[0], rest[1], rest[2:]
+        if k == "--for":
+            req["for"] = req.get("for", []) + [x for x in v.replace("、", ",").split(",") if x.strip()]
+            if not req["for"]:
+                return None      # not "everyone"
+        elif k == "--hours":
+            try:
+                req["hours"] = float(v)
+            except ValueError:
+                return None
+        else:
+            return None
+    return req
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0
+    req = parse(argv)
+    if req is None:
+        print("aiza-port: 使い方が違います(aiza-port --help)", file=sys.stderr)
+        return 2
+    path = os.environ.get("AIZA_TALKTO")
+    if not path:
+        print("aiza-port: $AIZA_TALKTO がありません -- AI座 が始めたセッションの中で使ってください", file=sys.stderr)
+        return 1
+    item_id = secrets.token_hex(8)
+    with open(path, "a") as f:
+        f.write(json.dumps({"ts": time.time(), "id": item_id, "ports": req}) + "\n")
+    status_path = os.path.join(os.path.dirname(path), "talkto_status.jsonl")
+    deadline = time.time() + WAIT_SECONDS
+    while time.time() < deadline:
+        try:
+            with open(status_path) as f:
+                for raw in f:
+                    try:
+                        obj = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("id") == item_id:
+                        print(obj.get("msg") or obj.get("status"))
+                        return 0 if obj.get("status") == "ok" else 1
+        except OSError:
+            pass
+        time.sleep(0.3)
+    print("aiza-port: 返事がありません(AI座 のこのセッションの見張りが止まっているかもしれません)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

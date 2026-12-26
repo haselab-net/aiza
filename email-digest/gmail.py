@@ -6,8 +6,7 @@ public redirect URI (https://<public host>/gdrive, see public_redirect_uri) term
 by nginx and proxied to a one-shot listener on 127.0.0.1:8766.
 
 Until 2026-10-09 this requested gmail.readonly only. It now requests
-gmail.modify (user request: the claude.ai Gmail connector can already do all of
-this, so no need to restrict the tool),
+gmail.modify (user request),
 so the digest page can archive a thread the moment it is marked 既決.
 gmail.modify cannot delete permanently. Sending (2026-10-26, user request) only sends a draft that already exists:
 `send <draft id>` prints what would go out and stops; `send <draft id> --yes`
@@ -155,17 +154,35 @@ def in_container():
 
 
 def load_config():
+    """The OAuth client: the site's own file ({"web_client": {...}}), or the JSON Google gives
+    for a client as it is ({"installed": {...}} for a desktop app, {"web": {...}}).
+    "kind" says which Flow config to build ("web" or "installed")."""
     if not CONFIG_PATH or not CONFIG_PATH.exists():
         sys.exit(f"No OAuth client file: set \"oauthClient\" in {MAILBOX_DIR}/.config/mailbox/oauth.json ({CONFIG_PATH or 'unset'}).")
-    cfg = json.loads(CONFIG_PATH.read_text()).get("web_client")
-    if not cfg:
-        sys.exit(f"{CONFIG_PATH} has no 'web_client' entry.")
-    return cfg
+    raw = json.loads(CONFIG_PATH.read_text())
+    for key, kind in (("web_client", "web"), ("installed", "installed"), ("web", "web")):
+        cfg = raw.get(key)
+        if isinstance(cfg, dict) and cfg.get("client_id") and cfg.get("client_secret"):
+            return dict(cfg, kind=kind)
+    sys.exit(f"{CONFIG_PATH} has no OAuth client ('web_client', or Google's 'installed' / 'web').")
+
+
+def login_here():
+    """Login may run where this is (a container too): the redirect comes back to a
+    listener here (the Docker version: its gateway's /gdrive, aiza docker/README.md)."""
+    return bool(os.environ.get("MAILBOX_LOGIN_HERE") or SITE.get("loginHere"))
 
 
 def public_redirect_uri():
     """OAuth のリダイレクト先(login のときだけ要る)。環境変数 GDRIVE_PUBLIC_HOST、OAuth クライアントの設定の
     web_client.public_host、~/.config/mailbox/oauth.json の publicHost の順に探す。{hostname} はこの機械の短いホスト名になる"""
+    full = os.environ.get("GDRIVE_REDIRECT_URI") or SITE.get("redirectUri", "")
+    # http は自分の機械の中(localhost・127.0.0.1)だけ、ほかは https だけ(漏洩対策、2026-12-04)
+    if full and not re.match(r"^(https://[^/\s]+|http://(localhost|127\.0\.0\.1)(:\d+)?)(/\S*)?$", full):
+        sys.exit(f"the redirect URI must be https, or http on localhost: {full[:80]}")
+    if full:
+        # the whole address (the Docker version: http://localhost:<port>/gdrive, a desktop client's loopback)
+        return full
     host = os.environ.get("GDRIVE_PUBLIC_HOST") or (load_config().get("public_host") if CONFIG_PATH and CONFIG_PATH.exists() else "") or SITE.get("publicHost", "")
     if not host:
         try:
@@ -225,7 +242,7 @@ def _save_token(payload):
 
 def cmd_login(_args):
     redirect_uri = public_redirect_uri()
-    if in_container():
+    if in_container() and not login_here():
         sys.exit(
             "login must run on the host, not inside the sandbox: the OAuth callback\n"
             f"arrives on the host's {CALLBACK_BIND_HOST}:{CALLBACK_BIND_PORT} via nginx.\n"
@@ -234,7 +251,7 @@ def cmd_login(_args):
     cfg = load_config()
     flow = Flow.from_client_config(
         {
-            "web": {
+            cfg["kind"]: {
                 "client_id": cfg["client_id"],
                 "client_secret": cfg["client_secret"],
                 "auth_uri": AUTH_URI,

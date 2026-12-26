@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<script src="/agents/theme.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title data-i18n="meet.screen_title">AI座 発表の画面</title>
+<!-- 発表の形の会議室の画面(the deployment notes)。ログイン無しで開き、つなぐ符号を
+     出すだけ。発表者がスマホでその符号を入れると、その人の生きている会議に付いていく。
+     出すのは研究室に共有した節の題・状態・要約と「会議で見せる」の物だけ。 -->
+<link rel="stylesheet" href="/agents/style.css">
+<style>
+  :root { color-scheme: dark; --bg: #0d1117; --fg: #e6edf3; --muted: #8b98a9; --line: #2a3441; --acc: #6ea8fe; --cur: #1d3b66;
+          --new: #3fb950; --done: #8b98a9; --ball: #d29922; --stalled: #f85149; --decided: #bc8cff; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 2.2vh/1.5 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  [hidden] { display: none !important; }
+  #wait { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 5vw; }
+  #wait h1 { font-size: 4vh; font-weight: 600; margin: 0 0 3vh; }
+  /* 2026-12-10: no code -- the screen's mark (emoji on its colour) and name, picked from the list on a phone */
+  #mark { width: 26vh; height: 26vh; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 15vh; margin: 1vh 0 2vh; }
+  #sname { font-size: 6vh; font-weight: 700; margin-bottom: 2vh; overflow-wrap: anywhere; }
+  #name-form { display: flex; gap: 1vw; margin-top: 2vh; }
+  #name-form input { font-size: 2.4vh; padding: .6vh 1vw; background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: .8vh; width: 22em; }
+  #name-form button, #login-btn { font-size: 2.4vh; padding: .6vh 2vw; background: var(--cur); color: var(--fg); border: 1px solid var(--line); border-radius: .8vh; cursor: pointer; text-decoration: none; }
+  #name-err { color: var(--stalled); }
+  #login a { display: inline-block; margin-top: 2vh; font-size: 3vh; }
+  #wait p { color: var(--muted); font-size: 2.6vh; max-width: 60em; }
+  header { display: flex; gap: 2vw; align-items: baseline; padding: 1.2vh 2vw; border-bottom: 1px solid var(--line); }
+  header .title { font-size: 3vh; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .meta { color: var(--muted); font-size: 2.2vh; }
+  #show { flex: 1; display: flex; min-height: 0; }
+  #outline { width: 32%; overflow: auto; border-right: 1px solid var(--line); padding: 1.5vh 1vw; font-size: 2.1vh; }
+  #outline .row { padding: .3vh .6vw; border-radius: .6vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #outline .row.cur { background: var(--cur); }
+  /* 済んだ節は淡く ✓ を付けるだけ(取り消し線は「消した」に見える、2026-12-10) */
+  #outline .row.done .ttl { color: var(--done); }
+  #outline .row.done .ttl .ic, #kids li.done .ttl .ic { color: var(--done); margin-inline-start: 0.25em; }
+  #outline .row .no { color: var(--muted); }
+  /* 枠に収める(2026-12-10): 中身が溢れるときは meet-screen.js が --fit を下げて文字ごと縮める
+     (下限 0.55、それでも溢れるときだけこの枠の中で送る) */
+  #main { flex: 1; overflow: auto; padding: 2.5vh 3vw; --fit: 1; min-width: 0; }
+  #path { color: var(--muted); font-size: calc(2.2vh * var(--fit)); margin-bottom: 1vh; }
+  #cur-title { font-size: calc(6vh * var(--fit)); line-height: 1.2; font-weight: 700; margin: 0 0 1.5vh; overflow-wrap: anywhere; }
+  #cur-state { font-size: calc(2.8vh * var(--fit)); color: var(--muted); margin-bottom: 2vh; }
+  #summary { font-size: calc(3.2vh * var(--fit)); white-space: pre-wrap; overflow-wrap: anywhere; border-left: .6vh solid var(--acc); padding: .5vh 0 .5vh 1.5vw; margin: 0 0 3vh; }
+  #files { display: flex; flex-wrap: wrap; gap: 2vh; margin-bottom: 3vh; }
+  #files figure { margin: 0; max-width: 100%; }
+  #files img { max-width: 100%; max-height: calc(55vh * var(--fit)); display: block; background: #fff; border-radius: .6vh; }
+  #files figcaption, #files .file { color: var(--muted); font-size: 2vh; }
+  #summary .part { margin: 0 0 .6vh; }
+  #points { font-size: calc(3.6vh * var(--fit)); line-height: 1.35; margin: 0 0 3vh; padding-left: 1.2em; overflow-wrap: anywhere; }
+  #points li { margin: 0 0 1vh; }
+  #pageno { position: fixed; right: 1vw; bottom: 4.5vh; font-size: 2.6vh; color: var(--muted); background: rgba(13,17,23,.85);
+            border: 1px solid var(--line); border-radius: 1vh; padding: .2vh .8vw; z-index: 5; }
+  #files.small img { max-height: calc(24vh * var(--fit)); cursor: zoom-in; }
+  #files img { cursor: zoom-in; }
+  .big { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 50; cursor: zoom-out; }
+  .big img { max-width: 96vw; max-height: 88vh; background: #fff; border-radius: .6vh; }
+  .big .cap { color: #ddd; font-size: 2.2vh; margin-top: 1vh; }
+  #kids { list-style: none; padding: 0; margin: 0; font-size: calc(3vh * var(--fit)); }
+  #kids li { padding: .6vh 0; border-top: 1px solid var(--line); }
+  #kids .sub { font-size: 0.73em; color: var(--muted); }
+  #kids li.done .ttl { color: var(--done); }
+  .badge { display: inline-block; font-size: .7em; padding: 0 .6em; margin-left: .5em; border-radius: 1em; border: 1px solid; vertical-align: .15em; }
+  .badge.new { color: var(--new); } .badge.done { color: var(--done); } .badge.ball { color: var(--ball); }
+  .badge.stalled { color: var(--stalled); } .badge.decided { color: var(--decided); } .badge.q { color: var(--acc); }
+  #corner { position: fixed; right: 1vw; top: 1vh; font-size: 1.8vh; color: var(--muted); background: rgba(13,17,23,.85);
+            border: 1px solid var(--line); border-radius: 1vh; padding: .4vh .8vw; z-index: 5; }
+  #corner .left.over { color: var(--stalled); }
+  #waitnext { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  #waitnext .who { font-size: 7vh; font-weight: 700; margin-bottom: 3vh; }
+  #waitnext ul { list-style: none; padding: 0; font-size: 3.2vh; color: var(--muted); }
+  #material, #share { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+  #material iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+  #material img, #material video, #share video { max-width: 100%; max-height: 100%; }
+  #material .tab { text-align: center; font-size: 3vh; }
+  #material .tab a { display: inline-block; font-size: 3vh; padding: 1.5vh 3vw; margin-top: 2vh; color: #8ab4f8; overflow-wrap: anywhere; }
+  #share p { color: var(--muted); font-size: 3vh; }
+  #lang { position: fixed; right: 1vw; bottom: 1vh; font-size: 1.6vh; background: transparent; color: var(--muted); border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div id="wait">
+  <h1 data-i18n="meet.screen_title">AI座 発表の画面</h1>
+  <div id="mark"></div>
+  <div id="sname"></div>
+  <p id="pair-hint" data-i18n="meet.screen_pair_hint">発表する人のスマホで、会議の「📺 画面をつなぐ」からこの画面(この印と名前)を選んでください。</p>
+  <form id="name-form"><input id="name-in" maxlength="20" autocomplete="off"><button id="name-btn" type="submit"></button></form>
+  <p id="name-err" hidden></p>
+  <div id="login" hidden><p data-i18n="meet.screen_login"></p><a id="login-btn" href="/agents/meet/screen/login" data-i18n="meet.screen_login_btn">Google でログイン</a></div>
+</div>
+<div id="corner" hidden><span id="c-now"></span> · <span id="c-left" class="left"></span> · <span id="c-next"></span></div>
+<header id="head" hidden><span class="title" id="m-title"></span><span class="meta" id="m-meta"></span></header>
+<div id="show" hidden>
+  <nav id="outline"></nav>
+  <main id="main">
+    <div id="path"></div>
+    <h1 id="cur-title"></h1>
+    <div id="cur-state"></div>
+    <ul id="points" hidden></ul>
+    <div id="summary" hidden></div>
+    <div id="files"></div>
+    <ul id="kids"></ul>
+  </main>
+</div>
+<div id="waitnext" hidden><div class="who" id="w-who"></div><ul id="w-nodes"></ul></div>
+<div id="material" hidden></div>
+<div id="share" hidden><video id="share-video" autoplay playsinline muted hidden></video><p id="share-note"></p></div>
+<div id="pageno" hidden></div>
+<select id="lang" aria-label="language"></select>
+<script src="/agents/i18n.js"></script>
+<script src="/agents/icons.js"></script>
+<script src="/agents/meet-pages.js"></script>
+<script src="/agents/meet-share.js"></script>
+<script src="/agents/meet-screen.js"></script>
+</body>
+</html>

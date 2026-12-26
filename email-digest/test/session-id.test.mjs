@@ -2,14 +2,14 @@
 // without uuidgen (the real box has none: the id came out empty and check-denials found no log, 2026-11-14).
 import test from 'node:test'; import assert from 'node:assert/strict';
 import fs from 'fs'; import path from 'path';
-import { makeBox, PRIVATE } from './helpers.mjs';
+import { makeBox, PRIVATE, oneMail } from './helpers.mjs';
 
 test('regular: without uuidgen the session id is still a uuid, and check-denials gets the same one', () => {
   const b = makeBox({ drop: PRIVATE, publicOnly: true, items: { items: [], runs: [] } });
   try {
     fs.writeFileSync(path.join(b.bin, 'uuidgen'), '#!/bin/sh\nexit 127\n');   // as if not installed
     fs.writeFileSync(path.join(b.code, 'cursor.json'), '{"last": 1700000000}');
-    const r = b.run('sh', [path.join(b.code, 'run-check.sh')]);
+    const r = b.run('sh', [path.join(b.code, 'run-check.sh')], { env: oneMail(b) });
     assert.equal(r.status, 0, r.stderr);
     const c = b.calls().find(a => a[0] === 'claude');
     const sid = c[c.indexOf('--session-id') + 1];

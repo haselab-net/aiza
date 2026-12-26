@@ -10,14 +10,23 @@
   keeps a daily budget per seat, room and in all -- an amount for each request
   in flight is set aside before it is sent, and each seat has a limit on
   requests at once. Past a budget: 429, without asking Anthropic.
-- CONNECT <host>:443 for GitHub's hosts only (reading code; no credentials
-  are ever given to the boxes).
+- CONNECT <host>:443 only to the hosts tools are installed and code is read
+  from (CONNECT_DEFAULT: PyPI, npm, GitHub), named exactly (the tunnel itself
+  cannot be read, so the name is what is checked). Writing there with a
+  token of one's own is possible; it is allowed and written down instead
+  (the user, 2026-11-28).
+  No credentials are ever given to the boxes. Each tunnel names its seat
+  (Proxy-Authorization: Basic, the password is the seat's key; the boxes'
+  HTTPS_PROXY carries it) and is written down, without anything that passes
+  through it: time, room, seat, host, its address, bytes each way, seconds
+  (LOG_DIR/connect-<day>.jsonl, root's only, kept log_days days (180, half a year); the user,
+  2026-11-28: N4 は記録を取って許す).
 Everything else: 400/403. Any control character in the request head: 400.
 Every refusal carries x-should-retry: false (the CLI would retry a 429 for minutes).
 Config (systemd credentials): relay.json, anthropic.key, relay.secret.
 Usage: $STATE_DIRECTORY/usage-<day>.json.
 """
-import asyncio, hashlib, hmac, json, os, re, ssl, sys, time
+import asyncio, base64, hashlib, hmac, json, os, re, ssl, sys, time
 
 CRED = os.environ.get("CREDENTIALS_DIRECTORY", "/etc/aiza-demo")
 STATE = os.environ.get("STATE_DIRECTORY", "/var/lib/aiza-demo-relay")
@@ -35,8 +44,11 @@ def conf(k, default):
     return CONF.get(k, default)
 
 
-GITHUB_DEFAULT = ["github.com", "api.github.com", "codeload.github.com",
-                  "objects.githubusercontent.com", "raw.githubusercontent.com"]
+CONNECT_DEFAULT = ["pypi.org", "files.pythonhosted.org",                        # pip install
+                   "registry.npmjs.org",                                           # npm install
+                   "github.com", "api.github.com",                                 # git clone, the API
+                   "codeload.github.com", "objects.githubusercontent.com",        # a repository's archive, release files
+                   "raw.githubusercontent.com"]                                    # one file of a repository
 TARGETS = {"/anthropic/v1/messages": "/v1/messages",
            "/anthropic/v1/messages?beta=true": "/v1/messages?beta=true",
            "/anthropic/v1/messages/count_tokens": "/v1/messages/count_tokens",
@@ -72,21 +84,120 @@ def log(*a):
     print(time.strftime("%Y-%m-%dT%H:%M:%S"), *a, flush=True)
 
 
-CLOSED_DEFAULT = "/var/lib/aiza-demo-closed/closed.json"
+LOG_DIR = os.environ.get("LOGS_DIRECTORY", "/var/log/aiza-demo-relay")
+_pruned = {"day": None}
+# A box must not be able to grow the record without bound (the leak review):
+# refused tunnels are written at most REFUSED_PER_MIN a minute (the rest counted
+# into one "suppressed" line); a seat may open TUNNELS_PER_MIN a minute (more: 429);
+# and when a day's file reaches DAY_BYTES no tunnel opens (what is allowed is what is written down).
+REFUSED_PER_MIN, TUNNELS_PER_MIN, DAY_BYTES = 60, 60, 100_000_000
+_minute = {"at": 0, "refused": 0, "suppressed": 0, "seats": {}}
 
 
-def room_closed(room):
-    """Whether the door has closed this room before its end ({room: end},
-    written by aiza-demo-door's close). No list yet: none closed. A list that
-    cannot be read: every room counts as closed (fail closed)."""
+def _tick(now):
+    m = int(now // 60)
+    if m != _minute["at"]:
+        n = _minute["suppressed"]
+        _minute.update(at=m, refused=0, suppressed=0, seats={})
+        if n:
+            record({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "result": "suppressed", "n": n})
+
+
+def record_refused(entry):
+    _tick(time.time())
+    if _minute["refused"] >= REFUSED_PER_MIN:
+        _minute["suppressed"] += 1
+        return
+    _minute["refused"] += 1
+    record(entry)
+
+
+def tunnel_allowed(seat):
+    """None, or why a new tunnel is refused (too many this minute, or the record is full today)."""
+    _tick(time.time())
+    n = _minute["seats"].get(seat, 0)
+    if n >= TUNNELS_PER_MIN:
+        return 429, "too many connections from this seat; wait a minute"
     try:
-        with open(conf("closed_file", CLOSED_DEFAULT)) as f:
-            d = json.load(f)
-    except FileNotFoundError:
+        if os.path.getsize(f"{LOG_DIR}/connect-{time.strftime('%Y-%m-%d')}.jsonl") >= DAY_BYTES:
+            return 503, "the demo cannot open more connections today"
+    except OSError:
+        pass
+    _minute["seats"][seat] = n + 1
+    return None
+
+
+def record(entry):
+    """One line of the tunnels' record (never a header, token or content). False when it could not be written."""
+    day = time.strftime("%Y-%m-%d")
+    try:
+        with open(os.open(f"{LOG_DIR}/connect-{day}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
+            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+        if _pruned["day"] != day:
+            _pruned["day"] = day
+            keep = int(conf("log_days", 180))
+            for n in os.listdir(LOG_DIR):
+                m = re.match(r"^connect-(\d{4}-\d\d-\d\d)\.jsonl$", n)
+                if m and time.mktime(time.strptime(m.group(1), "%Y-%m-%d")) < time.time() - keep * 86400:
+                    os.remove(os.path.join(LOG_DIR, n))
+    except OSError as e:
+        log("record", type(e).__name__, e)
         return False
+    return True
+
+
+def seat_of(key):
+    """(room, user) of a good seat key, else (None, why)."""
+    m = SEAT_RE.match(key or "")
+    if not m or not hmac.compare_digest(m.group(4), seat_sig(m.group(1), m.group(2), m.group(3))):
+        return None, "unknown seat"
+    if int(m.group(3)) < time.time():
+        return None, "this room has ended"
+    if not room_open(m.group(1)):
+        return None, "this room has been closed"
+    return (m.group(1), m.group(2)), None
+
+
+def proxy_seat(hdr):
+    v = hdr.get("proxy-authorization", "")
+    if not v.lower().startswith("basic "):
+        return None, "name the seat (the box's HTTPS_PROXY does)"
+    try:
+        _, _, key = base64.b64decode(v[6:].strip(), validate=True).decode("ascii").partition(":")
+    except (ValueError, UnicodeDecodeError):
+        return None, "bad proxy credentials"
+    return seat_of(key)
+
+
+OPEN_DEFAULT = "/var/lib/aiza-demo-closed/open.json"
+
+
+def open_rooms():
+    """The door's list of the rooms open now ({room: {"public": bool}}, written
+    by aiza-demo-door), or None when it is missing or cannot be read."""
+    try:
+        with open(conf("open_file", OPEN_DEFAULT)) as f:
+            d = json.load(f)
     except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def room_open(room):
+    """Whether the room is open now. Not in the list, or no list: refused
+    (fail closed; 2026-11-28, the review)."""
+    d = open_rooms()
+    return d is not None and isinstance(d.get(room), dict)
+
+
+def room_public(room):
+    """Whether the room was made by anyone from the top page: such rooms share a
+    smaller budget, so they cannot use up the day's for the rest. A list that
+    cannot be read: every room counts as one (the smaller budget)."""
+    d = open_rooms()
+    if d is None:
         return True
-    return not isinstance(d, dict) or room in d
+    return bool((d.get(room) or {}).get("public", True)) if room in d else True
 
 
 def seat_sig(room, user, until):
@@ -155,7 +266,7 @@ class Usage:
     """Spent today (on disk) plus what requests in flight have set aside."""
     def __init__(self):
         self.day, self.d = None, {}
-        self.held = {"total": 0.0, "room": {}, "seat": {}}
+        self.held = {"total": 0.0, "public": 0.0, "room": {}, "seat": {}}
         self.inflight = {}
 
     def _load(self):
@@ -166,15 +277,48 @@ class Usage:
                 self.d = json.load(open(f"{STATE}/usage-{day}.json"))
             except (OSError, ValueError):
                 self.d = {"total": 0.0, "room": {}, "seat": {}}
+            self.d.setdefault("public", 0.0)
         return self.d
+
+    def month_spent_before_today(self):
+        """What the days of this month before today spent (their usage files), kept for the day."""
+        day = time.strftime("%Y-%m-%d", time.localtime())
+        if getattr(self, "_month_day", None) != day:
+            total = 0.0
+            prefix = f"usage-{day[:7]}-"
+            for n in os.listdir(STATE):
+                if n.startswith(prefix) and n.endswith(".json") and n != f"usage-{day}.json":
+                    try:
+                        total += float(json.load(open(f"{STATE}/{n}")).get("total", 0))
+                    except (OSError, ValueError, TypeError):
+                        pass
+            self._month_day, self._month_before = day, total
+        return self._month_before
+
+    def day_totals(self):
+        """(all, public) today's totals. With usd_per_month (2026-11-28: spend
+        the month's budget and no more), today's total is what is left of the month over the days left
+        (an unused day carries on), capped by usd_per_day_cap; the rooms anyone made get
+        public_share of it. Without it, the fixed usd_per_day / usd_per_day_public totals."""
+        month = conf("usd_per_month", None)
+        if not month:
+            return (conf("usd_per_day", {"total": 4.0})["total"], conf("usd_per_day_public", {"total": 2.5})["total"])
+        t = time.localtime()
+        import calendar
+        days_left = calendar.monthrange(t.tm_year, t.tm_mon)[1] - t.tm_mday + 1
+        today = max(0.0, (float(month) - self.month_spent_before_today()) / days_left)
+        today = min(today, float(conf("usd_per_day_cap", 20.0)))
+        return today, today * float(conf("public_share", 0.55))
 
     def _sum(self, kind, k=None):
         d = self._load()
-        if kind == "total":
-            return d["total"] + self.held["total"]
+        if kind in ("total", "public"):
+            return d[kind] + self.held[kind]
         return d[kind].get(k, 0) + self.held[kind].get(k, 0)
 
-    def _move(self, room, seat, usd, where):
+    def _move(self, room, seat, usd, where, public=False):
+        if public:
+            (self.held if where is self.held else self._load())["public"] += usd
         if where is self.held:
             where["total"] += usd
             where["room"][room] = where["room"].get(room, 0) + usd
@@ -189,32 +333,41 @@ class Usage:
                 json.dump(d, f)
             os.replace(tmp, f"{STATE}/usage-{self.day}.json")
 
-    def take(self, room, seat, hold):
-        """Set `hold` aside for one request, or say why not."""
+    def take(self, room, seat, hold, public=False):
+        """Set `hold` aside for one request, or say why not. A room made from
+        the top page (public) also has usd_per_day_public: its seat and room
+        limits, and a total for all such rooms together."""
         lim = conf("usd_per_day", {"seat": 1.0, "room": 3.0, "total": 4.0})
         if self.inflight.get(seat, 0) >= int(conf("max_inflight_per_seat", 3)):
             return "too many requests at once from this seat"
-        if (self._sum("total") + hold > lim["total"] or self._sum("room", room) + hold > lim["room"]
+        all_today, public_today = self.day_totals()
+        if (self._sum("total") + hold > all_today or self._sum("room", room) + hold > lim["room"]
                 or self._sum("seat", seat) + hold > lim["seat"]):
             return "today's demo budget for this seat, room or the whole demo is used up"
+        if public:
+            pl = conf("usd_per_day_public", {"seat": 0.5, "room": 1.5, "total": 2.5})
+            if (self._sum("public") + hold > public_today or self._sum("room", room) + hold > pl["room"]
+                    or self._sum("seat", seat) + hold > pl["seat"]):
+                return "today's budget for rooms anyone made, for this seat, room or all of them, is used up"
         self.inflight[seat] = self.inflight.get(seat, 0) + 1
-        self._move(room, seat, hold, self.held)
+        self._move(room, seat, hold, self.held, public)
         return None
 
-    def settle(self, room, seat, hold, usd):
+    def settle(self, room, seat, hold, usd, public=False):
         self.inflight[seat] -= 1
-        self._move(room, seat, -hold, self.held)
+        self._move(room, seat, -hold, self.held, public)
         if usd:
-            self._move(room, seat, usd, None)
+            self._move(room, seat, usd, None, public)
 
 
 USAGE = Usage()
 
 
-async def reply(w, code, msg):
+async def reply(w, code, msg, extra=()):
     body = json.dumps({"type": "error", "error": {"type": "demo_relay", "message": msg}}).encode()
-    w.write(b"HTTP/1.1 %d x\r\nContent-Type: application/json\r\nContent-Length: %d\r\nx-should-retry: false\r\nConnection: close\r\n\r\n"
-            % (code, len(body)) + body)
+    more = "".join(h + "\r\n" for h in extra).encode()
+    w.write(b"HTTP/1.1 %d x\r\nContent-Type: application/json\r\nContent-Length: %d\r\nx-should-retry: false\r\nConnection: close\r\n"
+            % (code, len(body)) + more + b"\r\n" + body)
     try:
         await w.drain()
     except ConnectionError:
@@ -223,8 +376,11 @@ async def reply(w, code, msg):
 
 
 async def pipe(r, w):
+    """Copies until either end closes; how many bytes went."""
+    n = 0
     try:
         while (b := await r.read(65536)):
+            n += len(b)
             w.write(b)
             await w.drain()
     except (ConnectionError, asyncio.IncompleteReadError):
@@ -234,6 +390,7 @@ async def pipe(r, w):
             w.close()
         except Exception:
             pass
+    return n
 
 
 def parse_head(head):
@@ -272,31 +429,43 @@ async def handle(r, w):
 
     if method == "CONNECT":
         host, _, port = target.rpartition(":")
-        if port != "443" or host.lower() not in set(conf("connect_hosts", GITHUB_DEFAULT)):
-            log("deny-connect", peer[0], target)
-            return await reply(w, 403, "only GitHub can be reached from the demo")
+        t0 = time.time()
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t0)), "room": None, "seat": None,
+               "host": host.lower()[:255], "port": port[:5]}
+        who, why = proxy_seat(hdr)
+        if who is None:
+            record_refused(rec | {"result": "407"})
+            return await reply(w, 407, why, ("Proxy-Authenticate: Basic realm=\"aiza-demo\"",))
+        rec["room"], rec["seat"] = who
+        if port != "443" or host.lower() not in set(conf("connect_hosts", CONNECT_DEFAULT)):
+            record_refused(rec | {"result": "403"})
+            return await reply(w, 403, "the demo reaches only hosts to read packages and code from (" + ", ".join(conf("connect_hosts", CONNECT_DEFAULT)) + ")")
+        busy = tunnel_allowed(f"{who[0]}.{who[1]}")
+        if busy:
+            record_refused(rec | {"result": str(busy[0])})
+            return await reply(w, busy[0], busy[1])
+        if not record(rec | {"result": "open"}):        # written before it opens, or it does not open
+            return await reply(w, 503, "the demo cannot open connections now")
         try:
             ur, uw = await asyncio.wait_for(asyncio.open_connection(host, 443), 15)
         except Exception:
+            record_refused(rec | {"result": "502"})
             return await reply(w, 502, "cannot reach " + host)
-        log("connect", peer[0], host)
+        rec["ip"] = (uw.get_extra_info("peername") or ("?",))[0]
         w.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         await w.drain()
-        await asyncio.gather(pipe(r, uw), pipe(ur, w))
+        up, down = await asyncio.gather(pipe(r, uw), pipe(ur, w))
+        record(rec | {"result": "200", "up": up, "down": down, "secs": round(time.time() - t0, 1)})
         return
 
     up_path = TARGETS.get(target)
     if not up_path or method != "POST":
         log("deny", peer[0], method, target[:80])
         return await reply(w, 403, "not open in the demo")
-    m = SEAT_RE.match(hdr.get("x-api-key", "") or hdr.get("authorization", "").removeprefix("Bearer "))
-    if not m or not hmac.compare_digest(m.group(4), seat_sig(m.group(1), m.group(2), m.group(3))):
-        return await reply(w, 401, "unknown seat")
-    if int(m.group(3)) < time.time():
-        return await reply(w, 401, "this room has ended")
-    if room_closed(m.group(1)):
-        return await reply(w, 403, "this room has been closed")
-    room, seat = m.group(1), f"{m.group(1)}.{m.group(2)}"
+    who, why = seat_of(hdr.get("x-api-key", "") or hdr.get("authorization", "").removeprefix("Bearer "))
+    if who is None:
+        return await reply(w, 403 if why.endswith("closed") else 401, why)
+    room, seat = who[0], f"{who[0]}.{who[1]}"
     if "transfer-encoding" in hdr:
         return await reply(w, 411, "send Content-Length")
     try:
@@ -335,7 +504,8 @@ async def handle(r, w):
         return await reply(w, 400, "the body cannot be read")
     model = j.get("model")
     hold = float(conf("usd_hold_per_request", 0.25))
-    why = USAGE.take(room, seat, hold)
+    public = room_public(room)
+    why = USAGE.take(room, seat, hold, public)
     if why:
         log("budget", seat, why)
         return await reply(w, 429, why)
@@ -375,7 +545,7 @@ async def handle(r, w):
         usd = (seen["input_tokens"] * pr["in"] + seen["output_tokens"] * pr["out"]
                + seen["cache_creation_input_tokens"] * pr["cache_write"]
                + seen["cache_read_input_tokens"] * pr["cache_read"]) / 1e6
-        USAGE.settle(room, seat, hold, usd)
+        USAGE.settle(room, seat, hold, usd, public)
     log("api", seat, up_path, model, (status or b"").decode("latin-1", "replace").strip(), f"${usd:.4f}")
 
 

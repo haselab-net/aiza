@@ -1,0 +1,5 @@
+#!/bin/sh
+# aiza-reap-idle's extension point (ext/README.md): exit 0 keeps user $1's
+# aiza-backend running. The Email box's digest notifies through it
+# (the deployment notes), so keep it while the digest service runs.
+exec systemctl is-active --quiet "mailbox-digest@$1.service"

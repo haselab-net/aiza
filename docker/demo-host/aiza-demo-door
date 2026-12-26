@@ -11,11 +11,15 @@ prefix (the room's gateway strips it). The door:
     X-Demo-Room/Seat/User/Role/Exp and X-Demo-Sig =
     HMAC-SHA256(room key, Room\\nSeat\\nUser\\nRole\\nExp\\nMethod\\nTarget);
   - gives the room's owner /r/<seat>/_door/ : invite links, kick;
-  - closes rooms at their end or after they sit idle.
+  - closes rooms at their end or after they sit idle;
+  - lets anyone make a small room from the top page (POST /_new), within
+    PUBLIC_* below: few at once, few a day, one per address for a while
+    (the money is capped apart from this, by the relay's daily budget).
 CLI (root, on the demo host): aiza-demo-door create [--seats N] [--hours H] [--label TEXT]
-                    aiza-demo-door list | close <room> | reissue <room> <user>
+                    aiza-demo-door list | watch | close <room> | reissue <room> <user>
 """
-import asyncio, contextlib, fcntl, hashlib, hmac, html, json, os, re, secrets, subprocess, sys, time
+import asyncio, base64, contextlib, fcntl, hashlib, hmac, html, ipaddress, json, os, re, secrets, subprocess, sys, time
+import urllib.parse, urllib.request
 
 STATE_DIR = os.environ.get("DOOR_STATE", "/var/lib/aiza-demo-door")
 STATE = f"{STATE_DIR}/rooms.json"
@@ -44,16 +48,105 @@ CRED = os.environ.get("CREDENTIALS_DIRECTORY", "/etc/aiza-demo")
 VMCTL = ["ssh", "-i", f"{STATE_DIR}/id_ed25519", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=" + f"{STATE_DIR}/known_hosts",
          "-o", "StrictHostKeyChecking=yes", f"door@{VM}"]   # forced command on the VM: aiza-demo-vmctl
 PORT0 = 20100                       # room n's gateway: VM:PORT0+n
-MAX_SEATS, MAX_ROOMS = 8, 4
+MAX_SEATS, MAX_ROOMS = 8, 12
+# A room anyone makes from the top page (the user, 2026-11-28):
+PUBLIC_SEATS = 4                    # its maker and 3 invited
+PUBLIC_HOURS = 24 * 3650            # no end of its own (the user, 2026-11-28); only PUBLIC_IDLE closes it
+PUBLIC_OPEN = 10                    # such rooms at once (the user)
+PUBLIC_PER_DAY = 30                 # such rooms made in 24 h, all makers together (with 10 open, 2026-11-28; the budget is the real limit)
+PUBLIC_PER_ADDR = 6 * 3600          # per client address (an IPv6 /64), in this many seconds ...
+PUBLIC_PER_ADDR_ROOMS = 3           # ... this many rooms (the user, 2026-11-28)
+PUBLIC_PER_ADDR_ROOMS_LOGIN = 10    # ... when logged in (each account has its own 3; a lab shares one address, 2026-11-28)
+PUBLIC_PER_ADDR_OPEN = 1            # and open at once (the user)
+PUBLIC_UNCLAIMED = 5 * 60           # closed when its maker has not come in by then (the page opens the link at once)
+PUBLIC_IDLE = 24 * 3600            # closed after this long unused (the user)
 IDLE = 2 * 3600
 COOKIE = "aiza_demo_seat"
 SEAT_RE = re.compile(r"^/r/([a-z0-9]{24})(/.*)?$")
 HEAD_BAD = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 EXTERNAL_LINK_NOTE = "このリンクは1回だけ使えます。開いたブラウザがこの席になります。"
+LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 240" width="100%" style="max-width:420px;height:auto" role="img" aria-label="AI座"><defs><linearGradient id="ashShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".28"/><stop offset=".25" stop-color="#000" stop-opacity="0"/></linearGradient><linearGradient id="bgV" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22170f"/><stop offset="1" stop-color="#120b07"/></linearGradient><radialGradient id="glowV" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ff7a1a" stop-opacity="0.65"/><stop offset=".45" stop-color="#ff7a1a" stop-opacity="0.225"/><stop offset="1" stop-color="#ff7a1a" stop-opacity="0"/></radialGradient></defs><rect width="100%" style="max-width:420px;height:auto" role="img" aria-label="AI座" fill="url(#bgV)"/><path d="M0 18 Q204.0 14 408.0 20 T680 17" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 40 Q204.0 36 408.0 42 T680 39" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 62 Q204.0 58 408.0 64 T680 61" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 84 Q204.0 80 408.0 86 T680 83" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 106 Q204.0 102 408.0 108 T680 105" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 128 Q204.0 124 408.0 130 T680 127" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 150 Q204.0 146 408.0 152 T680 149" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 172 Q204.0 168 408.0 174 T680 171" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 194 Q204.0 190 408.0 196 T680 193" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 216 Q204.0 212 408.0 218 T680 215" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><path d="M0 238 Q204.0 234 408.0 240 T680 237" stroke="#3a2618" stroke-width="1" fill="none" opacity=".35"/><rect x="0" y="64" width="680" height="1.5" fill="#000" opacity=".35"/><rect x="0" y="128" width="680" height="1.5" fill="#000" opacity=".35"/><rect x="0" y="192" width="680" height="1.5" fill="#000" opacity=".35"/><g transform="translate(424 -10)"><rect x="38" y="60" width="180" height="164" rx="6" fill="#8a5a36"/>
+<rect x="38" y="60" width="180" height="164" rx="6" fill="none" stroke="#b07a4c" stroke-width="2"/>
+<rect x="56" y="78" width="144" height="128" rx="3" fill="#9a928a"/>
+<rect x="56" y="78" width="144" height="128" rx="3" fill="url(#ashShade)"/>
+<circle cx="110" cy="170" r="62" fill="url(#glowV)"/>
+<path d="M80 198 L110 112" stroke="#f7f1e8" stroke-width="12" stroke-linecap="round"/>
+<path d="M140 198 L110 112" stroke="#f7f1e8" stroke-width="12" stroke-linecap="round"/>
+<path d="M110 154 C122 164 126 174 120 182 C116 176 112 176 110 182 C108 176 104 176 100 182 C94 174 98 164 110 154Z" fill="#ff7a1a"/>
+<line x1="168" y1="0" x2="168" y2="108" stroke="#b59a80" stroke-width="3"/>
+<rect x="164" y="106" width="8" height="98" rx="4" fill="#2a201a"/></g>
+<text x="56" y="128" font-family="Space Grotesk, 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="76" fill="#f6e9d8" letter-spacing="-2">AI座</text>
+<text x="60" y="166" font-family="Inter, sans-serif" font-size="17" fill="#b8a08a">人々と AI たちの一座</text></svg>"""    # static/icons/aiza-banner.svg, inline (the page loads nothing from elsewhere)
+CONTACT = os.environ.get("DOOR_CONTACT", "")     # the operator's address (the host's drop-in; not in this public code)
+
+
+def privacy_page():
+    """/privacy: what the demo records and why (Google's consent screen links here)."""
+    days = AUDIT_DAYS
+    contact = f'<a href="mailto:{html.escape(CONTACT)}">{html.escape(CONTACT)}</a>' if CONTACT else "このページの運営者"
+    return page("AI座 のデモの記録と個人情報", f"""
+<p>このデモは、AI ハーネス(AI を人や道具とつないで動かす仕組み)についての研究の一環です。
+研究と AI座 の改善のために、次のものを記録します。</p>
+<h2>記録するもの</h2><ul>
+<li>部屋を作った人の Google アカウント(識別子とメールアドレス)。Google から受け取るのはこの2つだけです。</li>
+<li>部屋を作った人と、招待で入った人の接続元の IP アドレスと時刻</li>
+<li>部屋から外への接続の時刻・宛先・量(接続の中身は記録しません)</li>
+<li>AI を使った量</li>
+<li>部屋の中のやりとり(書いた文と AI の操作)を AI が読んだ要約(短い引用を含む)</li></ul>
+<h2>部屋の中のやりとり</h2>
+<p>部屋の中のやりとりは、部屋を閉じるときに AI が読んで要約します。読ませるのは、送った内容を学習に使わない Claude の API です。
+残すのは要約(使われ方と、危険な行動があった場合のその記録)だけで、やりとりそのものは読んだ後に消します。部屋のファイルと箱も、部屋と一緒に消えます。</p>
+<p>メールの箱(新着まとめ)の中身は、AI に読ませず、要約も引用も残しません。残すのは、接続先と、安全の管理に要る情報(AI が使った道具の種類と回数、接続先の名前)だけです。</p>
+<h2>使い道</h2><ul>
+<li>AI ハーネスについての研究と、そのための使われ方の分析</li>
+<li>AI座 の改善</li>
+<li>不正な利用や苦情があったときに調べ、連絡すること</li>
+<li>部屋を作った人の Google アカウントのメールアドレスに、AI座 についてのアンケートや、ご意見のお願いを送ることがあります。</li></ul>
+<p>法令に基づく場合を除き、研究室の外には渡しません。</p>
+<h2>残す期間</h2><p>上の記録は {days} 日で消します。</p>
+<h2>AI について</h2><p>部屋の AI とのやりとりは、Anthropic の Claude API で処理されます。</p>
+<h2>問い合わせ</h2><p>{contact}</p>
+<p><a href="/">トップページへ</a></p>""")
+
+
+# The top page's short form of /privacy (keep the two saying the same).
+TOP_NOTE = ("研究と AI座 の改善のために、部屋を作った人の Google アカウント、入った人の接続元の IP アドレスと時刻、"
+            "部屋から外への接続の時刻・宛先・量(中身は記録しません)、AI を使った量を記録します。"
+            "部屋の中のやりとり(書いた文と AI の操作)は、部屋を閉じるときに、送った内容を学習に使わない Claude の API が読んで要約し、"
+            "要約(使われ方と、危険な行動があった場合のその記録。短い引用を含む)だけを残して、やりとりそのものは消します。"
+            "メールの箱(新着まとめ)の中身は AI に読ませず、要約も引用も残しません。"
+            "記録は {days} 日で消し、法令に基づく場合を除き研究室の外には渡しません。")
 
 
 def log(*a):
     print(time.strftime("%Y-%m-%dT%H:%M:%S"), *a, flush=True)
+
+
+AUDIT_DIR = os.environ.get("LOGS_DIRECTORY", "/var/log/aiza-demo-door")
+AUDIT_DAYS = int(os.environ.get("DOOR_LOG_DAYS", "180"))   # half a year (the user, 2026-11-28)
+
+
+def audit(event, **kw):
+    """The door's record of who came from where (rooms-<day>.jsonl): with the
+    relay's tunnel record (room, seat), a complaint leads to the room, its
+    maker and their address (the user, 2026-11-28). No token, link or cookie
+    is ever written. The door only appends today's file: aiza-demo-log-archive
+    (root, daily) moves the days before into a root-only folder and keeps them
+    AUDIT_DAYS, so the door -- the one program facing outside -- cannot read
+    or remove the past (the leak review)."""
+    day = time.strftime("%Y-%m-%d")
+    path = f"{AUDIT_DIR}/rooms-{day}.jsonl"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+        with open(fd, "a") as f:
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event, **kw},
+                               ensure_ascii=False, separators=(",", ":")) + "\n")
+        if os.geteuid() == 0:            # the admin CLI: keep the service able to append
+            import pwd
+            u = pwd.getpwnam("aiza-demo-door")
+            os.chown(path, u.pw_uid, u.pw_gid)
+    except OSError as e:
+        log("audit", type(e).__name__, e)
 
 
 def h(s):
@@ -128,45 +221,115 @@ def seat_key(rid, user, until):
     return f"demo.{rid}.{user}.{until}.{sig}"
 
 
-def create_room(seats, hours, label):
+def addr_key(addr):
+    """What one client address counts as: an IPv4 address, or the /64 an IPv6
+    one is in (one person can use the whole /64); keyed with relay.secret so
+    rooms.json does not hold addresses that could be found by trying them all."""
+    try:
+        a = ipaddress.ip_address(addr)
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        net = str(a) if a.version == 4 else str(ipaddress.ip_network(f"{a}/64", strict=False))
+    except ValueError:
+        net = addr
+    secret = open(os.path.join(CRED, "relay.secret")).read().strip().encode()
+    return hmac.new(secret, b"addr:" + net.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def acct_key(sub):
+    """A Google account as rooms.json keeps it (keyed like addr_key: no sub or address there)."""
+    secret = open(os.path.join(CRED, "relay.secret")).read().strip().encode()
+    return hmac.new(secret, b"google:" + sub.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _public_allowed(st, addr, now, acct=None):
+    """None when a room from the top page may be made now for this client
+    address (and Google account, when logged in), else why not (in words for
+    the page). Counts what was made in the last 24 h (st["made"], kept apart
+    from the rooms: a closed room still counts)."""
+    st["made"] = [m for m in st.get("made", []) if now - m[0] < 86400]
+    if sum(1 for r in st["rooms"].values() if r.get("public")) >= PUBLIC_OPEN:
+        return "いま開いている部屋が上限です。しばらくしてからもう一度試してください。"
+    if len(st["made"]) >= PUBLIC_PER_DAY:
+        return "今日作れる部屋の数を超えました。明日もう一度試してください。"
+    if not acct and sum(1 for r in st["rooms"].values() if r.get("public") and r.get("addr") == addr_key(addr)) >= PUBLIC_PER_ADDR_OPEN:
+        return "あなたの部屋がまだ開いています。その部屋を使うか、閉じてから作ってください(24 時間使われないと閉じます)。"
+    per_addr = PUBLIC_PER_ADDR_ROOMS_LOGIN if acct else PUBLIC_PER_ADDR_ROOMS
+    if sum(1 for m in st["made"] if m[1] == addr_key(addr) and now - m[0] < PUBLIC_PER_ADDR) >= per_addr:
+        return f"同じ所からは {PUBLIC_PER_ADDR // 3600} 時間に {per_addr} 部屋までです。"
+    if acct:
+        if sum(1 for r in st["rooms"].values() if r.get("public") and r.get("acct") == acct) >= PUBLIC_PER_ADDR_OPEN:
+            return "あなたの部屋がまだ開いています。その部屋を使うか、閉じてから作ってください(24 時間使われないと閉じます)。"
+        if sum(1 for m in st["made"] if len(m) > 2 and m[2] == acct and now - m[0] < PUBLIC_PER_ADDR) >= PUBLIC_PER_ADDR_ROOMS:
+            return f"同じアカウントからは {PUBLIC_PER_ADDR // 3600} 時間に {PUBLIC_PER_ADDR_ROOMS} 部屋までです。"
+    return None
+
+
+def create_room(seats, hours, label, public_addr=None, google=None):
     # Reserve the room (its port) under the lock, start it without holding the
-    # lock (that takes seconds), then give it its owner's seat.
+    # lock (that takes seconds), then give it its owner's seat. public_addr: made
+    # from the top page by that client address (its limits checked here, under the lock).
     with locked() as st:
         if len(st["rooms"]) >= MAX_ROOMS:
             raise ValueError("部屋の数が上限です")
+        if public_addr is not None:
+            acct = acct_key(google["sub"]) if google else None
+            why = _public_allowed(st, public_addr, time.time(), acct)
+            if why:
+                raise ValueError(why)
+            seats, hours, label = PUBLIC_SEATS, PUBLIC_HOURS, "public"
+            made = [int(time.time()), addr_key(public_addr)] + ([acct] if acct else [])
+            st["made"].append(made)
         ports = {r["port"] for r in st["rooms"].values()}
         port = next(PORT0 + i for i in range(1, 100) if PORT0 + i not in ports)
         rid = secrets.token_hex(6)
         r = {"label": label, "created": int(time.time()), "ends": int(time.time() + hours * 3600),
              "last": int(time.time()), "max_seats": min(seats, MAX_SEATS), "port": port,
-             "key": secrets.token_hex(32), "seats": {}}
+             "key": secrets.token_hex(32), "seats": {}, "public": public_addr is not None}
+        if public_addr is not None:
+            r["addr"] = made[1]                    # keyed, as in made: one open room per maker
+            if acct:
+                r["acct"] = acct
         st["rooms"][rid] = r
+        write_open(st)                             # before its keys exist (and public: the relay's smaller budget)
         save(st)
     keys = {f"demo{i}": seat_key(rid, f"demo{i}", r["ends"]) for i in range(1, r["max_seats"] + 1)}
     p = vmctl("start", rid, str(port), str(r["max_seats"]), stdin=json.dumps({"key": r["key"], "seat_keys": keys}))
     with locked() as st:
         if p.returncode != 0 or rid not in st["rooms"]:
             st["rooms"].pop(rid, None)
+            if public_addr is not None:          # not made: not counted against anyone
+                st["made"] = [m for m in st.get("made", []) if m != made]
+            write_open(st)
             save(st)
             vmctl("stop", rid)
             raise RuntimeError("VM で部屋を起こせません: " + (p.stderr or p.stdout)[-400:])
         seat, link = new_seat(st["rooms"][rid], "owner")
         save(st)
     log("create", rid, port, r["max_seats"])
+    audit("create", room=rid, by="top-page" if public_addr is not None else "admin",
+          addr=public_addr, seats=r["max_seats"], ends=r["ends"],
+          **({"google_sub": google["sub"], "google_email": google["email"]} if google else {}))
     return rid, link
 
 
-def mark_closed(rid, ends):
-    """Adds the room to CLOSED (the ones past their end left out: their keys
-    have ended anyway). Called under locked()."""
-    try:
-        with open(CLOSED) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
-    now = time.time()
-    d = {k: v for k, v in (d.items() if isinstance(d, dict) else ()) if isinstance(v, (int, float)) and v >= now}
-    d[rid] = int(ends)
+
+
+# The rooms open now, {room: {"public": made from the top page}}, which the
+# relay reads: a seat's key works only while its room is here, and a room not
+# here (or a list that cannot be read) is refused -- it never grows, and losing
+# it closes rather than opens (2026-11-28, the review: rooms without an end
+# made the old list of closed rooms grow for years).
+OPEN_LIST = os.path.join(os.path.dirname(CLOSED), "open.json")
+
+
+def write_open(st):
+    """Writes OPEN_LIST from the rooms in st. Called under locked()."""
+    write_list(OPEN_LIST, {rid: {"public": bool(r.get("public"))} for rid, r in st["rooms"].items()})
+
+
+def write_list(path, d):
+    CLOSED = path
     tmp = CLOSED + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "w") as f:
         json.dump(d, f)
@@ -184,12 +347,13 @@ def close_room(rid, why):
         if r is None:
             return False
         try:
-            mark_closed(rid, r.get("ends") or time.time())
+            write_open(st)
         except OSError as e:
             log("close", rid, "could not tell the relay", e)
         save(st)
     p = vmctl("stop", rid)
     log("close", rid, why, p.returncode, (p.stderr or "")[-200:])
+    audit("close", room=rid, why=why)
     return True
 
 
@@ -241,6 +405,19 @@ JOIN_JS = """
 })();
 """
 
+NEW_JS = """
+const out = document.getElementById('out');
+document.getElementById('new').addEventListener('click', async (ev) => {
+  ev.target.disabled = true;
+  out.textContent = '部屋を作っています(数十秒かかります)…';
+  const r = await fetch('/_new', {method: 'POST', headers: {'X-Door': '1'}}).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (r && r.ok && j.link) { location.replace(j.link); return; }
+  out.textContent = j.error || '部屋を作れませんでした。';
+  ev.target.disabled = false;
+});
+"""
+
 OWNER_JS = """
 const seat = location.pathname.split('/')[2];
 const post = (p, b) => fetch(`/r/${seat}/_door/${p}`, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Door': '1'}, body: JSON.stringify(b || {})}).then(r => r.json());
@@ -253,6 +430,15 @@ for (const b of document.querySelectorAll('button[data-kick]')) b.addEventListen
   if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'もう一度押すと追い出します'; return; }
   await post('kick', {seat: b.dataset.kick}); location.reload();
 });
+// 部屋を閉じる (2026-11-29, the user: 部屋を閉じる機能がありません): twice, like 追い出す.
+document.getElementById('close').addEventListener('click', async (ev) => {
+  const b = ev.target;
+  if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'もう一度押すと閉じます(部屋の中のものは全部消えます)'; return; }
+  b.disabled = true;
+  const j = await post('close');
+  if (j.ok) { location.replace('/'); return; }
+  b.disabled = false; document.getElementById('link').textContent = j.error || '閉じられませんでした。';
+});
 """
 
 
@@ -263,10 +449,13 @@ def owner_page(rid, r, me):
         btn = "" if s == me else f'<button data-kick="{s}">追い出す</button>'
         rows.append(f"<tr><td>{v['user']}</td><td>{'作り手' if v['role'] == 'owner' else '招待'}</td><td>{state}</td><td>{btn}</td></tr>")
     left = max(0, r["ends"] - int(time.time())) // 60
-    return page("部屋", f"<p>部屋 {html.escape(r.get('label') or rid)}・あと {left // 60} 時間 {left % 60} 分で消えます(2 時間使われないときも)。"
+    ends = ("24 時間使われないと消えます" if r.get("public")
+            else f"あと {left // 60} 時間 {left % 60} 分で消えます(2 時間使われないときも)")
+    return page("部屋", f"<p>部屋 {html.escape(r.get('label') or rid)}・{ends}。"
                 f"席 {len(r['seats'])}/{r['max_seats']}。</p><table>{''.join(rows)}</table>"
                 f"<p><button id=invite>招待リンクを作る</button></p><p><code id=link></code></p>"
-                f"<p>{EXTERNAL_LINK_NOTE}</p><p><a href=\"/r/{me}/work\">AI座 に戻る</a></p>", f"/r/{me}/_door/owner.js")
+                f"<p>{EXTERNAL_LINK_NOTE}</p><p><a href=\"/r/{me}/work\">AI座 に戻る</a></p>"
+                f"<p><button id=close>部屋を閉じる</button> 部屋と、中のセッション・ファイルが全部消えます。</p>", f"/r/{me}/_door/owner.js")
 
 
 def get_cookie(hdr):
@@ -320,7 +509,8 @@ async def door(r, w, method, target, hdr, seat, rest):
         if rest == "/_door/owner.js":
             return await respond(w, 200, OWNER_JS, "text/javascript")
         if rest == "/_door/join":
-            return await respond(w, 200, page("AI座 のデモに入る", f"<p id=out>入っています…</p><p>{EXTERNAL_LINK_NOTE}</p>", f"/r/{seat}/_door/join.js"))
+            return await respond(w, 200, page("AI座 のデモに入る", f"<p id=out>入っています…</p><p>{EXTERNAL_LINK_NOTE}</p>"
+                                              f"<p>{TOP_NOTE.format(days=AUDIT_DAYS)} <a href=\"/privacy\">記録と個人情報について</a></p>", f"/r/{seat}/_door/join.js"))
         if rest in ("/_door", "/_door/"):
             if not _owner_ok(s, hdr):
                 return await respond(w, 403, page("入れません", "<p>部屋の作り手だけが使えます。</p>"))
@@ -342,6 +532,7 @@ async def door(r, w, method, target, hdr, seat, rest):
         if not ok:
             return await respond(w, 403, '{"error":"このリンクはもう使われたか、正しくありません。作り手に出し直してもらってください。"}', "application/json")
         log("claim", rid, s["user"])
+        audit("claim", room=rid, seat=s["user"], role=s["role"], addr=client_addr(hdr))
         return await respond(w, 200, '{"ok":true}', "application/json",
                              [f"Set-Cookie: {COOKIE}={c}; Path=/r/{seat}/; HttpOnly; Secure; SameSite=Lax; Max-Age={room['ends'] - int(time.time())}"])
     if rest == "/_door/invite":
@@ -359,7 +550,19 @@ async def door(r, w, method, target, hdr, seat, rest):
         if err:
             return await respond(w, err[0], json.dumps({"error": err[1]}), "application/json")
         log("invite", rid, room["seats"][ns]["user"])
+        audit("invite", room=rid, seat=room["seats"][ns]["user"])
         return await respond(w, 200, json.dumps({"link": link}), "application/json")
+    if rest == "/_door/close":
+        # The owner closes its own room (2026-11-29, the user):
+        # what the idle rule does -- the room, its boxes and data go.
+        with locked() as st:
+            rid, room, s = find_seat(st, seat)
+            ok = bool(room) and _owner_ok(s, hdr)
+        if not ok:
+            return await respond(w, 403, '{"error":"部屋の作り手だけが閉じられます。"}', "application/json")
+        await asyncio.to_thread(close_room, rid, "owner")
+        return await respond(w, 200, '{"ok":true}', "application/json",
+                             [f"Set-Cookie: {COOKIE}=; Path=/r/{seat}/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"])
     if rest == "/_door/kick":
         victim = _json_field(body, "seat")
         with locked() as st:
@@ -378,6 +581,7 @@ async def door(r, w, method, target, hdr, seat, rest):
         await kick_in_room(rid, room, v["user"])
         await asyncio.to_thread(vmctl, "kick", rid, v["user"])
         log("kick", rid, v["user"])
+        audit("kick", room=rid, seat=v["user"])
         return await respond(w, 200, '{"ok":true}', "application/json")
     return await respond(w, 404, page("見つかりません", ""))
 
@@ -469,10 +673,34 @@ async def handle(r, w):
         hdr_lines.append((k, v.strip()))
     hdr = {k.lower(): v for k, v in hdr_lines}
     path = target.split("?", 1)[0]
-    if path in ("/", "/index.html"):
-        return await respond(w, 200, page("AI座 のデモ", "<p>AI座(人々と AI たちの一座)を、何人かで試す場所です。"
-                                         "部屋に入るには、部屋の作り手から届いた招待リンクを開いてください。</p>"
-                                         "<p>今は部屋を作れる人が決まっています。</p>"))
+    if path in ("/", "/index.html") and method == "GET":
+        intro = (f"<p>{LOGO_SVG}</p>"
+                 "<p>AI座(人々と AI たちの一座)を、何人かで試す場所です。招待リンクが届いた人は、それを開いてください。</p>"
+                 "<p>AI ハーネス(AI を人や道具とつないで動かす仕組み)についての研究の一環として公開しています。"
+                 '<a href="/privacy">記録と個人情報について</a></p>'
+
+                 f"<p>自分で部屋を作ることもできます。部屋は 24 時間使われないと消え、"
+                 f"あなたのほかに {PUBLIC_SEATS - 1} 人まで招待できます。部屋のファイルと箱は部屋と一緒に消えます。</p>"
+                 f"<p>{TOP_NOTE.format(days=AUDIT_DAYS)}</p>")
+        if google_client():
+            return await respond(w, 200, page("AI座 のデモ", intro +
+                f"<p>部屋を作るには Google でログインします。Google から受け取るのは、アカウントの識別子とメールアドレスだけです。"
+                f"そのメールアドレスは、問題があったときの連絡と、AI座 についてのアンケートやご意見のお願いに使います。"
+                f"招待された人はログインしません。</p>"
+                '<p><a href="/_auth/google/start"><button>Google でログインして部屋を作る</button></a></p>'))
+        return await respond(w, 200, page("AI座 のデモ", intro + "<p><button id=new>部屋を作る</button></p><p id=out></p>", "/new.js"))
+    if path == "/_auth/google/start" and method == "GET":
+        return await google_start(w)
+    if path == "/_auth/google" and method == "GET":
+        return await google_back(w, target, hdr)
+    if path == "/privacy" and method == "GET":
+        return await respond(w, 200, privacy_page())
+    if path == "/go.js" and method == "GET":
+        return await respond(w, 200, "const a=document.getElementById('go');if(a)location.replace(a.href);", "text/javascript")
+    if path == "/new.js" and method == "GET":
+        return await respond(w, 200, NEW_JS, "text/javascript")
+    if path == "/_new":
+        return await new_room(r, w, method, hdr)
     m = SEAT_RE.match(path)
     if not m:
         return await respond(w, 404, page("見つかりません", ""))
@@ -489,20 +717,254 @@ async def handle(r, w):
             pass
 
 
+# ---- Google login before making a room (the user, 2026-11-28) -----------
+# Only to make a room from the top page; invited people never log in. OpenID
+# Connect, code flow with state, nonce and PKCE; the one redirect URI is
+# https://<HOST>/_auth/google. The ID token comes straight from Google's token
+# endpoint over TLS (OIDC Core 3.1.3.7), so its iss/aud/exp/nonce and
+# email_verified are checked, not its signature. The account (sub, email)
+# goes to the door's record only (audit, root's, AUDIT_DAYS) and, keyed, to
+# the limits; never into the room, VM or boxes. Until the client file is
+# there (CREDENTIALS_DIRECTORY/google-oauth.json, from a drop-in), the top
+# page makes rooms without a login as before.
+GOOGLE_FILE = "google-oauth.json"
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+GOOGLE_ISS = ("https://accounts.google.com", "accounts.google.com")
+LOGIN_COOKIE = "aiza_demo_login"
+LOGIN_TTL = 600
+
+
+def _login_mac(what, data):
+    secret = open(os.path.join(CRED, "relay.secret")).read().strip().encode()
+    return hmac.new(secret, f"login-{what}:{data}".encode(), hashlib.sha256).digest()
+
+
+def new_state(now):
+    """Nothing kept on the door for a login on its way (anyone could fill a
+    store; the leak review): the state carries its time and a MAC, and the
+    nonce and PKCE verifier are worked out from it. Google takes a code once."""
+    body = f"{secrets.token_urlsafe(16)}.{int(now)}"
+    return f"{body}.{_b64url(_login_mac('state', body))}"
+
+
+def state_ok(state, now):
+    body, _, mac = state.rpartition(".")
+    try:
+        t = int(body.rsplit(".", 1)[1])
+    except (IndexError, ValueError):
+        return False
+    good = _b64url(_login_mac("state", body)).encode()
+    return hmac.compare_digest(mac.encode("utf-8", "replace"), good) and 0 <= now - t <= LOGIN_TTL
+
+
+def state_nonce(state):
+    return _b64url(_login_mac("nonce", state))
+
+
+def state_verifier(state):
+    return _b64url(_login_mac("pkce", state))      # 43 characters of [A-Za-z0-9_-]
+
+
+def google_client():
+    try:
+        d = json.load(open(os.path.join(CRED, GOOGLE_FILE)))
+    except (OSError, ValueError):
+        return None
+    d = d.get("web", d) if isinstance(d, dict) else {}
+    return (d["client_id"], d["client_secret"]) if d.get("client_id") and d.get("client_secret") else None
+
+
+def _b64url(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def cookie_named(hdr, name):
+    for part in hdr.get("cookie", "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == name:
+            return v
+    return None
+
+
+async def google_start(w):
+    c = google_client()
+    if not c:
+        return await respond(w, 404, page("見つかりません", ""))
+    state = new_state(time.time())
+    nonce, verifier = state_nonce(state), state_verifier(state)
+    q = urllib.parse.urlencode({
+        "client_id": c[0], "redirect_uri": f"https://{HOST}/_auth/google", "response_type": "code",
+        "scope": "openid email", "state": state, "nonce": nonce, "prompt": "select_account",
+        "code_challenge": _b64url(hashlib.sha256(verifier.encode()).digest()), "code_challenge_method": "S256"})
+    return await respond(w, 302, "", extra=[f"Location: {GOOGLE_AUTH}?{q}",
+        f"Set-Cookie: {LOGIN_COOKIE}={state}; Path=/_auth/; HttpOnly; Secure; SameSite=Lax; Max-Age={LOGIN_TTL}"])
+
+
+def google_account(code, verifier):
+    """The checked account {sub, email} for this code, or ValueError (why, for the log; no secret in it)."""
+    cid, secret = google_client() or (None, None)
+    if not cid:
+        raise ValueError("no client")
+    body = urllib.parse.urlencode({"code": code, "client_id": cid, "client_secret": secret, "code_verifier": verifier,
+                                   "redirect_uri": f"https://{HOST}/_auth/google", "grant_type": "authorization_code"}).encode()
+    req = urllib.request.Request(GOOGLE_TOKEN, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            tok = json.load(r)
+    except Exception as e:
+        raise ValueError(f"token endpoint: {type(e).__name__}")
+    try:
+        part = tok["id_token"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (KeyError, IndexError, ValueError, AttributeError):
+        raise ValueError("no id token")
+    return claims
+
+
+def check_claims(claims, nonce, client_id, now):
+    aud = claims.get("aud")
+    if claims.get("iss") not in GOOGLE_ISS:
+        raise ValueError("iss")
+    if not (aud == client_id or (isinstance(aud, list) and client_id in aud)):
+        raise ValueError("aud")
+    if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] < now:
+        raise ValueError("exp")
+    if not isinstance(claims.get("nonce"), str) or not hmac.compare_digest(claims["nonce"].encode("utf-8", "replace"), nonce.encode()):
+        raise ValueError("nonce")
+    if claims.get("email_verified") is not True or not isinstance(claims.get("email"), str):
+        raise ValueError("email not verified")
+    if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+        raise ValueError("sub")
+    return {"sub": claims["sub"][:255], "email": claims["email"][:320]}
+
+
+def reconnect_owner(acct, addr):
+    """(room, a new owner link) when this Google account already has an open
+    room from the top page, else None: logging in again leads back to that room
+    instead of making another (the user, 2026-11-28). The owner's seat is
+    given a new link (one browser per seat, as with an invite), so a browser
+    that had it before is out of the seat."""
+    key = acct_key(acct["sub"])
+    with locked() as st:
+        for rid, r in st["rooms"].items():
+            # Only by the account: never by the address alone -- others share it
+            # (NAT, a venue's Wi-Fi, an IPv6 /64; the review, 2026-11-28).
+            if not (r.get("public") and r.get("acct") == key):
+                continue
+            old = [k for k, v in r["seats"].items() if v["role"] == "owner"]
+            user = r["seats"][old[0]]["user"] if old else None
+            for k in old:
+                del r["seats"][k]
+            seat, link = new_seat(r, "owner")
+            if user:
+                r["seats"][seat]["user"] = user
+            r["last"] = int(time.time())
+            save(st)
+            break
+        else:
+            return None
+    audit("reconnect", room=rid, addr=addr, google_sub=acct["sub"], google_email=acct["email"])
+    return rid, link
+
+
+async def google_back(w, target, hdr):
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)
+    state, code = (q.get("state") or [""])[0], (q.get("code") or [""])[0]
+    clear = [f"Set-Cookie: {LOGIN_COOKIE}=; Path=/_auth/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"]
+    cookie = cookie_named(hdr, LOGIN_COOKIE) or ""
+    again = page("ログインできませんでした", '<p>もう一度 <a href="/">トップページ</a> から試してください。</p>')
+    if (not state or not code or not state_ok(state, time.time())
+            or not hmac.compare_digest(cookie.encode("utf-8", "replace"), state.encode("utf-8", "replace"))):
+        return await respond(w, 400, again, extra=clear)
+    try:
+        claims = await asyncio.to_thread(google_account, code, state_verifier(state))
+        acct = check_claims(claims, state_nonce(state), (google_client() or ("",))[0], time.time())
+    except ValueError as e:
+        log("google login refused", e)
+        return await respond(w, 403, again, extra=clear)
+    again_in = await asyncio.to_thread(reconnect_owner, acct, client_addr(hdr))
+    if again_in:
+        log("reconnect", again_in[0])
+        return await respond(w, 200, page("部屋に戻ります", f'<p><a id=go href="{html.escape(again_in[1])}">部屋に入る</a></p>', "/go.js"), extra=clear)
+    try:
+        rid, link = await asyncio.to_thread(create_room, 0, 0, "", client_addr(hdr), acct)
+    except ValueError as e:
+        return await respond(w, 429, page("部屋を作れません", f"<p>{html.escape(str(e))}</p><p><a href=\"/\">トップページ</a></p>"), extra=clear)
+    except Exception as e:
+        log("new failed", type(e).__name__)
+        return await respond(w, 503, page("部屋を作れません", "<p>いま部屋を作れません。しばらくしてからもう一度試してください。</p>"), extra=clear)
+    log("new", rid, "google")
+    # In the body, not a Location: the TLS proxy's record keeps response headers, and the link holds the owner's token.
+    return await respond(w, 200, page("部屋ができました", f'<p><a id=go href="{html.escape(link)}">部屋に入る</a></p>', "/go.js"), extra=clear)
+
+
+def client_addr(hdr):
+    """The client's address as the TLS proxy in front saw it (it sets
+    X-Forwarded-For from the connection, not from what the client sent); the
+    last one when there are several."""
+    return hdr.get("x-forwarded-for", "").split(",")[-1].strip() or "direct"
+
+
+async def new_room(r, w, method, hdr):
+    """POST /_new from the top page: a small room for anyone (PUBLIC_*), and its
+    owner's one-time link, which the page opens at once."""
+    if method != "POST" or hdr.get("x-door") != "1":
+        return await respond(w, 403, '{"error":"bad request"}', "application/json")
+    if google_client():
+        return await respond(w, 403, '{"error":"Google でログインしてから作ってください。"}', "application/json")
+    try:
+        await read_body(r, hdr, limit=1024)
+    except (ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        return await respond(w, 400, '{"error":"bad request"}', "application/json")
+    try:
+        rid, link = await asyncio.to_thread(create_room, 0, 0, "", client_addr(hdr))
+    except ValueError as e:
+        return await respond(w, 429, json.dumps({"error": str(e)}), "application/json")
+    except Exception as e:
+        log("new failed", type(e).__name__)
+        return await respond(w, 503, '{"error":"いま部屋を作れません。しばらくしてからもう一度試してください。"}', "application/json")
+    log("new", rid)
+    return await respond(w, 200, json.dumps({"link": link}), "application/json")
+
+
 async def sweeper():
     while True:
-        await asyncio.sleep(300)
+        await asyncio.sleep(60)
         now = time.time()
         for rid, r in list(load()["rooms"].items()):
-            if now > r["ends"]:
-                await asyncio.to_thread(close_room, rid, "ended")
-            elif now - r["last"] > IDLE and any(s["claimed"] for s in r["seats"].values()):
-                await asyncio.to_thread(close_room, rid, "idle")
-            elif now - r["created"] > IDLE and not any(s["claimed"] for s in r["seats"].values()):
-                await asyncio.to_thread(close_room, rid, "never-used")
+            why = close_reason(r, now)
+            if why:
+                await asyncio.to_thread(close_room, rid, why)
+
+
+def close_reason(r, now):
+    """Why the sweeper closes this room now, or None. A room anyone made: its
+    maker never came in (PUBLIC_UNCLAIMED), or nobody used it for PUBLIC_IDLE;
+    the admin's: its end, or IDLE unused."""
+    claimed = any(s["claimed"] for s in r["seats"].values())
+    if r.get("public"):
+        owner_in = any(s["claimed"] for s in r["seats"].values() if s["role"] == "owner")
+        if not owner_in and now - r["created"] > PUBLIC_UNCLAIMED:
+            return "never-used"
+        if now - r["last"] > PUBLIC_IDLE:
+            return "idle"
+        return "ended" if now > r["ends"] else None
+    if now > r["ends"]:
+        return "ended"
+    if claimed and now - r["last"] > IDLE:
+        return "idle"
+    if not claimed and now - r["created"] > IDLE:
+        return "never-used"
+    return None
 
 
 async def main():
+    try:
+        with locked() as st:
+            write_open(st)
+    except OSError as e:          # the relay then refuses every room (fail closed); the door still serves
+        log("could not write the list of open rooms", e)
     srv = await asyncio.start_server(handle, "127.0.0.1", int(os.environ.get("DOOR_PORT", "8890")))
     asyncio.create_task(sweeper())
     log("listening 127.0.0.1:8890")
@@ -518,6 +980,12 @@ if __name__ == "__main__":
         opts = dict(zip(a[1::2], a[2::2]))
         rid, link = create_room(int(opts.get("--seats", 4)), float(opts.get("--hours", 24)), opts.get("--label", ""))
         print(f"room {rid}\nowner link (1回だけ): {link}")
+    elif a[0] == "watch":
+        # for the operator's watcher (aiza-demo-notify on the records host): the rooms
+        # anyone made, without keys, accounts or addresses
+        print(json.dumps([{"room": rid, "created": r["created"], "last": r["last"],
+                           "seats": sum(1 for v in r["seats"].values() if v["claimed"])}
+                          for rid, r in load()["rooms"].items() if r.get("public")]))
     elif a[0] == "list":
         for rid, r in load()["rooms"].items():
             seats = ", ".join(f"{v['user']}({v['role'][0]}{'+' if v['claimed'] else '-'})" for v in r["seats"].values())

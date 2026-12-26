@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """aiza-gate-hook -- the gate in front of outward actions from the Email box
-(the deployment notes, 2026-11-20). The user: 確認は本人のカード1回だけ.
+(the deployment notes, 2026-11-20). The user.
 
 An outward action (sending mail, moving mail to the trash, posting to Slack
 or Discord, sending a web form) is prepared with `aiza-out`, which asks
@@ -24,10 +24,14 @@ for _k in [k for k in _aiza_os.environ if k.startswith("AIGW_")]:
 import json
 import os
 import re
+import stat
 import sys
 import time
 import urllib.error
 import urllib.request
+# Never through a proxy: the box's own settings (env) could name one (http_proxy, all_proxy...) and so
+# answer for aiza (the leak review, 2026-12-09; as AIZA_GATE_URL is fixed by the managed settings)
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 from pathlib import Path
 
 GATE_URL = os.environ.get("AIZA_GATE_URL") or f"http://172.17.0.1:{23000 + os.getuid() - 1000}/gate"
@@ -39,10 +43,48 @@ CONNECTOR_RE = re.compile(r"^mcp__.*gmail.*__(send_message|send_email|send_draft
                           r"trash_message|trash_thread|delete_message|delete_thread)$", re.I)
 # discord-dm (the deployment notes) writes to the lab's people and channels with no
 # card; from the Email box, Discord goes only through `aiza-out discord`
-# (2026-11-27, the user: つなぎで止め、ソケットを分ける). Its socket is being
+# (2026-11-27, the user). Its socket is being
 # taken out of the box; until then, the tool and the socket's path are refused.
 DM_RE = re.compile(r"discord-dm")
+# The digest's gate (gate.py release / keep / unpass): only the person, on the page (「AIに渡す」 and the like),
+# decides a held item, never the box's AI (漏洩対策, 2026-12-04: a mail's text could ask it to). Also the
+# extension's way to the same commands (ext.mjs cmds held ...). gate.py checks the page's key as well.
+GATE_HELD_RE = re.compile(r"gate\.py\b[^;&|\n]*\b(release|keep|unpass)\b|\bcmds\s+held\b")
 HOW = "aiza-out で用意して本人の許可のカードを待ち、許可されたら aiza-out run <id> で実行してください(the deployment notes)。"
+
+# 共有の相手の番 (the deployment notes, 2026-12-06, the user):
+# a turn begun by a co-worker's text (not the owner's) reads nothing of the box. The mark is aiza's
+# (the backend sets it when the co-worker's text goes in, and takes it off at the owner's next one once
+# nothing of the co-worker's is left in the pane), asked over POST /gate (op "turn") -- nothing in the
+# box says whose turn it is. Registered for every tool (matcher "*"). In that turn, refused unless named
+# here (the leak review, C/D): Read, Grep and Glob under guest_readable(), TodoWrite and
+# AskUserQuestion. Bash, the write tools, mcp__ connectors, subagents and anything new: refused.
+# When aiza cannot say whose turn it is, every tool but GUEST_ALWAYS is refused (fail closed).
+GUEST_WHY = "共有の相手の番なので、箱の中身は読めません(持ち主の番に戻ると使えます)。"
+GUEST_READ_TOOLS = {"Read": ("file_path",), "Grep": ("path",), "Glob": ("path", "pattern")}
+GUEST_ALWAYS = {"TodoWrite", "AskUserQuestion"}
+GUEST_READABLE = ("/opt/sandbox-shared", "/srv/tooldoc", "/srv/labnotes")
+# More folders of the deployment's own that a co-worker's turn may read (its documents), written by the
+# host's root: {"dirs": ["/abs/path", ...]}. No file, or one this box could have written: none more.
+GUEST_READABLE_CONF = "/opt/sandbox-shared/aiza/guest-readable.json"
+
+
+def guest_readable():
+    more = []
+    try:
+        fd = os.open(GUEST_READABLE_CONF, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            here = os.stat(os.path.dirname(GUEST_READABLE_CONF))
+            if (stat.S_ISREG(st.st_mode) and not any(s.st_uid == os.getuid() or s.st_mode & 0o022 for s in (st, here))):
+                dirs = json.loads(f.read(4096))["dirs"]
+                # two names deep at least, written as it is: never "/", "/home" or a way round
+                if isinstance(dirs, list) and all(isinstance(d, str) and re.fullmatch(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,}", d)
+                                                  and not re.match(r"/(home|root|proc|run|etc)/", d) for d in dirs):
+                    more = dirs
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return (*GUEST_READABLE, *more)
 
 
 def log(entry):
@@ -60,21 +102,33 @@ def this_session():
     return sid if sid and SESSION_RE.match(sid) else None
 
 
-def ask_aiza(body, session=None):
-    """aiza's answer, or {"ok": False, "why"} on any failure."""
+def ask_aiza(body, session=None, timeout=ASK_TIMEOUT, bare=False):
+    """aiza's answer, or {"ok": False, "why"} on any failure ("unreached": True when aiza did not answer).
+    bare: asked with no session too (op "turn": aiza answers for the whole box then)."""
     session = session or this_session()
-    if not session:
+    if not session and not bare:
         return {"ok": False, "why": "AI座 のセッションの外"}
     data = json.dumps(dict(body, session=session), ensure_ascii=False).encode()
     req = urllib.request.Request(GATE_URL, data=data, method="POST", headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
+        with _NO_PROXY.open(req, timeout=timeout) as r:
             ans = json.loads(r.read(65536))
     except (urllib.error.URLError, OSError, ValueError) as e:
-        return {"ok": False, "why": f"AI座 に届かない({type(e).__name__})"}
+        return {"ok": False, "why": f"AI座 に届かない({type(e).__name__})", "unreached": True}
     if not isinstance(ans, dict) or not isinstance(ans.get("ok"), bool):
         return {"ok": False, "why": "AI座 の答えが読めない"}
     return ans
+
+
+TURN_TIMEOUT = 4
+TURN_RETRY = (1, 2, 3, None)      # the pauses between the asks of one tool use: about 6 seconds in all
+
+
+def prompt_began():
+    """UserPromptSubmit: tells aiza a turn began (op "prompt"; the time only, never the words), so aiza
+    sees the box's hooks alive in a co-worker's turn (the leak review). Never blocks the prompt."""
+    if this_session():
+        ask_aiza({"op": "prompt"}, timeout=TURN_TIMEOUT)
 
 
 INTERP = re.compile(r"\b(python3?|node|sh|bash|zsh|perl|ruby|jq|awk|sed|tee|xargs|source|eval|exec)\b|^\s*\.\s")
@@ -101,10 +155,79 @@ def deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
+def guest_scope(tool, codex=False):
+    """Whether whose turn it is matters for this tool: every one but GUEST_ALWAYS (Codex: every one)."""
+    return codex or tool not in GUEST_ALWAYS
+
+
+def guest_turn():
+    """True in a co-worker's turn, False in the owner's, None outside an aiza session; a refusal's
+    reason (str) when aiza cannot say.
+    Its session is the one $AIZA_TALKTO names, which the box's own settings (env) can change (the leak
+    review, 2026-12-09): aiza answers a co-worker's turn for any of the box's sessions, and one with no
+    session asks too (aiza answers for the whole box); only when aiza is not reached is that one let be."""
+    if not this_session():
+        ans = ask_aiza({"op": "turn"}, timeout=TURN_TIMEOUT, bare=True)
+        return bool(ans.get("guest")) if ans.get("ok") else None
+    # aiza unreached (its restart at a deploy, say): asked again for a few seconds before refusing (the
+    # leak review) -- each time anew, no answer kept for later
+    for wait in TURN_RETRY:
+        ans = ask_aiza({"op": "turn"}, timeout=TURN_TIMEOUT)
+        if ans.get("ok") or not ans.get("unreached") or wait is None:
+            break
+        time.sleep(wait)
+    if not ans.get("ok"):
+        return f"関所: 誰の番か確かめられないので止めました({ans.get('why') or '?'})。少し待ってからもう一度。"
+    return bool(ans.get("guest"))
+
+
+def _readable(path, cwd):
+    if not isinstance(path, str) or not path:
+        path = "."
+    full = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(path)))
+    return any(full == r or full.startswith(r + "/") for r in guest_readable())
+
+
+def guest_decide(tool, inp, cwd, codex=False):
+    """In a co-worker's turn: the deny for this tool, or None (the deployment notes). Refused by default."""
+    if codex or tool not in GUEST_READ_TOOLS:
+        return deny(GUEST_WHY)
+    keys = GUEST_READ_TOOLS[tool]
+    paths = [inp.get(k) for k in keys if k != "pattern"]
+    pat = inp.get("pattern") if "pattern" in keys else None
+    if isinstance(pat, str) and (pat.startswith(("/", "~")) or ".." in pat):
+        paths.append(pat.split("*", 1)[0] or "/")
+    return None if all(_readable(p, cwd) for p in paths) else deny(GUEST_WHY)
+
+
+def guest_check(payload, codex=False):
+    """The deny for a co-worker's turn, or None."""
+    tool = payload.get("tool_name") or ""
+    if not guest_scope(tool, codex):
+        return None
+    turn = guest_turn()
+    if isinstance(turn, str):
+        log({"tool": tool, "decision": "deny", "why": "turn unknown"})
+        return deny(turn)
+    if not turn:
+        return None
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    out = guest_decide(tool, inp, payload.get("cwd"), codex)
+    if out is not None:
+        log({"tool": tool, "decision": "deny", "why": "guest turn"})
+    return out
+
+
 def decide(payload):
     """The hook's stdout dict, or None to let the tool run as it would."""
     tool = payload.get("tool_name") or ""
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    try:
+        guest = guest_check(payload)
+    except Exception as e:  # noqa: BLE001 -- a co-worker's turn not ruled out: refused
+        guest = deny(f"関所: 誰の番か確かめられなかった({type(e).__name__})") if guest_scope(tool) else None
+    if guest is not None:
+        return guest
     if CONNECTOR_RE.match(tool):
         log({"tool": tool, "decision": "deny", "why": "connector"})
         return deny("関所: Gmail のコネクタからは送らない・消さない。" + HOW)
@@ -114,6 +237,9 @@ def decide(payload):
     if DM_RE.search(cmd):
         log({"decision": "deny", "why": "discord-dm"})
         return deny("関所: Email の箱から discord-dm は使いません。Discord へは aiza-out discord で用意し、本人の許可のカードを待ってください(the deployment notes)。")
+    if GATE_HELD_RE.search(cmd):
+        log({"decision": "deny", "why": "gate.py held"})
+        return deny("関所: 保留の項目を渡す・外すのは本人がまとめのページで決めます(「AIに渡す」など)。AI からは gate.py release・keep・unpass を使いません。")
     if SEND_RE.search(cmd):
         log({"decision": "deny", "why": "gmail.py send"})
         return deny("関所: gmail.py send は使いません。" + HOW)
@@ -138,11 +264,26 @@ def main():
             print(f"関所: {ans.get('why') or '確かめられない'}", file=sys.stderr)
             sys.exit(1)
         return
+    codex = len(sys.argv) >= 2 and sys.argv[1] == "--guest-turn"     # from aiza-codex-mailbox-guard
     try:
         payload = json.load(sys.stdin)
     except ValueError:
         return
     if not isinstance(payload, dict):
+        return
+    if payload.get("hook_event_name") == "UserPromptSubmit":
+        try:
+            prompt_began()
+        except Exception:  # noqa: BLE001 -- the prompt goes on; aiza sees no word and stops a co-worker's turn
+            pass
+        return
+    if codex:
+        try:
+            out = guest_check(payload, codex=True)
+        except Exception as e:  # noqa: BLE001 -- unknown: refused
+            out = deny(f"関所: 確かめられなかった({type(e).__name__})")
+        if out is not None:
+            print(json.dumps(out, ensure_ascii=False))
         return
     try:
         out = decide(payload)

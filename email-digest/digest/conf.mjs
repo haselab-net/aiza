@@ -19,11 +19,14 @@ const DEFAULTS = {
   account: '',            // Gmail のアドレス(メールのリンクの authuser)。空なら ~/.gmail/account(gmail.py が書く)
   pageUrl: '/email/',     // まとめページの URL(表示用)
   // 通知とセッション起動の送り先。aiza の notify 専用リスナーは docker0 の 23000+(uid-1000)
-  notifyUrl: `http://172.17.0.1:${23000 + uid - 1000}/notify`,
+  // DIGEST_NOTIFY_URL: where the box is the same machine as aiza (aiza's Docker version: 127.0.0.1)
+  notifyUrl: process.env.DIGEST_NOTIFY_URL || `http://172.17.0.1:${23000 + uid - 1000}/notify`,
   gmail: '',              // gmail.py のパス(空ならコードの1つ上)
   me: { name: '', profile: '', mentions: [], nameRe: '' },
   session: { preset: 'mail-tui', cwd: 'digest', group: 'digest' },
   hooks: { preCheck: [], hourly: [] },
+  // 定期チェックの claude -p のモデル(2026-12-04、利用者の決定)
+  check: { model: 'opus' },   // 2026-12-04: sonnet を4回試し、取ったものの取りこぼしが毎回あったので opus に戻した(利用者の決め: 落ちたら戻す)
 };
 const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b || {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? merge(a[k], v) : v; return o; };
 export function loadConf() {
@@ -31,6 +34,9 @@ export function loadConf() {
   try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw new Error(`${f}: ${e.message}`); }
   // 芯の既定 ← 拡張の既定(private/defaults.json。無ければ何も足さない)← 本人の設定
   c = merge(merge(DEFAULTS, readJson(path.join(EXT, 'defaults.json'))), c);
+  // An empty notifyUrl (the example's) means "nowhere" -- except where the box is told where aiza is
+  // (DIGEST_NOTIFY_URL, aiza's Docker version): the lab's hosts keep what their config says (the audit, 2026-11-29)
+  if (!c.notifyUrl && process.env.DIGEST_NOTIFY_URL) c.notifyUrl = process.env.DIGEST_NOTIFY_URL;
   if (!c.account) try { c.account = fs.readFileSync(path.join(MAILBOX_HOME, '.gmail', 'account'), 'utf8').trim(); } catch {}
   return c;
 }

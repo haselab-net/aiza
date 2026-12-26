@@ -54,6 +54,7 @@ class TalktoCliTest(unittest.TestCase):
             self.assertEqual(self.lines(), [], script)
 
     def test_words_dashes_and_stdin(self):
+        self.env["AIZA_TALKTO_WAIT"] = "1"  # no backend here: --no-wait gives up on the checks after 1 s
         for script in SCRIPTS:
             self.path.unlink(missing_ok=True)
             self.run_cli(script, "--all", "--no-wait", "hello", "world")
@@ -67,7 +68,11 @@ class TalktoCliTest(unittest.TestCase):
 
     def relay_once(self, outcome):
         """Plays the backend: waits for one line, relays it, writes its outcome."""
-        B._relay_to_partner = lambda sid, text: outcome
+        def relay(sid, text, accepted=None):
+            if accepted is not None and outcome[0] == "delivered":
+                accepted()
+            return outcome
+        B._relay_to_partner = relay
 
         def run():
             deadline = time.time() + 10
@@ -146,24 +151,78 @@ class TalktoCliTest(unittest.TestCase):
                  json.dumps({"id": "a3", "text": "z", "all": True})]
         got = [t for _, t in B._parse_talkto_lines([l.encode() for l in lines])]
         self.assertEqual([(str(t), t.to, t.all) for t in got], [("x", None, False), ("y", "相手", False), ("z", None, True)])
-        saved = B._load_links, B.load_meta
-        B._load_links = lambda: {"L": {"members": ["s", "t"], "expires_ts": None}}
+        saved = B._load_links, B.load_meta, B._load_raw
+        B._load_links = lambda: {"L": {"members": ["s", "t"], "expires_ts": None,
+                                       "pairs": {"s|t": {"a": "s", "b": "t", "expires_ts": None}}}}
+        B._load_raw = lambda: {"version": 2, "pairs": {}, "sessions": {}}
         B.load_meta = lambda sid: {"label": sid}
         try:
             status, msg = B._relay_to_partner("s", got[0])
             self.assertEqual(status, "need_to")
             self.assertIn("「t」", msg)
         finally:
-            B._load_links, B.load_meta = saved
+            B._load_links, B.load_meta, B._load_raw = saved
 
     def test_real_relay_without_link_says_so(self):
-        saved = B._load_links
+        saved = B._load_links, B._load_raw
         B._load_links = lambda: {}
+        B._load_raw = lambda: {"version": 2, "pairs": {}, "sessions": {}}
         try:
             self.assertEqual(B._relay_to_partner("s", "x")[0], "no_link")
         finally:
-            B._load_links = saved
+            B._load_links, B._load_raw = saved
+
+    # the deployment notes (2026-12-03): a mistyped --node with --no-wait
+    # said 「送りました」 and nothing reached the other end. --no-wait now
+    # waits for the backend's checks: a refusal is an error (exit 1, the
+    # reason on stderr), and only a passed check says 送りました.
+    def test_refused_is_an_error(self):
+        for script in SCRIPTS:
+            for outcome in (("bad_node", "枝 n000000000000 には付けられません(その ID の項目が見えません)。送っていません。"),
+                            ("no_target", "「Y」という相手はいません。")):
+                self.path.unlink(missing_ok=True)
+                self.path.with_name("talkto_out.jsonl.offset").unlink(missing_ok=True)
+                t = self.relay_once(outcome)
+                r = self.run_cli(script, "--no-wait", "--to", "Y", "やあ")
+                t.join()
+                self.assertEqual(r.returncode, 1, (script, r.stdout, r.stderr))
+                self.assertNotIn("送りました", r.stdout, script)
+                self.assertIn(outcome[1], r.stderr, script)
+
+    def test_accepted_returns_before_delivery(self):
+        gate = threading.Event()
+
+        def relay(sid, text, accepted=None):
+            accepted()
+            gate.wait(10)  # delivery takes long (a machine waking)
+            return ("delivered", "届きました")
+        for script in SCRIPTS:
+            gate.clear()
+            self.path.unlink(missing_ok=True)
+            self.path.with_name("talkto_out.jsonl.offset").unlink(missing_ok=True)
+            t = self.relay_once(None)
+            B._relay_to_partner = relay
+            t0 = time.time()
+            r = self.run_cli(script, "--no-wait", "--to", "X", "やあ")
+            took = time.time() - t0
+            gate.set()
+            t.join()
+            self.assertEqual(r.returncode, 0, (script, r.stdout, r.stderr))
+            self.assertIn("送りました", r.stdout, script)
+            self.assertLess(took, 8, script)
+
+    def test_waiting_ignores_accepted(self):
+        # without --no-wait the final word is waited for, not the early one
+        for script in SCRIPTS:
+            self.path.unlink(missing_ok=True)
+            self.path.with_name("talkto_out.jsonl.offset").unlink(missing_ok=True)
+            t = self.relay_once(("delivered", "届きました(相手「X」)"))
+            r = self.run_cli(script, "--to", "X", "やあ")
+            t.join()
+            self.assertEqual(r.returncode, 0, (script, r.stdout, r.stderr))
+            self.assertIn("届きました(相手「X」)", r.stdout, script)
 
 
 if __name__ == "__main__":
     unittest.main()
+

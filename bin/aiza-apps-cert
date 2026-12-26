@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+"""aiza-apps-cert -- the certificate of the names the boxes' pages are on (<label>.<AIZA_APPS_BASE>).
+
+Root, by a timer. The names come from aiza-gateway (--apps-names: two for each person). When the certificate
+lacks one, certbot gets one with them all (HTTP-01, the webroot of port 80), nginx is tested and reloaded, and
+APPS_NAMES says which names are ready: until then AI座 says "準備中" instead of sending a browser to a name with
+no certificate. Renewal is certbot's own.
+
+    aiza-apps-cert            do it if needed (after a failure not again for 6 hours; an answer to no one)
+    aiza-apps-cert --now      also right after a failure
+    aiza-apps-cert --check    only say what is missing (exit 1 when something is)
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ENV_FILE = Path(os.environ.get("AIZA_APPS_ENV", "/etc/aiza/apps.env"))       # the same file as the gateway's EnvironmentFile
+APPS_NAMES = Path(os.environ.get("AIZA_APPS_NAMES", "/etc/aiza/apps-names"))
+LIVE = Path(os.environ.get("AIZA_APPS_LIVE", "/etc/letsencrypt/live/aiza-apps"))
+FAILED = Path(os.environ.get("AIZA_APPS_FAILED", "/var/lib/aiza/apps-cert-failed"))
+GATEWAY = os.environ.get("AIZA_APPS_GATEWAY", "/usr/local/sbin/aiza-gateway")
+WEBROOT = "/var/www/html"
+MOST = 100                        # names in one certificate (Let's Encrypt)
+WAIT_AFTER_FAILURE = 6 * 3600
+
+
+def base():
+    try:
+        for line in ENV_FILE.read_text().splitlines():
+            m = re.fullmatch(r"\s*AIZA_APPS_BASE=[\"']?([a-z0-9-]+(?:\.[a-z0-9-]+)+)[\"']?\s*", line)
+            if m:
+                return m[1]
+    except OSError:
+        pass
+    return None
+
+
+def wanted(b):
+    r = subprocess.run([GATEWAY, "--apps-names"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "AIZA_APPS_BASE": b},
+                       capture_output=True, text=True, timeout=60)
+    names = r.stdout.split()
+    if r.returncode or not names or not all(re.fullmatch(r"b[a-z2-7]{15}\." + re.escape(b), n) for n in names):
+        raise RuntimeError(f"aiza-gateway --apps-names: exit {r.returncode}, {len(names)} names")
+    return set(names)
+
+
+def have():
+    """The names of the certificate there is, while it is good for another day."""
+    r = subprocess.run(["openssl", "x509", "-in", str(LIVE / "cert.pem"), "-noout", "-checkend", "86400", "-ext", "subjectAltName"],
+                       capture_output=True, text=True, timeout=60)
+    return set(re.findall(r"DNS:([a-z0-9.-]+)", r.stdout)) if r.returncode == 0 else set()
+
+
+def say_ready(names):
+    text = "".join(n + "\n" for n in sorted(names))
+    try:
+        if APPS_NAMES.read_text() == text:
+            return
+    except OSError:
+        pass
+    tmp = APPS_NAMES.with_name(APPS_NAMES.name + ".tmp")
+    tmp.write_text(text)
+    tmp.chmod(0o644)
+    tmp.replace(APPS_NAMES)
+
+
+def reload_nginx():
+    for cmd in (["nginx", "-t"], ["systemctl", "reload", "nginx"]):
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=120)
+
+
+def main(argv):
+    if argv not in ([], ["--now"], ["--check"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    b = base()
+    if b is None:
+        print("aiza-apps-cert: AIZA_APPS_BASE is not set; nothing to do")
+        return 0
+    want, got = wanted(b), have()
+    lacking = want - got
+    if argv == ["--check"]:
+        print(f"{len(want)} names, {len(lacking)} without a certificate")
+        return 1 if lacking else 0
+    lacking_or_failed = bool(lacking) or FAILED.exists()
+    if lacking:
+        if len(want) > MOST:
+            print(f"aiza-apps-cert: {len(want)} names, one certificate takes {MOST}", file=sys.stderr)
+            say_ready(want & got)
+            return 1
+        if argv != ["--now"] and FAILED.exists() and time.time() - FAILED.stat().st_mtime < WAIT_AFTER_FAILURE:
+            print("aiza-apps-cert: failed a short while ago; waiting (--now: at once)", file=sys.stderr)
+            say_ready(want & got)
+            return 1
+        cmd = ["certbot", "certonly", "--webroot", "-w", WEBROOT, "--cert-name", "aiza-apps", "--non-interactive", "--agree-tos",
+               "--renew-with-new-domains", "--deploy-hook", "systemctl reload nginx"]
+        for n in sorted(want):
+            cmd += ["-d", n]
+        FAILED.touch()                # until it is through: a certbot cut off, an nginx that will not take it
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            code, said = r.returncode, r.stderr or r.stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            code, said = type(e).__name__, ""
+        lacking = want - have()
+        if code or lacking:
+            print(f"aiza-apps-cert: certbot: {code}, {len(lacking)} names lacking\n{said[-2000:]}", file=sys.stderr)
+            return 1                  # what was ready stays ready
+    if lacking_or_failed:
+        try:
+            reload_nginx()
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"aiza-apps-cert: nginx: {e}\n{getattr(e, 'stderr', '') or ''}", file=sys.stderr)
+            return 1
+        FAILED.unlink(missing_ok=True)
+        print(f"aiza-apps-cert: a certificate of {len(want)} names")
+    say_ready(want)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

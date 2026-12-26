@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<script src="/agents/theme.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="mdview.title">Markdown</title>
+<!-- An outbox .md, readable (the deployment notes, 2026-11-28): opened in its own tab
+     from a chat attachment or the folder browser, like outbox-browse.html.
+     The page has nothing of a session's in it; the file comes from the
+     session's own outbox URL, which needs the login as ever. md-render.js
+     builds the page from DOM nodes only: raw HTML in the file is text. -->
+<link rel="stylesheet" href="/agents/style.css">
+<link rel="stylesheet" href="/agents/md-view.css">
+</head>
+<body class="md-view">
+<header class="md-bar">
+  <span class="md-name" id="md-name"></span>
+  <button type="button" id="md-raw" class="md-btn toggle" data-i18n="mdview.raw">生のテキスト</button>
+  <a id="md-dl" class="md-btn" data-i18n="mdview.download">ダウンロード</a>
+</header>
+<main id="md-out" class="md-doc"></main>
+<pre id="md-src" class="md-src" hidden></pre>
+<div id="md-error" class="md-error" hidden></div>
+<script src="/agents/icons.js"></script>
+<script src="/agents/i18n.js"></script>
+<script src="/agents/md-render.js"></script>
+<script src="/agents/md-view.js"></script>
+</body>
+</html>

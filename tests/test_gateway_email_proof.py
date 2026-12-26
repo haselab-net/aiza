@@ -1,5 +1,5 @@
 """A Google login no account matches gets a short code for that verified
-address (aiza-gateway make_email_proof, the root audit S4 2026-11-24), which
+address (aiza-gateway make_email_proof, the root audit 2026-11-24), which
 `aiza-set-email --code` then ties to the account that runs it: a file per
 code, named by the code's hash, private, gone after 15 minutes.
 

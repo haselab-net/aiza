@@ -43,6 +43,7 @@ class Clock:
     def __init__(self):
         self.ahead = 0.0
         self.sleep = time.sleep
+        self.monotonic = time.monotonic
 
     def time(self):
         return time.time() + self.ahead
@@ -61,9 +62,9 @@ class TranscriptTailTest(unittest.TestCase):
         (self.root / self.sid).mkdir(parents=True)
         self.clock = Clock()
         stubs = {"session_roots": lambda: [self.root], "SANDHOME": self.home, "time": self.clock,
-                 "CLAUDE_TRANSCRIPT_POLL_INTERVAL": 0.02, "_claimed_transcripts": {},
+                 "CLAUDE_TRANSCRIPT_POLL_INTERVAL": 0.02, "CLAUDE_TRANSCRIPT_SAFETY": 0.05, "_claimed_transcripts": {},
                  "usage_backfill": lambda sid, path: None,
-                 "_conv_hooked": set(), "_conv_pending": {}}
+                 "_conv_hooked": set(), "_conv_pending": {}, "TRANSCRIPT_POS_DIR": base / "pos"}
         self.saved = {n: getattr(B, n) for n in stubs}
         for n, v in stubs.items():
             setattr(B, n, v)
@@ -115,9 +116,17 @@ class TranscriptTailTest(unittest.TestCase):
                 out.append((ev["type"], ev.get("text")))
         return out
 
-    def settle(self, until, timeout=3.0):
+    def write_new(self, conv, text):
+        """A log that appears with its first lines in it: never seen empty."""
+        tmp = self.proj / f"{conv}.new"
+        tmp.write_text(text)
+        tmp.rename(self.proj / f"{conv}.jsonl")
+
+    def settle(self, until, timeout=20.0):
         end = time.time() + timeout
-        while time.time() < end and not until():
+        while not until():
+            if time.time() >= end:
+                self.fail(f"what the test waits for did not happen in {timeout:g} s")
             time.sleep(0.03)
         time.sleep(0.15)   # anything wrongly extra arrives too
 
@@ -132,6 +141,14 @@ class TranscriptTailTest(unittest.TestCase):
         self.write(ID, said(THINK("考え中"), TEXT("はい")) + said(TOOL))
         self.settle(lambda: len(self.shown()) >= 2)
         self.assertEqual(self.shown(), [("agent_thinking", "考え中"), ("agent_output", "はい")])
+
+    def test_the_first_reply_can_arrive_with_the_file(self):
+        self.set_meta(claude_session_id=ID)
+        self.events()
+        self.start()
+        self.write(ID, said(TEXT("最初の答え")))
+        self.settle(lambda: self.shown())
+        self.assertEqual(self.shown(), [("agent_output", "最初の答え")])
 
     def test_a_line_is_shown_only_once_it_is_whole(self):
         self.set_meta(claude_session_id=ID)
@@ -174,21 +191,107 @@ class TranscriptTailTest(unittest.TestCase):
         self.settle(lambda: len(self.shown()) >= 2)
         self.assertEqual(self.shown(), [("agent_output", "前の答え"), ("agent_output", "続き")])
 
-    def test_resumed_without_its_log_gives_up(self):
+    def restart(self):
+        """The backend going down: this tailer stops (as it does with the session), and is started again."""
+        self.set_meta(stopped=True)
+        self.clock.ahead += 10
+        self.thread.join(3)
+        self.assertFalse(self.thread.is_alive())
+        self.set_meta(stopped=False)
+        self.thread = None
+
+    def test_what_was_written_across_a_restart_is_caught_up(self):
+        # an earlier task (cscw, 12/17): a turn's last replies, written while the backend restarted
+        self.write(ID, user("前の質問") + said(TEXT("前の答え")))
+        self.set_meta(claude_session_id=ID, resumed_from=ID)
+        self.events(json.dumps({"seq": 1, "type": "agent_output", "text": "前の答え"}) + "\n")
+        self.start()
+        self.write(ID, said(TEXT("一")))
+        self.settle(lambda: ("agent_output", "一") in self.shown())
+        self.restart()
+        self.write(ID, said(TEXT("二")))                  # while no backend reads it
+        self.start()
+        self.write(ID, said(TEXT("三")))
+        self.settle(lambda: ("agent_output", "三") in self.shown())
+        self.assertEqual(self.shown(), [("agent_output", "前の答え"), ("agent_output", "一"),
+                                        ("agent_output", "二"), ("agent_output", "三")])
+
+    def test_a_catch_up_does_not_repeat_what_was_shown(self):
+        # the old backend read past its last saved position: those lines are in the chat already
+        self.write(ID, said(TEXT("前の答え")))
+        self.set_meta(claude_session_id=ID, resumed_from=ID)
+        self.events(json.dumps({"seq": 1, "type": "agent_output", "text": "前の答え"}) + "\n"
+                    + json.dumps({"seq": 2, "type": "agent_output", "text": "一"}) + "\n")
+        B._transcript_pos_save(self.sid, self.proj / f"{ID}.jsonl", (self.proj / f"{ID}.jsonl").stat().st_size)
+        self.write(ID, said(TEXT("一")) + said(TEXT("二")))
+        self.start()
+        self.settle(lambda: ("agent_output", "二") in self.shown())
+        self.assertEqual(self.shown(), [("agent_output", "前の答え"), ("agent_output", "一"), ("agent_output", "二")])
+
+    def test_another_files_or_a_far_position_is_not_used(self):
+        self.write(ID, said(TEXT("前の答え")))
+        self.set_meta(claude_session_id=ID, resumed_from=ID)
+        self.events(json.dumps({"seq": 1, "type": "agent_output", "text": "前の答え"}) + "\n")
+        B._transcript_pos_save(self.sid, self.proj / f"{OTHER}.jsonl", 0)
+        self.write(ID, said(TEXT("昔")))
+        saved, B.TRANSCRIPT_POS_CATCHUP_MAX = B.TRANSCRIPT_POS_CATCHUP_MAX, 10
+        try:
+            self.start()
+            self.write(ID, said(TEXT("今")))
+            self.settle(lambda: ("agent_output", "今") in self.shown())
+            self.assertEqual(self.shown(), [("agent_output", "前の答え"), ("agent_output", "今")])
+            self.restart()
+            B._transcript_pos_save(self.sid, self.proj / f"{ID}.jsonl", 0)    # far behind: not caught up
+            self.start()
+            self.write(ID, said(TEXT("後")))
+            self.settle(lambda: ("agent_output", "後") in self.shown())
+            self.assertEqual(self.shown(), [("agent_output", "前の答え"), ("agent_output", "今"), ("agent_output", "後")])
+        finally:
+            B.TRANSCRIPT_POS_CATCHUP_MAX = saved
+
+    def test_resumed_waits_for_a_temporarily_missing_log(self):
         self.set_meta(claude_session_id=ID, resumed_from=ID)
         self.events()
-        t = threading.Thread(target=B._tail_claude_transcript, args=(self.sid,), daemon=True)
-        t.start()
-        t.join(2)
-        self.assertFalse(t.is_alive())
+        self.start()
+        self.write(ID, said(TEXT("届いた")))
+        self.settle(lambda: ("agent_output", "届いた") in self.shown())
+        self.assertEqual(self.shown(), [("agent_output", "届いた")])
+
+    def test_replaced_file_is_read_from_its_start(self):
+        self.set_meta(claude_session_id=ID)
+        self.events()
+        self.write(ID, "")
+        self.start()
+        self.write(ID, said(TEXT("前の長い出力" * 20)))
+        self.settle(lambda: self.shown())
+        replacement = self.proj / "replacement"
+        replacement.write_text(said(TEXT("新しい出力")))
+        replacement.replace(self.proj / f"{ID}.jsonl")
+        self.settle(lambda: ("agent_output", "新しい出力") in self.shown())
+        self.assertEqual(self.shown()[-1], ("agent_output", "新しい出力"))
+
+    def test_equal_size_replacement_across_restart_uses_the_new_inode(self):
+        self.set_meta(claude_session_id=ID)
+        self.events()
+        self.write(ID, "")
+        self.start()
+        self.write(ID, said(TEXT("一")))
+        self.settle(lambda: ("agent_output", "一") in self.shown())
+        self.restart()
+        replacement = self.proj / "replacement"
+        replacement.write_text(said(TEXT("二")))
+        replacement.replace(self.proj / f"{ID}.jsonl")
+        self.start()
+        self.settle(lambda: ("agent_output", "二") in self.shown())
+        self.assertEqual(self.shown(), [("agent_output", "一"), ("agent_output", "二")])
 
     def test_without_an_id_the_new_log_is_found_and_kept(self):
         self.write(OTHER, said(TEXT("別の会話")))          # there before: not this session's
         self.set_meta()
         self.events()
         self.start()
-        self.write(ID, said(TEXT("新しい")))
-        self.settle(lambda: self.meta().get("claude_session_id"))
+        self.write_new(ID, said(TEXT("新しい")))
+        self.settle(lambda: self.sid in B._transcript_wakers)   # where it reads from is fixed
         self.assertEqual(self.meta()["claude_session_id"], ID)
         self.write(ID, said(TEXT("次")))
         self.write(OTHER, said(TEXT("別の会話の続き")))

@@ -50,8 +50,25 @@ export function makeBox(opts = {}) {
     items: () => JSON.parse(fs.readFileSync(path.join(code, 'items.json'), 'utf8')),
     calls: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)),
     norm: s => String(s).split(root).join('<ROOT>'),
-    cleanup: () => { if (!process.env.KEEP_TMP) fs.rmSync(root, { recursive: true, force: true }); },
+    cleanup: () => { if (!process.env.KEEP_TMP) removeTree(root); },
   };
+}
+
+// What a test started may still be writing there. rmSync's own maxRetries only tries the rmdir again and never sees a
+// file made meanwhile (ENOTEMPTY to the end), so the whole removal is done again, for up to 10 seconds
+export function removeTree(dir) {
+  for (const end = Date.now() + 10e3; ;) {
+    try { return fs.rmSync(dir, { recursive: true, force: true }); }
+    catch (e) { if (!['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(e.code) || Date.now() > end) throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
+
+// One new mail for the regular check (a run with nothing new does not call claude, 2026-12-04): run(..., { env: oneMail(b) })
+export function oneMail(b, thread = '18a0000000000021') {
+  const list = path.join(b.root, `one-mail-${thread}.jsonl`);
+  fs.writeFileSync(list, JSON.stringify({ id: 'm' + thread.slice(-4), threadId: thread, date: 'Wed, 05 Nov 2026 09:00:00 +0900', from: 'a@example.com', subject: '件名', snippet: '' }) + '\n');
+  return { FAKE_GMAIL_LIST: list };
 }
 
 export const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b || {})) o[k] = v && typeof v === 'object' && !Array.isArray(v) && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? merge(a[k], v) : v; return o; };
@@ -72,15 +89,22 @@ export async function startServer(box) {
   const headers = { 'x-aiza-user': user, 'x-aiza-exp': String(exp), 'x-aiza-sig': crypto.createHmac('sha256', key).update(`${user}\n${exp}`).digest('hex') };
   const base = `http://127.0.0.1:${port}`;
   return {
-    port, output: () => out,
+    port, headers, output: () => out,
     get: async (u, h = headers) => { const r = await fetch(base + u, { headers: h }); return { status: r.status, text: await r.text() }; },
     post: async (u, body) => { const r = await fetch(base + u, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, text: await r.text() }; },
     stop: async () => { p.kill(); await exited; },
   };
 }
 
-function freePort() {
-  return new Promise((res, rej) => { import('net').then(({ default: net }) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); s.on('error', rej); }); });
+// Below the range the system hands out by itself: a port it had just given was taken by another test before the
+// server listened on it, once the tests ran side by side (2026-12-24)
+async function freePort() {
+  const { default: net } = await import('net');
+  for (let i = 0; i < 200; i++) {
+    const port = crypto.randomInt(20000, 32000), s = net.createServer();
+    if (await new Promise(res => { s.on('error', () => res(false)); s.listen(port, '0.0.0.0', () => s.close(() => res(true))); })) return port;
+  }
+  throw new Error('no free port in 20000-31999');
 }
 
 // Files of email-digest/ that will be published (everything outside PRIVATE), relative paths

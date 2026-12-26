@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""css-prune -- stdin: Tailwind's readable (not minified) CSS; stdout: the same without the selectors that name an
+id (#...) of AI座's own page (a list of selectors keeps its other selectors; a rule left with none goes), minified a little
+(comments and blank space). Used by tools/tailwind-build-digest: the 新着の頁 takes the shadcn classes, not AI座's screens."""
+import re, sys
+
+def split_top(s, ch):
+    out, depth, cur, q = [], 0, "", None
+    for c in s:
+        if q:
+            cur += c
+            if c == q: q = None
+            continue
+        if c in "\"'": q = c; cur += c; continue
+        if c in "([": depth += 1
+        elif c in ")]": depth -= 1
+        if c == ch and depth == 0: out.append(cur); cur = ""
+        else: cur += c
+    out.append(cur)
+    return out
+
+def parse(s, i=0, top=True):
+    """-> list of (prelude, body) with body a list (nested) or a string (declarations); statements as (text, None)"""
+    items, buf = [], ""
+    while i < len(s):
+        c = s[i]
+        if c == "}":
+            return items, i + 1
+        if c == ";":
+            items.append((buf.strip(), None)); buf = ""; i += 1; continue
+        if c == "{":
+            pre = buf.strip(); buf = ""
+            # a nested block holds rules (at-rule with rules) or declarations; look for "{" before the next ";" or "}" at depth
+            j = i + 1; k = j; nested = False
+            depth = 1
+            while k < len(s) and depth:
+                if s[k] == "{": nested = True
+                if s[k] == "{": depth += 1
+                elif s[k] == "}": depth -= 1
+                k += 1
+            if nested and (pre.startswith("@") and not pre.startswith("@property") and not pre.startswith("@font-face")) or (nested and not pre.startswith("@")):
+                body, i = parse(s, j, False)
+            else:
+                body, i = s[j:k - 1], k
+            items.append((pre, body)); continue
+        buf += c; i += 1
+    if buf.strip(): items.append((buf.strip(), None))
+    return items, i
+
+def prune(items, depth=0):
+    out = []
+    for pre, body in items:
+        if body is None: out.append((pre, None)); continue
+        if pre.startswith("@"):
+            if pre.startswith("@property") and ("pinch-zoom" in pre or "--tw-pan-" in pre): continue
+            if isinstance(body, list):
+                b = prune(body, depth + 1)
+                if b or pre.startswith("@layer"): out.append((pre, b))
+            else: out.append((pre, body))
+            continue
+        # a style rule (maybe with nested rules, as &:hover): drop the selectors that name an id
+        sels = [x for x in split_top(pre, ",") if "#" not in x]
+        if not sels: continue
+        if isinstance(body, list): body = prune(body, depth + 1)
+        out.append((",".join(x.strip() for x in sels), body))
+    return out
+
+def emit(items):
+    o = []
+    for pre, body in items:
+        if body is None: o.append(pre + ";")
+        elif isinstance(body, list): o.append(pre + "{" + emit(body) + "}")
+        else:
+            d = re.sub(r"\s+", " ", body).strip()
+            d = ";".join(x for x in d.split(";") if "pinch-zoom" not in x and "--tw-pan-" not in x)
+            o.append(pre + "{" + d + "}")
+    return "".join(o)
+
+src = re.sub(r"/\*.*?\*/", "", sys.stdin.read(), flags=re.S)
+items, _ = parse(src)
+sys.stdout.write(re.sub(r"\s+", " ", emit(prune(items))).strip() + "\n")

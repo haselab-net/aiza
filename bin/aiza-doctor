@@ -1,0 +1,15 @@
+#!/usr/bin/python3 -I
+"""Read only the current user's already-running backend. No arguments/targets."""
+import json
+import sys
+from pathlib import Path
+
+library = Path(__file__).resolve().parent.parent / 'lib'
+if not (library / 'aiza_doctor.py').is_file():
+    library = Path('/opt/sandbox-shared/tools/lib')
+sys.path.insert(0, str(library))
+from aiza_doctor import local_report, validate
+
+if len(sys.argv) != 1:
+    sys.exit('usage: aiza-doctor (no arguments)')
+print(json.dumps(validate(local_report()), ensure_ascii=False))

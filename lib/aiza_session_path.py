@@ -119,10 +119,3 @@ def open_session_dir(talkto):
         # mounted, or a user whose backend has not adopted the new store yet.
     old = home + ["sandhome", ".aiza", sid]
     return _walk(old), "/" + "/".join(old)
-
-
-def session_dir_path(talkto):
-    """Just the path, for a caller that does not need the descriptor."""
-    fd, path = open_session_dir(talkto)
-    os.close(fd)
-    return path

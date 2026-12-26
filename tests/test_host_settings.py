@@ -25,6 +25,9 @@ def load():
 
 
 B = load()
+# Never the host's real work tree (2026-12-03: a test made 🤝 teams in the real store for made-up
+# sessions; a test that wants a store sets its own TREE_SOCK).
+B.TREE_SOCK = "/nonexistent/aiza-tree.sock"
 
 
 class HostSettingsTest(unittest.TestCase):

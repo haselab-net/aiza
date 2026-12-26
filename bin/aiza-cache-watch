@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""aiza-cache-watch -- does the prompt cache still work when an AI座 session
+is stopped and started again? (the deployment notes; 2026-12-02, the user)
+
+    aiza-cache-watch daily [--day YYYY-MM-DD] [--dry-run]   (root; aiza-cache-watch-daily.timer, 6:30)
+    aiza-cache-watch check [--force] [--dry-run]            (root; aiza-cache-watch-check.timer, every 30 min)
+    aiza-cache-watch scan [--days N]                        (root; the numbers, to stdout)
+
+`daily`: for the day before (local time), on this host, counts
+- resumes: each "(ここで一度停止しました)" row (or session_ended) of a
+  session's events.jsonl with Claude calls before and after it, on the day
+  of the first call after it;
+- of those, the ones whose first call came within an hour of the call before
+  it (the cache's lifetime), and how many of them read the cache
+  (cache_read is at least half of what was sent) or not;
+- for comparison, every call 5-60 min after the one before it.
+A resume across a change of the seat (the Claude account) of that session's
+user is not counted: the cache belongs to the account, so its first call
+after a new login misses by design. The changes are SEATS, written by
+claude-auto-token (the deployment notes).
+One JSON line goes to LOG. Told on Discord only when the cache did not work
+after a resume (MISS_MIN or more misses and under HIT_MIN of them read it).
+
+`check`: the live check, only when something it depends on changed: the
+Claude Code version of the probe user, the image of the probe user's box
+(its CLAUDE.md and managed settings), aiza's hooks (aiza-task-hook,
+aiza-ask-hook) or the parts of aiza-backend that start and resume Claude
+(LAUNCH_FUNCS, read with ast, never run). A change is tried once it has
+stayed for SETTLE (not in the middle of a deploy). The try: a made-up
+session in the probe user's own folder (CACHE_PROBE_DIR; never a
+conversation of theirs), made, stopped for PAUSE and resumed the way the
+page does it -- through the gateway, as that user (aiza-mint-session-cookie)
+-- then the first call after the resume is measured, and the session is
+stopped and archived. Told on Discord when the cache was not read or the
+try failed; every try is a line in LOG.
+
+The operator is CACHE_WATCH_TO (an aiza user in the roster), told with
+`aiza-discord-dm notice <user> cache`: numbers only, no session names.
+What is read: each session's meta.json (claude_session_id), the time of the
+stop rows of events.jsonl, and of Claude's conversation files only each
+line's type, timestamp, message.id and message.usage. No text, title or
+mail is read or kept.
+"""
+import ast
+import glob
+import hashlib
+import json
+import os
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+
+MARK = "(ここで一度停止しました)"
+MARK_ESC = json.dumps(MARK)[1:-1]     # as aiza writes it (json.dumps, ASCII)
+HOUR = 3600
+LOG = os.environ.get("CACHE_WATCH_LOG", "/var/log/aiza-cache-watch.log")
+STATE = os.environ.get("CACHE_WATCH_STATE", "/var/lib/aiza-cache-watch/state.json")
+TO = os.environ.get("CACHE_WATCH_TO", "")
+MISS_MIN = 1          # daily: tell when at least this many resumes within the hour missed
+HIT_MIN = 0.9         # ... and fewer than this share of them hit
+SEATS = os.environ.get("CACHE_WATCH_SEATS", "/var/lib/aiza-cache-watch/seat-changes.json")
+METAS = ("/home/*/sandhome/.aiza/*/meta.json", "/home/*/.aiza-state/sessions/*/meta.json")
+CONVS = ("/home/*/sandhome/.claude/projects/*/*.jsonl", "/home/*/.claude/projects/*/*.jsonl",
+         "/root/.claude/projects/*/*.jsonl")
+
+PROBE_USER = os.environ.get("CACHE_PROBE_USER", "")
+PROBE_HOME = os.environ.get("CACHE_PROBE_HOME", "")     # the user's box home (sandhome)
+PROBE_DIR = os.environ.get("CACHE_PROBE_DIR", "")       # the probe's own folder
+PROBE_BOX = os.environ.get("CACHE_PROBE_BOX", "")       # the user's box (podman container)
+PAUSE = int(os.environ.get("CACHE_PROBE_PAUSE", "240"))
+SETTLE = int(os.environ.get("CACHE_PROBE_SETTLE", "1800"))
+START = 30            # seconds for Claude to start before the first message
+TURN_WAIT = 300
+LABEL = "キャッシュの試し"
+ASK = ("これはプロンプトのキャッシュの試しです。道具は使わず「1」とだけ答えてください。",
+       "続きの試しです。道具は使わず「2」とだけ答えてください。")
+BACKEND = "/usr/local/sbin/aiza-backend"
+HOOKS = ("/opt/sandbox-shared/tools/bin/aiza-task-hook", "/opt/sandbox-shared/tools/bin/aiza-ask-hook")
+LAUNCH_FUNCS = ("create_session", "resolve_resume_id", "_inject_claude_session_id_wrapper",
+                "_headless_program", "_graceful_claude_exit")
+
+
+# ---- the numbers from the conversations ---------------------------------------
+
+def iso(s):
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def calls(path):
+    """[(time, cache_read, cache_creation, input)] of the conversation's API
+    calls, one per message id, in time order; calls with no tokens at all
+    (made up by Claude Code, not sent) are left out."""
+    seen, out = set(), []
+    try:
+        f = open(path, errors="replace")
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            if '"usage"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("type") != "assistant":
+                continue
+            m = d.get("message") if isinstance(d.get("message"), dict) else {}
+            u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
+            mid, t = m.get("id"), iso(d.get("timestamp"))
+            if not mid or mid in seen or t is None:
+                continue
+            try:
+                r, c, i = (int(u.get(k) or 0) for k in
+                           ("cache_read_input_tokens", "cache_creation_input_tokens", "input_tokens"))
+            except (TypeError, ValueError):
+                continue
+            if r + c + i == 0:
+                continue
+            seen.add(mid)
+            out.append((t, r, c, i))
+    out.sort()
+    return out
+
+
+def stops(path):
+    """The times of the session's stops (events.jsonl)."""
+    out = []
+    try:
+        f = open(path, errors="replace")
+    except OSError:
+        return out
+    with f:
+        for line in f:
+            if MARK not in line and MARK_ESC not in line and '"session_ended"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            if (e.get("type") == "system" and e.get("text") == MARK) or e.get("type") == "session_ended":
+                ts = e.get("ts")
+                t = float(ts) if isinstance(ts, (int, float)) else iso(ts) if isinstance(ts, str) else None
+                if t:
+                    out.append(t)
+    return sorted(out)
+
+
+def hit(c):
+    sent = c[1] + c[2] + c[3]
+    return sent > 0 and c[1] >= sent / 2
+
+
+def seat_changes(path=None):
+    """{user."""
+    out = {}
+    try:
+        with open(path or SEATS) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return out
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("user"), str) and isinstance(r.get("at"), (int, float)):
+            out.setdefault(r["user"], []).append(float(r["at"]))
+    return out
+
+
+def owner(meta):
+    """The user a session's meta.json belongs to (/home/<user>/...)."""
+    parts = meta.split(os.sep)
+    return parts[2] if len(parts) > 2 and parts[1] == "home" else ""
+
+
+def count(start, end, metas=METAS, convs=CONVS, seats=None):
+    """The numbers for calls in [start, end)."""
+    seats = seat_changes() if seats is None else seats
+    index = {}
+    for pat in convs:
+        for p in glob.glob(pat):
+            try:
+                if os.stat(p).st_mtime < start:
+                    continue
+            except OSError:
+                continue
+            index.setdefault(os.path.basename(p)[:-len(".jsonl")], []).append(p)
+    n = {"resumes": 0, "within_hour": 0, "hit": 0, "miss": 0, "gaps": 0, "gaps_hit": 0, "seat_change": 0}
+    pairs, done, cache = set(), set(), {}
+    for meta in sorted(p for pat in metas for p in glob.glob(pat)):
+        try:
+            with open(meta) as f:
+                cs = json.load(f).get("claude_session_id")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(cs, str) or cs not in index:
+            continue
+        st = stops(os.path.join(os.path.dirname(meta), "events.jsonl"))
+        changes = seats.get(owner(meta), [])
+        for conv in index[cs]:
+            if conv not in cache:
+                cache[conv] = calls(conv)
+            cl = cache[conv]
+            if conv not in done:
+                done.add(conv)
+                for a, b in zip(cl, cl[1:]):
+                    if start <= b[0] < end and 300 <= b[0] - a[0] < HOUR and \
+                        not any(a[0] < x <= b[0] for x in changes):
+                        n["gaps"] += 1
+                        n["gaps_hit"] += hit(b)
+            for s in st:
+                if (conv, s) in pairs:
+                    continue      # the same stop, copied into a resumed session's events
+                pairs.add((conv, s))
+                before = [c for c in cl if c[0] <= s]
+                after = [c for c in cl if c[0] > s]
+                if not before or not after or not start <= after[0][0] < end:
+                    continue
+                if any(before[-1][0] < x <= after[0][0] for x in changes):
+                    n["seat_change"] += 1      # a new login in between: a new cache, not a miss
+                    continue
+                n["resumes"] += 1
+                if after[0][0] - before[-1][0] >= HOUR:
+                    continue
+                n["within_hour"] += 1
+                n["hit" if hit(after[0]) else "miss"] += 1
+    return n
+
+
+def bad(n):
+    w = n["within_hour"]
+    return n["miss"] >= MISS_MIN and (n["hit"] / w if w else 0) < HIT_MIN
+
+
+def pct(a, b):
+    return f"{100 * a / b:.0f}%" if b else "-"
+
+
+def daily_text(day, n):
+    return "\n".join([
+        f"{day}: 1時間以内の再開 {n['within_hour']} 件のうち、キャッシュが効かなかったのが {n['miss']} 件"
+        f"(効いた割合 {pct(n['hit'], n['within_hour'])})。",
+        f"再開は全部で {n['resumes']} 件。比べ: 5〜60分あいた呼び出し {n['gaps']} 件のうち効いた割合 {pct(n['gaps_hit'], n['gaps'])}。",
+        "記録: /var/log/aiza-cache-watch.log"])
+
+
+# ---- the live check ---------------------------------------------------------------
+
+def fingerprint():
+    """{part: short hash or version} of what the cache on resume depends on."""
+    fp = {}
+    try:
+        fp["claude"] = os.path.basename(os.readlink(f"{PROBE_HOME}/.local/bin/claude"))
+    except OSError:
+        fp["claude"] = ""
+    try:
+        fp["image"] = subprocess.run(["podman", "inspect", "--format", "{{.Image}}", PROBE_BOX],
+                                     capture_output=True, text=True, timeout=60).stdout.strip()[:16]
+    except (OSError, subprocess.SubprocessError):
+        fp["image"] = ""
+    try:
+        # the probe user's seat (which account), hashed: a new login is a change to try
+        with open(f"{PROBE_HOME}/.claude.json") as f:
+            acc = (json.load(f).get("oauthAccount") or {}).get("accountUuid") or ""
+        fp["seat"] = hashlib.sha256(acc.encode()).hexdigest()[:16] if acc else ""
+    except (OSError, ValueError, AttributeError):
+        fp["seat"] = ""
+    for h in HOOKS:
+        try:
+            with open(h, "rb") as f:
+                fp[os.path.basename(h)] = hashlib.sha256(f.read()).hexdigest()[:16]
+        except OSError:
+            fp[os.path.basename(h)] = ""
+    try:
+        src = open(BACKEND).read()
+        tree = ast.parse(src)
+        parts = {n.name: ast.get_source_segment(src, n) or "" for n in ast.walk(tree)
+                 if isinstance(n, ast.FunctionDef) and n.name in LAUNCH_FUNCS}
+        fp["backend"] = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+    except (OSError, SyntaxError, ValueError):
+        fp["backend"] = ""
+    return fp
+
+
+class Gateway:
+    """The page's own API, as the probe user (a cookie minted for them)."""
+
+    def __init__(self, user):
+        self.user = user
+        self.ctx = ssl.create_default_context()
+        self.mint()
+
+    def mint(self):
+        out = subprocess.run(["sudo", "-n", "-u", self.user, "sudo", "-n", "/usr/local/bin/aiza-mint-session-cookie"],
+                             capture_output=True, text=True, timeout=60, check=True).stdout
+        c = json.loads(out)
+        self.base = f"https://{c['domain']}/agents/api"
+        # both names: whichever version of the gateway is running knows one of them
+        self.cookies = {n: c["value"] for n in (c["name"], c.get("host_name")) if n}
+
+    def __call__(self, method, path, body=None, again=True):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()), "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=120, context=self.ctx) as r:
+                raw = r.read()
+                for sc in r.headers.get_all("Set-Cookie") or []:
+                    k, _, v = sc.split(";", 1)[0].partition("=")
+                    if k in ("aiza_session", "__Host-aiza_session"):
+                        self.cookies[k] = v     # rotated
+        except urllib.error.HTTPError as e:
+            if e.code != 401 or not again:
+                raise
+            self.mint()           # timed out or rotated away: a new one, once
+            return self(method, path, body, again=False)
+        return json.loads(raw or b"{}")
+
+
+def probe_meta(sid):
+    try:
+        with open(f"{PROBE_HOME}/.aiza/{sid}/meta.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def first_call_after(conv, since):
+    best = None
+    for p in glob.glob(f"{PROBE_HOME}/.claude/projects/*/{conv}.jsonl"):
+        for c in calls(p):
+            if c[0] >= since and (best is None or c[0] < best[0]):
+                best = c
+    return best
+
+
+def wait_turn(sid, since):
+    end = time.time() + TURN_WAIT
+    while time.time() < end:
+        conv = probe_meta(sid).get("claude_session_id")
+        c = first_call_after(conv, since) if conv else None
+        if c:
+            time.sleep(5)       # the turn's end
+            return conv, c
+        time.sleep(5)
+    raise RuntimeError("no answer")
+
+
+def send(gw, sid, text):
+    for i in range(6):        # 409 while the pane is still starting
+        try:
+            return gw("POST", f"/sessions/{sid}/messages", {"text": text, "submit": True})
+        except urllib.error.HTTPError as e:
+            if e.code != 409 or i == 5:
+                raise
+            time.sleep(10)
+
+
+def probe():
+    """{'ok', 'hit', 'step', 'before', 'after' ([read, creation, input]), 'gap_s'}."""
+    if not (PROBE_USER and PROBE_HOME and PROBE_DIR):
+        return {"ok": False, "step": "not-set"}
+    out, gw, sid = {"ok": False, "step": "login", "pause": PAUSE}, None, None
+    body = {"preset": "claude-tui", "label": LABEL, "cwd": PROBE_DIR, "skip_permissions": True}
+    try:
+        gw = Gateway(PROBE_USER)
+        out["step"] = "create"
+        sid = gw("POST", "/sessions", body)["id"]
+        time.sleep(START)
+        out["step"] = "first-turn"
+        t0 = time.time()
+        send(gw, sid, ASK[0])
+        conv, c1 = wait_turn(sid, t0 - 2)
+        out["step"] = "stop"
+        gw("POST", f"/sessions/{sid}/stop")
+        time.sleep(PAUSE)
+        out["step"] = "resume"
+        sid = gw("POST", "/sessions", dict(body, resume=conv, replace_session=sid)).get("id") or sid
+        time.sleep(START)
+        out["step"] = "second-turn"
+        t1 = time.time()
+        send(gw, sid, ASK[1])
+        _, c2 = wait_turn(sid, t1 - 2)
+        out.update(before=list(c1[1:]), after=list(c2[1:]), gap_s=round(c2[0] - c1[0]),
+                   # read back all the first call sent (the whole conversation then)
+                   hit=c2[1] >= 0.9 * sum(c1[1:]), ok=True, step="done")
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, RuntimeError,
+            subprocess.SubprocessError) as e:
+        out["error"] = f"{type(e).__name__}:{getattr(e, 'code', '')}"
+    finally:
+        if gw and sid:
+            for path in (f"/sessions/{sid}/stop", f"/sessions/{sid}/archive"):
+                try:
+                    gw("POST", path)
+                except (urllib.error.URLError, OSError, ValueError):
+                    pass
+    return out
+
+
+def probe_text(r, why):
+    if not r.get("ok"):
+        return f"再開のキャッシュの試しが {r.get('step')} で失敗しました({r.get('error', '')})。きっかけ: {why}。"
+    b, a = r["before"], r["after"]
+    return (f"再開のキャッシュの試しで、再開後の1回目にキャッシュが効きませんでした(きっかけ: {why})。\n"
+            f"止める前 読み出し{b[0]}・作成{b[1]}、再開後 読み出し{a[0]}・作成{a[1]}(トークン、間 {r['gap_s']} 秒)。")
+
+
+# ---- the rest ---------------------------------------------------------------------
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(d):
+    os.makedirs(os.path.dirname(STATE), mode=0o700, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, STATE)
+
+
+def log_row(row):
+    with open(LOG, "a") as f:
+        f.write(json.dumps({"ts": int(time.time()), **row}, ensure_ascii=False) + "\n")
+
+
+def tell(text):
+    if not TO:
+        return False
+    r = subprocess.run(["/usr/local/sbin/aiza-discord-dm", "notice", TO, "cache"],
+                       input=text, text=True, timeout=120)
+    return r.returncode == 0
+
+
+def check(force=False, dry=False, now=None):
+    """Try when the fingerprint has changed since the last try and stayed for SETTLE."""
+    now = time.time() if now is None else now
+    st = load_state()
+    fp = fingerprint()
+    if fp != st.get("seen"):
+        st["seen"], st["seen_since"] = fp, now
+    changed = sorted(k for k in fp if fp[k] != (st.get("tried") or {}).get(k))
+    due = force or (changed and now - st["seen_since"] >= SETTLE)
+    if dry:
+        print(json.dumps({"fingerprint": fp, "changed": changed, "due": bool(due)}))
+        return 0
+    if not due:
+        save_state(st)
+        return 0
+    why = "手で" if force and not changed else ("初回" if not st.get("tried") else "・".join(changed) + " の変更")
+    r = probe()
+    st["tried"], st["tried_ts"] = fp, now
+    save_state(st)
+    row = {"kind": "probe", "why": why, **r, "fingerprint": fp}
+    if not r.get("ok") or not r.get("hit"):
+        row["told"] = tell(probe_text(r, why))
+    log_row(row)
+    return 0 if r.get("ok") else 1
+
+
+def daily(day, dry=False):
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        print("aiza-cache-watch: --day YYYY-MM-DD", file=sys.stderr)
+        return 2
+    n = count(d.timestamp(), (d + timedelta(days=1)).timestamp())
+    row = {"kind": "daily", "day": day, **n,
+           "hit_rate": round(n["hit"] / n["within_hour"], 3) if n["within_hour"] else None, "bad": bad(n)}
+    if dry:
+        print(json.dumps(row))
+        if row["bad"]:
+            print(daily_text(day, n))
+        return 0
+    if row["bad"]:
+        row["told"] = tell(daily_text(day, n))
+    log_row(row)
+    return 0
+
+
+USAGE = ("usage: aiza-cache-watch daily [--day YYYY-MM-DD] [--dry-run] | check [--force] [--dry-run]"
+         " | scan [--days N]   (root)")
+
+
+def main(argv):
+    args = argv[1:]
+    if os.geteuid() != 0 or not args:
+        print(USAGE, file=sys.stderr)
+        return 2
+    cmd, rest = args[0], args[1:]
+    dry = "--dry-run" in rest
+    rest = [a for a in rest if a != "--dry-run"]
+    if cmd == "scan" and (not rest or (rest[0] == "--days" and len(rest) == 2)):
+        try:
+            days = float(rest[1]) if rest else 7.0
+        except ValueError:
+            print(USAGE, file=sys.stderr)
+            return 2
+        now = time.time()
+        print(json.dumps(count(now - days * 86400, now)))
+        return 0
+    if cmd == "daily" and not rest:
+        return daily((datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d"), dry)
+    if cmd == "daily" and rest[0] == "--day" and len(rest) == 2:
+        return daily(rest[1], dry)
+    if cmd == "check" and rest in ([], ["--force"]):
+        return check(force=bool(rest), dry=dry)
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

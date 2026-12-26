@@ -1,0 +1,94 @@
+#!/opt/aiza/venv/bin/python3
+"""Administrative receipt daemon. No network listeners; explicit initialization."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import sys
+
+lib = Path(__file__).resolve().parent.parent / 'lib'
+if not (lib / 'aiza_gate_receipt.py').exists():
+    lib = Path('/opt/aiza/lib')
+sys.path.insert(0, str(lib))
+from aiza_gate_receipt import config
+from aiza_gate_receipt_store import Store
+from aiza_gate_receipt_server import serve
+
+
+def checked_json(name):
+    # Only the two fixed administrator files below ever use this reader.
+    fd = os.open('/', os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        for component in ('etc', 'aiza'):
+            child = os.open(component, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            st = os.fstat(fd)
+            if st.st_uid or st.st_mode & 0o022:
+                raise ValueError('unsafe configuration directory')
+        raw = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(raw, 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_nlink != 1
+                or stat.S_IMODE(st.st_mode) not in (0o600, 0o640, 0o644)):
+            raise ValueError('unsafe configuration file')
+        data = stream.read(65537)
+        if len(data) > 65536:
+            raise ValueError('oversize configuration')
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError('duplicate configuration key')
+            return dict(pairs)
+        return json.loads(data, object_pairs_hook=unique)
+
+
+def offline_config():
+    try:
+        normal = checked_json('gate-receipt.json')
+    except FileNotFoundError:
+        normal = {'enabled': False}
+    if normal.get('enabled') is not False:
+        raise ValueError('disable normal service first')
+    c = checked_json('gate-receipt-admin.json')
+    if ('enabled' in c or c.get('administrative_only') is not True
+            or type(c.get('service_uid')) is not int or not os.getuid()
+            or c['service_uid'] != os.getuid() or not isinstance(c.get('peers'), dict)):
+        raise ValueError('invalid offline configuration')
+    return c
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('command', choices=['init', 'verify', 'serve'])
+    os.umask(0o077)
+    p.add_argument('--offline', action='store_true')
+    args = p.parse_args()
+    if args.offline and args.command == 'serve':
+        p.error('offline configuration is never a listener')
+    c = offline_config() if args.command == 'init' or args.offline else config()
+    if c is None or c['service_uid'] != os.getuid():
+        raise ValueError('service not enabled for this UID')
+    store = Store('/var/lib/aiza-gate-receipt', c)
+    if args.command == 'init':
+        store.initialize()
+        return
+    with store.lock(create=False), store.db(readonly=True) as db:
+        store.check_key()
+        head = store.check(db)
+    if args.command == 'verify':
+        print(json.dumps({'verified': True, 'head': head, 'scope': 'administrative receipt, not consent'}))
+        return
+    # RuntimeDirectory is dedicated, not writable by clients. Never remove an existing socket.
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(c['socket'])
+        os.chmod(c['socket'], 0o666)  # registered host UIDs only, checked with SO_PEERCRED
+        listener.listen(16)
+        serve(listener, store, c)
+
+
+if __name__ == '__main__':
+    main()

@@ -54,6 +54,42 @@ systemctl list-units 'aiza-backend@*.service' --all --no-legend --plain \
         if [ -n "$real_home" ] && { compgen -G "${real_home}/sandhome/.aiza/*/busy" || compgen -G "${real_home}/.aiza-state/sessions/*/busy"; } >/dev/null 2>&1; then
           continue  # a headless claude turn is still in flight -- leave it be
         fi
+        # What this backend still has to do later keeps it too (2026-12-04,
+        # #16 of the consistency list): a 寝かせ whose date is still to come
+        # (its date wakes the session or pushes, from here), talkto kept for
+        # a card, a root or ssh session still running (their watchers are
+        # here). Only reads the user's JSON (python3 -I, nothing imported
+        # from there).
+        if [ -n "$real_home" ] && python3 -I - "$real_home" <<'PY'
+import glob, json, sys
+h = sys.argv[1]
+def load(p):
+    try:
+        with open(p) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+held = load(h + "/.aiza-state/talkto_held.json")
+if isinstance(held, dict) and any(held.values()):
+    sys.exit(0)
+# reports kept for an idle 担当 (the deployment notes): they go in from here
+held = load(h + "/.aiza-state/reports_held.json")
+if isinstance(held, dict) and any(held.values()):
+    sys.exit(0)
+for d in glob.glob(h + "/.aiza-state/sessions/*") + glob.glob(h + "/sandhome/.aiza/*") + glob.glob(h + "/mailbox/.aiza/*"):
+    t = load(d + "/task.json")
+    if isinstance(t, dict) and t.get("state") == "snooze" and not t.get("fired"):
+        sys.exit(0)
+    m = load(d + "/meta.json")
+    if isinstance(m, dict) and not m.get("stopped") and not m.get("archived"):
+        loc = str(m.get("tmux_location") or "")
+        if loc == "root" or loc.startswith("ssh:"):
+            sys.exit(0)
+sys.exit(1)
+PY
+        then
+          continue
+        fi
         # Not `is-active --quiet && stop`: for an already stopped instance
         # is-active exits 3, and as the loop body's last command that status
         # would trip `set -e` and abandon every later user in the list. Same

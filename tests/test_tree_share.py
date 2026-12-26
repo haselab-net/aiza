@@ -86,7 +86,7 @@ class TakeTest(unittest.TestCase):
         B.archive_session = lambda sid, flag: self.archived.append((sid, flag))
         B.stop_session = lambda sid: None
         B.session_ref_from_session = lambda sid, req: ("ok", "目的: 解析")
-        B.share_session = lambda sid, user, mode="write": self.shared.append((sid, user, mode))
+        B.share_session = lambda sid, user, mode="write", notify=True: self.shared.append((sid, user, mode))
         B.send_push_notification = lambda sid, text: None
         B.append_event = lambda sid, ev: None
         B.send_message = lambda sid, text, **kw: self.sent.append((sid, text))
@@ -106,7 +106,7 @@ class TakeTest(unittest.TestCase):
             if th is not threading.current_thread() and th.daemon:
                 th.join(timeout=1)
         self.assertEqual(r["session"], "dddddddddd01")
-        self.assertEqual(self.made, [("claude-tui", "解析")])
+        self.assertEqual(self.made, [("claude-chat", "解析")])
         self.assertIn({"op": "take", "id": "n000000000001", "session": "dddddddddd01"}, self.calls)
         self.assertTrue(any("alice/aaaaaaaaaa01" in t and "目的: 解析" in t for _, t in self.sent))
 
@@ -119,7 +119,7 @@ class TakeTest(unittest.TestCase):
         for th in threading.enumerate():
             if th is not threading.current_thread() and th.daemon:
                 th.join(timeout=1)
-        self.assertEqual(made, [("codex-tui", "引き取りの名前", {"cwd": "proj", "skip_permissions": False})])
+        self.assertEqual(made, [("codex-chat", "引き取りの名前", {"cwd": "proj", "skip_permissions": False})])
 
     def test_untake_archives_the_new_session(self):
         self.nodes[0].update(links={"session": "dddddddddd01"}, taken={"by": self.me, "state": "taken"})
@@ -127,14 +127,31 @@ class TakeTest(unittest.TestCase):
         B.tree_untake("n000000000001")
         self.assertEqual(self.archived, [("dddddddddd01", True)])
 
-    def test_join_write_only_for_tree_readers(self):
-        self.nodes[0].update(owner=self.me, session_owner=self.me)
-        B.load_meta = lambda sid: {"id": sid, "preset": "claude-tui"}
-        B.tree_join_write("aaaaaaaaaa01", "bob")
-        self.assertEqual(self.shared, [("aaaaaaaaaa01", "bob", "write")])
-        B.load_meta = lambda sid: {"id": sid, "preset": "root-shell"}
-        with self.assertRaises(LookupError):
-            B.tree_join_write("aaaaaaaaaa01", "bob")
+    def test_untake_archives_even_when_it_cannot_stop(self):
+        # #18: a host/root one with the window closed is archived all the same
+        self.nodes[0].update(links={"session": "dddddddddd01"}, taken={"by": self.me, "state": "taken"})
+        B.load_meta = lambda sid: {"id": sid}
+        def refuse(sid):
+            raise B.UnlockRequired("closed", tier="host")
+        B.stop_session = refuse
+        B.tree_untake("n000000000001")
+        self.assertEqual(self.archived, [("dddddddddd01", True)])
+
+    def test_a_failed_take_stops_and_archives(self):
+        # #19: the new session is not left running
+        stopped = []
+        B.stop_session = lambda sid: stopped.append(sid)
+        tree = B.tree_call
+        B.tree_call = lambda req: (_ for _ in ()).throw(ValueError("taken")) if req["op"] == "take" else tree(req)
+        with self.assertRaises(ValueError):
+            B.tree_take("n000000000001")
+        self.assertEqual((stopped, self.archived), (["dddddddddd01"], [("dddddddddd01", True)]))
+
+    def test_no_joining_as_a_co_worker_from_the_tree(self):
+        # 2026-12-08, the user's decision
+        self.assertFalse(hasattr(B, "tree_join_write"))
+        self.assertFalse(B._shared_post_path_allowed(["sessions", "aaaaaaaaaa01", "join"]))
+        self.assertTrue(B._shared_post_path_allowed(["sessions", "aaaaaaaaaa01", "messages"]))
 
     def test_previous_holder_is_told_once(self):
         self.taken = [{"id": "n000000000001", "title": "解析",

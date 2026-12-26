@@ -77,6 +77,14 @@ class TreeFoldersTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             B.apply_folder_ops([{"op": "tree_root", "node": "x", "folder": "fpc"}])
 
+    def test_moved_to_the_top_is_remembered(self):
+        # 2026-12-08: another's tree moved to the top stays there (folders' tree_top), and leaves it on a folder
+        self.assertNotIn("tree_top", B.load_folders())
+        B.apply_folder_ops([{"op": "tree_root", "node": "n000000000001", "folder": ""}])
+        self.assertEqual(B.load_folders()["tree_top"], ["n000000000001"])
+        B.apply_folder_ops([{"op": "tree_root", "node": "n000000000001", "folder": "fpc"}])
+        self.assertNotIn("tree_top", B.load_folders())
+
     def test_chosen_archived_folder_holds_a_finished_tree(self):
         # A finished tree dragged onto an archived folder (the deployment notes, 2026-11-26): chosen, so it holds;
         # a guess never lands in an archived folder.

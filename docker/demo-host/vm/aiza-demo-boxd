@@ -43,7 +43,8 @@ def ensure_box(n):
             "-e", f"HOME={home}", "-e", f"USER={user}", "-e", "LANG=C.UTF-8",
             "-e", "ANTHROPIC_BASE_URL=http://10.77.0.1:3128/anthropic",
             "-e", f"ANTHROPIC_API_KEY={KEYS[user]}",
-            "-e", "HTTPS_PROXY=http://10.77.0.1:3128", "-e", "https_proxy=http://10.77.0.1:3128",
+            # The seat names itself to the relay's tunnels (their record: room, seat, host)
+            "-e", f"HTTPS_PROXY=http://seat:{KEYS[user]}@10.77.0.1:3128", "-e", f"https_proxy=http://seat:{KEYS[user]}@10.77.0.1:3128",
             "-e", "NO_PROXY=10.77.0.1", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
             # Sonnet for the demo (the user, 2026-11-27); the relay lets only these two through
             "-e", "ANTHROPIC_MODEL=claude-sonnet-5-5", "-e", "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5",

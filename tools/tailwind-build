@@ -1,0 +1,27 @@
+#!/bin/sh
+# tailwind-build -- build static/tw.css (with the classes used in static/) and put the result into
+# static/style.css between its "tailwind:begin" and "tailwind:end" lines (the gateway serves style.css
+# only; the rest of the file stays as written by hand). Commit both. --check: only say whether the block
+# is what tw.css and the page's files make now (exit 1 if not). The CLI: tools/tailwind-get.
+set -eu
+cd "$(dirname "$0")/.."
+BIN=$(sh tools/tailwind-get)
+out=$(mktemp); trap 'rm -f "$out"' EXIT
+"$BIN" -i static/tw.css -o "$out" --minify 2>"$out.err" || { grep -iv "^\s*$" "$out.err" >&2; rm -f "$out.err"; exit 1; }; rm -f "$out.err"
+python3 - "$out" "${1:-}" <<'PY'
+import sys
+built = open(sys.argv[1], encoding="utf-8").read().strip()
+path = "static/style.css"
+s = open(path, encoding="utf-8").read()
+B, E = "/* tailwind:begin -- made by tools/tailwind-build from tw.css; do not edit */\n", "\n/* tailwind:end */\n"
+i, j = s.find(B), s.find(E)
+if i < 0 or j < i:
+    sys.exit("tailwind-build: no tailwind:begin/end block in static/style.css")
+new = s[:i + len(B)] + built + s[j:]
+if sys.argv[2] == "--check":
+    if new != s:
+        sys.exit("tailwind-build: static/style.css's Tailwind block is not what tw.css and the page make now: run tools/tailwind-build and commit")
+    sys.exit(0)
+if new != s:
+    open(path, "w", encoding="utf-8").write(new)
+PY

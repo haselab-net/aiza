@@ -7,10 +7,20 @@
 #
 #   sandbox [--stdin] [--claude] [--fg] exec -- CMD...   run CMD here
 #   sandbox ip [--box NAME]                              print 127.0.0.1
+#   sandbox [--claude] [--aiza-session ID] [--workdir D] [--resume C|--session-id C] box NAME DIR
+#       the Email box (the 新着まとめ's, /etc/aiza/mailbox.json): here too this same
+#       container, as this user with HOME=DIR (as the real box mounts it); bash, or
+#       Claude Code with --claude; AIZA_OUTBOX/AIZA_TALKTO for that session's directory
 # Anything else is not supported by the demo and fails.
+claude=0 sess="" workdir="" resume="" convid=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --stdin|--claude|--fg|-r|--root) shift ;;
+    --stdin|--fg|-r|--root) shift ;;
+    --claude) claude=1; shift ;;
+    --aiza-session) sess=${2:-}; shift 2 ;;
+    --workdir) workdir=${2:-}; shift 2 ;;
+    --resume) resume=${2:-}; shift 2 ;;
+    --session-id) convid=${2:-}; shift 2 ;;
     *) break ;;
   esac
 done
@@ -32,6 +42,30 @@ case "$cmd" in
     ;;
   ip)
     echo 127.0.0.1
+    ;;
+  box)
+    dir=$(realpath -m -- "${2:-/}")
+    case "$dir" in
+      "$(realpath -- "$HOME")"/?*) ;;
+      *) echo "sandbox box: DIR must be under your home" >&2; exit 2 ;;
+    esac
+    [ -n "$workdir" ] && workdir=$(realpath -m -- "$workdir")
+    case "$sess" in *[!0-9a-f]*) echo "sandbox box: bad --aiza-session" >&2; exit 2 ;; esac
+    mkdir -p "$dir"
+    export HOME="$dir" DIGEST_HOST=127.0.0.1 DIGEST_NOTIFY_URL="http://127.0.0.1:$((23000 + $(id -u) - 1000))/notify"
+    if [ -n "$sess" ]; then
+      export AIZA_OUTBOX="$dir/.aiza/$sess/outbox" AIZA_TALKTO="$dir/.aiza/$sess/talkto_out.jsonl"
+    fi
+    export TMUX_TMPDIR="/tmp/aiza-box-$(id -u)"
+    mkdir -p -m 700 "$TMUX_TMPDIR"
+    case "${workdir:-$dir}" in "$dir"|"$dir"/*) cd "${workdir:-$dir}" ;; *) echo "sandbox box: --workdir outside DIR" >&2; exit 2 ;; esac
+    if [ "$claude" = 1 ]; then
+      set -- claude --dangerously-skip-permissions
+      [ -n "$resume" ] && set -- "$@" --resume "$resume"
+      [ -n "$convid" ] && set -- "$@" --session-id "$convid"
+      exec "$@"
+    fi
+    exec bash
     ;;
   *)
     echo "sandbox: '$cmd' is not available in the aiza Docker demo" >&2

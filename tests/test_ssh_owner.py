@@ -44,7 +44,7 @@ class SshOwnerTest(unittest.TestCase):
             "ssh_reachable": lambda machine, wait=True: True,
             "tmux_query": tmux_query,
             "tmux_exec": tmux_exec,
-            "list_tmux_sessions": lambda: [],
+            "list_tmux_sessions": lambda *a, **k: [],
             "list_host_tmux_sessions": lambda: [],
             "live_tmux_names": lambda location: set(remote),
             "ensure_watcher": lambda sid: None,
@@ -58,7 +58,8 @@ class SshOwnerTest(unittest.TestCase):
         for n, v in stubs.items():
             setattr(B, n, v)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -86,7 +87,9 @@ class SshOwnerTest(unittest.TestCase):
         self.assertEqual(meta["remote_owner"], "alice")
         self.assertFalse([a for _, a in self.execs if a[:1] == ["resize-window"]])
         sid = meta["id"]
-        for action, body in (("messages", {"text": "x"}), ("keys", {"key": "Enter"}), ("resize", {"cols": 80})):
+        # every way of writing (SESSION_WRITE_PARTS, R1 of aiza-verbs B, 2026-12-05): attach, redact and rename too
+        for action, body in (("messages", {"text": "x"}), ("keys", {"key": "Enter"}), ("resize", {"cols": 80}),
+                             ("rename", {"label": "y"}), ("redact", {"seq": 1}), ("attach", {})):
             self.assertEqual(self.post(f"/sessions/{sid}/{action}", body), 403, action)
         B.stop_session(sid)
         self.assertFalse([a for _, a in self.execs if a[:1] == ["kill-session"]])

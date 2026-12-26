@@ -38,12 +38,12 @@ class LinkForeverTest(unittest.TestCase):
         self.assertIn("自動では切りません", self.events[0][1]["text"])
         timed = B.create_link("aaaaaaaaaaa3", "aaaaaaaaaaa4", 60)
         links = json.loads(B.LINKS_PATH.read_text())
-        links[timed["id"]]["expires_ts"] = time.time() - 1
+        links["pairs"][B._pkey("aaaaaaaaaaa3", "aaaaaaaaaaa4")]["expires_ts"] = time.time() - 1
         B.LINKS_PATH.write_text(json.dumps(links))
         B.expire_links()
         left = B.list_links()
         self.assertEqual([x["id"] for x in left], [rec["id"]])
-        self.assertFalse(B._link_expired(left[0], time.time() + 10 * 365 * 86400))
+        self.assertEqual(len(B._load_links(time.time() + 10 * 365 * 86400)), 1)
 
 
 if __name__ == "__main__":

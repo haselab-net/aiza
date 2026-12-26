@@ -7,8 +7,7 @@ Run through sudo by an aiza user's own backend (/etc/sudoers.d/aiza, no
 arguments allowed). Any aiza user (`sandboxusers`) may see everyone's
 logins; root's own logins only someone whose root window is open right now
 (aiza-unlockd's status says a root-tier passkey window is open,
-the deployment notes) -- 2026-11-05, the user: "一覧はルート以外にも
-見えてよいです。ルートのログイン情報だけは、ルート以外には見せません".
+the deployment notes) -- 2026-11-05, the user.
 The check that matters is here, in the privileged program, never in its
 caller, judged from $SUDO_USER, which sudo sets and the caller cannot choose.
 
@@ -17,6 +16,10 @@ account's e-mail, organisation and plan, never a token or key.
 Each file is opened one path component at a time without following
 symlinks and must belong to that user, so a user cannot point these reads
 at a file of someone else's (or root's).
+What one user's files hold must not stop the others' rows: opening never waits
+(a FIFO, a lease), anything but a JSON object of a sane size and depth is
+refused, only short plain text is passed on, and a failure is that login's own:
+{"logged_in": false, "unreadable": true}, with no reason, path or content.
 
 Scopes per user (where each preset's tool keeps its login):
   sandbox  ~/sandhome   (Claude/Codex/Shell in devbox-<user>)
@@ -28,6 +31,7 @@ ssh:<machine> logins live on those machines and are not read here.
 Output: JSON on stdout. Exit 3: the caller is not an aiza user.
 """
 import base64
+import errno
 import grp
 import json
 import os
@@ -35,85 +39,121 @@ import pwd
 import stat
 import socket
 import sys
+import unicodedata
 
 USERS_GROUP = "sandboxusers"
 MAX_BYTES = 4 * 1024 * 1024
+MAX_TEXT = 200
+UNREADABLE = {"logged_in": False, "unreadable": True}
 
 
-def read_json(home, uid, rel):
-    """The JSON at home/rel, or None. Every component below home is opened
-    with O_NOFOLLOW and must be owned by uid."""
+def read_json(home, uid, rel, bad=None):
+    """The JSON object at home/rel, or None. Every component below home is
+    opened with O_NOFOLLOW and must be owned by uid. A file that is there and
+    is not one of these is noted in bad (a list); one that is not there is not."""
+    fd = None
     try:
         fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
         parts = rel.split("/")
         for i, part in enumerate(parts):
             last = i == len(parts) - 1
-            flags = os.O_RDONLY | os.O_NOFOLLOW | (0 if last else os.O_DIRECTORY)
-            try:
-                nfd = os.open(part, flags, dir_fd=fd)
-            except OSError:
-                return None
+            # O_NONBLOCK: a FIFO or a leased file must not hold the open
+            flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if last else os.O_DIRECTORY)
+            nfd = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = nfd
             st = os.fstat(fd)
             if st.st_uid != uid:
-                return None
-            if last:
-                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
-                    return None
-                with os.fdopen(fd, "rb") as f:
-                    fd = None
-                    return json.loads(f.read())
-    except (OSError, ValueError):
+                raise ValueError
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+            raise ValueError
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            raw = f.read(MAX_BYTES + 1)       # it may have grown since
+        if len(raw) > MAX_BYTES:
+            raise ValueError
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (OSError, ValueError, RecursionError) as e:
+        if bad is not None and getattr(e, "errno", None) != errno.ENOENT:
+            bad.append(rel)
         return None
     finally:
         if fd is not None:
             os.close(fd)
 
 
+def own_folder(path):
+    """A folder there, itself: a link would tell whether what only root can see is."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def text(v):
+    """A short plain line, or None: what the user's own file says is shown to
+    everyone (no control, format or broken characters)."""
+    if not isinstance(v, str):
+        return None
+    return "".join(c for c in v[:MAX_TEXT] if not unicodedata.category(c).startswith("C")).strip() or None
+
+
+def login_of(read, home, uid, base):
+    """read(...) (claude_login / codex_login), any failure of it that login's own."""
+    try:
+        return read(home, uid, base)
+    except Exception:  # noqa: BLE001 -- one person's file never takes the list away from everyone
+        return dict(UNREADABLE)
+
+
 def claude_login(home, uid, base):
     prefix = f"{base}/" if base else ""
-    cfg = read_json(home, uid, f"{prefix}.claude.json") or {}
-    cred = read_json(home, uid, f"{prefix}.claude/.credentials.json") or {}
-    oauth = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
-    account = cfg.get("oauthAccount") if isinstance(cfg, dict) else None
+    bad = []
+    cfg = read_json(home, uid, f"{prefix}.claude.json", bad) or {}
+    cred = read_json(home, uid, f"{prefix}.claude/.credentials.json", bad) or {}
+    oauth = cred.get("claudeAiOauth")
+    account = cfg.get("oauthAccount")
     out = {"logged_in": False}
     if isinstance(oauth, dict) and (oauth.get("refreshToken") or oauth.get("accessToken")):
         out["logged_in"] = True
         out["method"] = "Claude account"
-        out["plan"] = oauth.get("subscriptionType") or None
-    elif isinstance(cfg, dict) and cfg.get("primaryApiKey"):
+        out["plan"] = text(oauth.get("subscriptionType"))
+    elif cfg.get("primaryApiKey"):
         out["logged_in"] = True
         out["method"] = "API key"
+    elif bad:
+        return dict(UNREADABLE)
     if out["logged_in"] and isinstance(account, dict):
-        out["email"] = account.get("emailAddress") or None
-        out["org"] = account.get("organizationName") or None
+        out["email"] = text(account.get("emailAddress"))
+        out["org"] = text(account.get("organizationName"))
     return out
 
 
 def _jwt_payload(token):
     try:
         part = token.split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-    except (AttributeError, IndexError, ValueError):
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (AttributeError, IndexError, ValueError, RecursionError):
         return {}
+    return claims if isinstance(claims, dict) else {}
 
 
 def codex_login(home, uid, base):
     prefix = f"{base}/" if base else ""
-    auth = read_json(home, uid, f"{prefix}.codex/auth.json")
+    bad = []
+    auth = read_json(home, uid, f"{prefix}.codex/auth.json", bad)
     out = {"logged_in": False}
-    if not isinstance(auth, dict):
-        return out
+    if auth is None:
+        return dict(UNREADABLE) if bad else out
     tokens = auth.get("tokens")
     if isinstance(tokens, dict) and (tokens.get("refresh_token") or tokens.get("access_token")):
         claims = _jwt_payload(tokens.get("id_token") or "")
         info = claims.get("https://api.openai.com/auth") or {}
-        out.update(logged_in=True, method="ChatGPT", email=claims.get("email") or None,
-                   plan=(info.get("chatgpt_plan_type") if isinstance(info, dict) else None) or None)
+        out.update(logged_in=True, method="ChatGPT", email=text(claims.get("email")),
+                   plan=text(info.get("chatgpt_plan_type")) if isinstance(info, dict) else None)
     elif auth.get("OPENAI_API_KEY"):
         out.update(logged_in=True, method="API key")
     return out
@@ -127,7 +167,7 @@ def root_window_open(user):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(5)
             s.connect("/run/aiza-unlockd.sock")
-            s.sendall((json.dumps({"verb": "status", "user": user}) + "\n").encode())
+            s.sendall((json.dumps({"verb": "status", "user": user, "tier": "root"}) + "\n").encode())
             buf = b""
             while not buf.endswith(b"\n"):
                 chunk = s.recv(65536)
@@ -165,16 +205,16 @@ def main():
             continue
         home, uid = pw.pw_dir, pw.pw_uid
         scopes = {
-            "sandbox": {"claude": claude_login(home, uid, "sandhome"), "codex": codex_login(home, uid, "sandhome")},
-            "host": {"claude": claude_login(home, uid, ""), "codex": codex_login(home, uid, "")},
+            "sandbox": {"claude": login_of(claude_login, home, uid, "sandhome"), "codex": login_of(codex_login, home, uid, "sandhome")},
+            "host": {"claude": login_of(claude_login, home, uid, ""), "codex": login_of(codex_login, home, uid, "")},
         }
-        if os.path.isdir(os.path.join(home, "mailbox")):
-            scopes["email"] = {"claude": claude_login(home, uid, "mailbox")}
+        if own_folder(os.path.join(home, "mailbox")):
+            scopes["email"] = {"claude": login_of(claude_login, home, uid, "mailbox")}
         users.append({"user": name, "scopes": scopes})
     root = None
     if root_window_open(caller):
-        root = {"user": "root", "scopes": {"root": {"claude": claude_login("/root", 0, ""),
-                                                    "codex": codex_login("/root", 0, "")}}}
+        root = {"user": "root", "scopes": {"root": {"claude": login_of(claude_login, "/root", 0, ""),
+                                                    "codex": login_of(codex_login, "/root", 0, "")}}}
     json.dump({"users": users, "root": root}, sys.stdout, ensure_ascii=False)
     return 0
 

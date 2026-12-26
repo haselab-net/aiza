@@ -118,7 +118,10 @@ class StubContractTest(unittest.TestCase):
             if m.get("alive"):
                 alive[m.get("tmux_location", "container")].add(m["id"])
         self.stand_in = stand_in
-        links = {"L1": {"members": ["aaaaaaaaaa00", "aaaaaaaaaa01"], "expires_ts": H.T0 + 3600, "created_ts": H.T0}}
+        # the groups' view _load_links gives (pairs, 2026-12-10): built from the record as the backend keeps it
+        pair = {"a": "aaaaaaaaaa00", "b": "aaaaaaaaaa01", "created_ts": H.T0, "expires_ts": H.T0 + 3600, "made": "page"}
+        links = {"Laaaaaaaaaa00": {"members": ["aaaaaaaaaa00", "aaaaaaaaaa01"], "pairs": {"aaaaaaaaaa00|aaaaaaaaaa01": pair},
+                                   "expires_ts": H.T0 + 3600, "created_ts": H.T0, "unprimed": [], "untold": []}}
         # the work tree store, asked in process as user "u"
         self.tree_dir = root / "tree"
         self.tree_dir.mkdir()
@@ -144,7 +147,7 @@ class StubContractTest(unittest.TestCase):
         stubs = {
             "session_roots": lambda: [self.root],
             "_unlockd_call": lambda verb, **kw: {"ok": True, "unlocked": False},
-            "list_tmux_sessions": lambda: sorted(alive["container"]) + ["work"],
+            "list_tmux_sessions": lambda *a, **k: sorted(alive["container"]) + ["work"],
             "list_host_tmux_sessions": lambda: sorted(alive["host"]),
             "list_root_tmux_sessions": lambda: [],
             "ensure_watcher": lambda sid: None,
@@ -170,7 +173,8 @@ class StubContractTest(unittest.TestCase):
         for k, v in stubs.items():
             setattr(B, k, v)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -201,7 +205,7 @@ class StubContractTest(unittest.TestCase):
         board = self.get("/board")
         g.compare("/board", [H.BOARD], [board])
         g.compare("board entry", H.BOARD["entries"], board["entries"])
-        g.compare("/tree/week", [H.GETS["/tree/week"]], [self.get("/tree/week")])
+        g.compare("/tree/week", [H.GETS["/tree/week"]], [self.get("/tree/week?flow=1")])
         g.compare("/handoffs", [H.GETS["/handoffs"]], [self.get("/handoffs")])
         g.compare("/config", [H.GETS["/config"]], [self.get("/config")])
         g.compare("/codex-auth place", [H.NO_CODEX], [B._codex_status_result(1, "Not logged in", "")])

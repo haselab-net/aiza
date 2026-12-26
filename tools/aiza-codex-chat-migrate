@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Convert the selected backend user's existing screen-mode Codex sessions."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import socket
+
+
+SESSION_ID = re.compile(r"[a-f0-9]{8,32}")
+USER_NAME = re.compile(r"[a-z_][a-z0-9_-]*")
+KEY_PATH = Path("/root/.aiza-root-cli-key")
+RESULTS = {"switched": "切り替えた", "skipped": "飛ばした", "failed": "失敗"}
+
+
+class BackendConnection(http.client.HTTPConnection):
+    def __init__(self, user):
+        super().__init__("localhost", timeout=180)
+        self.path = f"/run/aiza-backend/{user}-backend.sock"
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def request(user, key, body):
+    conn = BackendConnection(user)
+    try:
+        conn.request("POST", "/codex-chat-migration", body=json.dumps(body),
+                     headers={"Content-Type": "application/json", "X-Aiza-Root-Cli": key})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise RuntimeError("backend refused migration")
+        return json.load(response)
+    finally:
+        conn.close()
+
+
+def candidates(user, key):
+    response = request(user, key, {"dry_run": True})
+    ids = response.get("ids") if isinstance(response, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(sid, str) and SESSION_ID.fullmatch(sid) for sid in ids):
+        raise ValueError("invalid candidate list")
+    return sorted(set(ids))
+
+
+def print_ids(label, ids):
+    print(f"{label} {len(ids)}")
+    for sid in ids:
+        print(sid)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="画面付き Codex を同じ利用者の会話だけに切り替える")
+    parser.add_argument("--user", required=True, help="対象の Unix 利用者")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="対象の件数と ID を表示")
+    mode.add_argument("--id", metavar="ID", help="1件だけ切り替える")
+    mode.add_argument("--all", action="store_true", help="対象の全件を切り替える")
+    args = parser.parse_args()
+    if not USER_NAME.fullmatch(args.user):
+        parser.error("利用者の指定が不正です")
+    if args.id is not None and not SESSION_ID.fullmatch(args.id):
+        parser.error("ID の指定が不正です")
+    if os.geteuid() != 0:
+        parser.error("root の管理用コマンドです")
+    try:
+        pwd.getpwnam(args.user)
+        key = KEY_PATH.read_text().strip()
+        ids = [args.id] if args.id else candidates(args.user, key)
+    except (OSError, KeyError, ValueError, RuntimeError, http.client.HTTPException):
+        print_ids("失敗", [args.id] if args.id else [])
+        return 1
+    if args.dry_run:
+        print_ids("対象", ids)
+        return 0
+    results = {result: [] for result in RESULTS}
+    for sid in ids:
+        try:
+            reply = request(args.user, key, {"id": sid})
+            result = reply.get("result") if isinstance(reply, dict) else None
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+            result = "failed"
+        if not isinstance(result, str) or result not in RESULTS:
+            result = "failed"
+        results[result].append(sid)
+    for result, label in RESULTS.items():
+        print_ids(label, results[result])
+    return int(bool(results["failed"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

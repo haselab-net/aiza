@@ -1,5 +1,5 @@
 """the deployment notes: which page is shown is changed only by
-showPage() and read only from currentPage. Anything else touching the
+showPage() and rendered by syncDrawer(). Anything else touching the
 pages' display -- the cause of the settings page staying on screen with
 the machine menu saying this host (2026-11-23) -- fails here.
 
@@ -21,11 +21,11 @@ def body(text, name):
 
 
 class PageStateLintTest(unittest.TestCase):
-    def test_only_show_page_and_check_page(self):
+    def test_only_sync_drawer_and_check_page(self):
         stray = []
         found = 0
         for name, src in sources().items():
-            allowed = [body(src, "showPage"), body(src, "checkPage")]
+            allowed = [body(src, "syncDrawer"), body(src, "checkPage")]
             found += sum(1 for a, _ in allowed if a >= 0)
             for m in PAGE_STYLE.finditer(src):
                 if any(a <= m.start() <= b for a, b in allowed):
@@ -35,7 +35,7 @@ class PageStateLintTest(unittest.TestCase):
                 if text.startswith("//"):
                     continue
                 stray.append(f"{name}:{line}: {text[:100]}")
-        self.assertEqual(found, 2, "showPage and checkPage, once each")
+        self.assertEqual(found, 2, "syncDrawer and checkPage, once each")
         self.assertEqual(stray, [], "use showPage()/currentPage instead")
 
 

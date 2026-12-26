@@ -276,9 +276,13 @@ this in production.
 """
 
 import base64
+import contextlib
+import fcntl
+import hmac
 import json
 import os
 import pwd
+import re
 import secrets
 import socket
 import stat
@@ -291,6 +295,11 @@ import time
 import urllib.request
 from base64 import b64decode
 from pathlib import Path
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import codex_root_display_store as _codex_root_display_store
+from aiza_unlock_generation import valid_unlock_generation
 
 from cryptography import x509
 from fido2.attestation.base import verify_x509_chain
@@ -337,8 +346,7 @@ def _load_webauthn_config():
     missing = [k for k in ("rp_id", "rp_name", "origin") if not cfg.get(k)]
     if missing:
         sys.exit(f"{WEBAUTHN_CONFIG_PATH}: missing required key(s): {', '.join(missing)}")
-    # What a root-tier credential must be (2026-11-04, "ハードウェアの鍵と
-    # ソフトウェアのを区別できない？"): "any" (as before), "device_bound"
+    # What a root-tier credential must be (2026-11-04): "any" (as before), "device_bound"
     # (WebAuthn BE flag clear: not synced to a vendor account), or
     # "attested_hardware" (device-bound AND its registration carried an
     # attestation that chains to the FIDO Metadata Service and whose
@@ -439,27 +447,58 @@ _fido_server = Fido2Server(
 _lock = threading.RLock()
 _reg_tokens = {}  # token -> {"user": str, "expires_at": float, "used": bool}
 _reg_states = {}  # token -> fido2 internal state dict, from register_begin()
-_assert_states = {}  # user -> (fido2 internal state dict, expires_at float)
-_unlocks = {}  # user -> (unlocked_at, expires_at, tier) tuple; presence = unlocked.
-# Per-browser windows (2026-10-09, the deployment notes: ユーザー依頼「鍵をあけた
-# ブラウザ経由でしかアクセスできないように」): user -> {unlock_key: unlocked_at}.
-# aiza-backend passes the `unlock_key` aiza-gateway derived from the caller's
-# login. A request that carries one is unlocked only if that key itself did
-# the passkey ceremony within the user's current window (and within
-# UNLOCK_ABSOLUTE_MAX of doing so) -- another login of the same user, e.g.
-# someone holding the Google account, gets "not unlocked" even while the
-# owner's window is open. A request without the field (the CLI, the
-# backend's own background threads) sees the user's window as before.
-# Reset whenever a ceremony finds no open window, so keys never outlive the
-# window they joined.
-_unlock_keys = {}
-# `tier` ("host" or "root") is fixed at verb_finish_assertion time to the
-# tier of the credential that opened the window and `touch` never changes
-# it -- see the module docstring's "TWO-TIER CREDENTIALS AND WINDOWS"
-# section. Indices 0/1 (unlocked_at, expires_at) keep their original
-# meaning and position so every pre-existing `entry[0]`/`entry[1]` read
-# below still means what it always did; only code that needs to know the
-# tier reads entry[2].
+_assert_states = {}  # (user, browser key) -> (state, expires_at, requested tier)
+_unlocks = {}  # user -> {browser key: UnlockWindow}; None is the CLI ceremony's key.
+
+
+class UnlockWindow(NamedTuple):
+    started_at: float
+    expires_at: float
+    tier: str
+    generation: str
+
+    def extend(self, now):
+        expires_at = min(now + UNLOCK_TTL, self.started_at + UNLOCK_ABSOLUTE_MAX)
+        return self._replace(expires_at=max(self.expires_at, expires_at))
+
+
+def _assertion_key(req):
+    if "unlock_key" not in req:
+        return None
+    key = req["unlock_key"]
+    if not isinstance(key, str) or not 0 < len(key) <= 256:
+        raise BadRequest("invalid browser unlock key")
+    return key
+
+
+def _window_for(user, req, now, tier=None):
+    """Select a live window under _lock. A generation pins even a keyless check."""
+    windows = _unlocks.get(user, {})
+    generation = req.get("generation")
+    if "generation" in req and not valid_unlock_generation(generation):
+        return None
+    if "unlock_key" in req:
+        key = req["unlock_key"]
+        candidates = (windows.get(key),) if isinstance(key, str) and key else ()
+    else:
+        # Preserve the CLI view of the most recent live assertion.
+        candidates = reversed(windows.values())
+    return next((window for window in candidates if window is not None
+                 and window.expires_at > now
+                 and (tier is None or _tier_satisfies(window.tier, tier))
+                 and (generation is None or hmac.compare_digest(window.generation, generation))), None)
+
+
+def _has_root_window(user, now):
+    return any(w.tier == "root" and w.expires_at > now for w in _unlocks.get(user, {}).values())
+
+
+def _clear_windows(user):
+    for scope in list(_assert_states):
+        if scope[0] == user:
+            del _assert_states[scope]
+    _codex_root_display_store.clear_owner(_resolve_uid(user))
+    return bool(_unlocks.pop(user, None))
 
 
 class BadRequest(Exception):
@@ -986,6 +1025,130 @@ def _stop_unit(user):
 # ---------------------------------------------------------------------------
 # Verbs
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Web registration of a host-tier passkey (2026-12-15, the user's decision via the 担当):
+# besides `aiza-passkey register` over SSH (SO_PEERCRED), a registration token for the HOST tier only may
+# be minted for the user's own backend in exactly two cases, each checked HERE, never on the backend's say:
+#   first:  the user has no passkey at all (a readable store with none, or none at all) and a first-key
+#           window is open -- one only root opens (open-first-key-window: aiza-self-signup / adm-adduser right
+#           after making the account, or an administrator), kept root 0600 on disk, closed by the first
+#           registration or its deadline;
+#   reauth: not minted here at all (監査): begin-assertion with purpose "web-registration" and its
+#           own finish-assertion hand out the one-use token in that answer, and nothing else does -- an
+#           ordinary unlock records nothing, so a stolen cookie cannot come after the owner's unlock and
+#           take a token; it would have to pass a passkey assertion itself.
+# The token is the ordinary one (single use, REG_TOKEN_TTL), its record says how it came ("via"), and
+# begin/finish-registration and the page are unchanged. The root tier stays root's alone.
+FIRST_KEY_PATH = Path("/var/lib/aiza/first-key-windows.json")
+FIRST_KEY_DEFAULT = 24 * 3600
+FIRST_KEY_MAX = 72 * 3600
+FIRST_KEY_OWNER_UID = 0       # the windows file is root's (tests: their own user)
+ASSERT_PURPOSES = (None, "web-registration")
+
+
+def _first_key_windows():
+    try:
+        st = os.stat(FIRST_KEY_PATH, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != FIRST_KEY_OWNER_UID or st.st_mode & 0o077:
+            return {}
+        with open(FIRST_KEY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {u: t for u, t in data.items() if isinstance(u, str) and type(t) in (int, float)} \
+        if isinstance(data, dict) else {}
+
+
+def _first_key_save(windows):
+    FIRST_KEY_PATH.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=str(FIRST_KEY_PATH.parent), prefix=".first-key.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(windows, f, indent=2, sort_keys=True)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, FIRST_KEY_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _creds_count_strict(user):
+    """How many credentials the user has, or None when the store exists but cannot be read (then the
+    first-key way stays shut: _load_creds would read an unreadable store as empty)."""
+    path = _cred_path(user)
+    if not path.exists():
+        return 0
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        creds = data.get("credentials") if isinstance(data, dict) else None
+        return len(creds) if isinstance(creds, list) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _first_key_open(user, now):
+    until = _first_key_windows().get(user)
+    return until is not None and now < until and _creds_count_strict(user) == 0
+
+
+def verb_open_first_key_window(uid, pid, req):
+    """Root only: let `user` register a first host passkey from the web for `hours` (default 24, at most 72)."""
+    user = _field(req, "user")
+    _resolve_uid(user)
+    if uid != 0:
+        _audit("open-first-key-window", user, "denied", reason="not-root", pid=pid)
+        raise PermissionError("root required to open a first-key window")
+    hours = req.get("hours", FIRST_KEY_DEFAULT / 3600)
+    if type(hours) not in (int, float) or not 0 < hours * 3600 <= FIRST_KEY_MAX:
+        raise BadRequest("hours must be in (0, 72]")
+    until = time.time() + hours * 3600
+    with _lock:
+        windows = _first_key_windows()
+        windows = {u: t for u, t in windows.items() if t > time.time()}
+        windows[user] = until
+        _first_key_save(windows)
+    _audit("open-first-key-window", user, "ok", until=int(until), invoked_by=_peer_sudo_user(pid) or f"uid:{uid}", pid=pid)
+    return {"ok": True, "until": int(until), "has_credentials": _creds_count_strict(user) != 0}
+
+
+def verb_web_registration_status(uid, pid, req):
+    """What the page may offer: a first key now (the window open and no passkey)."""
+    user = _field(req, "user")
+    _resolve_uid(user)
+    _require_peer_is_user_or_root(uid, user)
+    now = time.time()
+    return {"ok": True, "first_key": _first_key_open(user, now)}
+
+
+def verb_mint_web_registration_token(uid, pid, req):
+    user = _field(req, "user")
+    mode = req.get("mode")
+    _resolve_uid(user)
+    _require_peer_is_user_or_root(uid, user)
+    if mode != "first":
+        # the added key's token comes only with its own assertion (verb_finish_assertion, purpose)
+        raise BadRequest("mode must be first")
+    now = time.time()
+    with _lock:
+        ok = _first_key_open(user, now)
+        why = "first-key-window-closed-or-has-credentials"
+        if not ok:
+            _audit("mint-web-registration-token", user, "denied", reason=why, mode=mode, pid=pid)
+            return {"ok": False, "error": "web registration is not open now"}
+        token = secrets.token_urlsafe(32)
+        expires_at = now + REG_TOKEN_TTL
+        _reg_tokens[token] = {"user": user, "tier": "host", "expires_at": expires_at, "used": False,
+                              "via": "web-" + mode}
+    _audit("mint-web-registration-token", user, "ok", tier="host", via="web-" + mode, pid=pid)
+    return {"ok": True, "token": token, "tier": "host", "expires_at": int(expires_at)}
+
+
+
 def verb_mint_registration_token(uid, pid, req):
     """Required to make `aiza-passkey register <user>` work at all: the
     token it prints has to come from somewhere, and the rule "only root can
@@ -1129,7 +1292,7 @@ def verb_begin_registration(uid, pid, req):
     return {"ok": True, "options": options_dict}
 
 
-def verb_finish_registration(uid, pid, req):
+def _finish_registration(uid, pid, req):
     user = _field(req, "user")
     token = _field(req, "token")
     credential = _field(req, "credential")
@@ -1161,6 +1324,20 @@ def verb_finish_registration(uid, pid, req):
     # higher tier than mint-registration-token's own uid check already
     # decided. `rec` is guaranteed non-None here because ok_token is True.
     tier = rec["tier"]
+    via = rec.get("via")
+    if via == "web-reauth":
+        now = time.time()
+        with _lock:
+            entry = _window_for(user, {"unlock_key": rec.get("unlock_key"),
+                                       "generation": rec.get("generation")}, now, "host")
+            same = entry is not None and entry.started_at == rec.get("window_start")
+        if not same or not any(c.get("id") == rec.get("approved_by") for c in _load_creds(user)["credentials"]):
+            _audit("finish-registration", user, "denied", reason="window-or-approving-key-gone", via=via, pid=pid)
+            return {"ok": False, "error": "the unlock window or the approving passkey is no longer valid"}
+    if via == "web-first" and _creds_count_strict(user) != 0:
+        # another first key won the race: this way is for the first one only
+        _audit("finish-registration", user, "denied", reason="first-key-already-registered", pid=pid)
+        return {"ok": False, "error": "a passkey is already registered"}
 
     try:
         auth_data = _fido_server.register_complete(state, credential)
@@ -1182,55 +1359,75 @@ def verb_finish_registration(uid, pid, req):
     cred_data = auth_data.credential_data
     cred_id_str = websafe_encode(cred_data.credential_id)
     attestation = _attestation_info(credential)
-    store = _load_creds(user)
-    # Defensive de-dup in case the same credential id somehow reappears
-    # (shouldn't happen -- authenticators generate fresh ids -- but storing
-    # it twice would make _attested_list()/revoke ambiguous).
-    store["credentials"] = [c for c in store["credentials"] if c["id"] != cred_id_str]
-    store["credentials"].append(
-        {
-            "id": cred_id_str,
-            "attested_credential_data": base64.b64encode(bytes(cred_data)).decode("ascii"),
-            "aaguid": str(cred_data.aaguid),
-            "sign_count": auth_data.counter,
-            # BE (0x08), recorded at enrolment because it is the single best
-            # early warning that a credential may turn out to be unusable
-            # here. Set means backup-eligible, i.e. synced across a vendor
-            # account rather than bound to this device. Every credential that
-            # has so far enrolled cleanly and then failed every assertion
-            # with UV clear (2026-08-30) had it set. It is NOT a reliable
-            # rejection rule on its own -- a phone passkey used over the
-            # cross-device/QR flow is also backup-eligible and does perform
-            # user verification properly -- so this is surfaced in
-            # `aiza-passkey list` for a human to weigh, not enforced.
-            "backup_eligible": bool(int(auth_data.flags) & 0x08),
-            # What the authenticator said about how it can be reached
-            # (WebAuthn's getTransports(), carried in the registration
-            # response JSON). Stored so begin-registration can put it back
-            # on the excludeCredentials descriptors it hands the browser --
-            # without it, Android Chrome waits on the cross-device channel
-            # instead of prompting locally (_annotate_transports). Absent
-            # on anything enrolled before 2026-09-17; [] if the browser
-            # reported nothing usable.
-            "transports": _sanitize_transports(
-                (credential.get("response") or {}).get("transports")
-                if isinstance(credential, dict)
-                else None
-            ),
-            "created_at": _now_iso(),
-            # "host" or "root" -- see verb_mint_registration_token for who
-            # was allowed to pick this, and _credential_tier() for how a
-            # record that somehow lacked this field would be read (as
-            # "host", never "root"). Always present on a credential
-            # enrolled through this code path; only ever absent on a
-            # credential enrolled before this change.
-            "tier": tier,
-            # _attestation_info(): what the registration's attestation
-            # proved (2026-11-04). Read by _root_policy_ok.
-            "attestation": attestation,
-        }
-    )
-    _save_creds(user, store)
+    with _lock:     # 監査: read .. check .. save as one
+        store = _load_creds(user)
+        if via == "web-reauth" and (
+                _window_for(user, rec, time.time(), "host") is None
+                or not any(c.get("id") == rec.get("approved_by") for c in store["credentials"])):
+            # 前の監査の条件, again at the very save: the approving key not revoked meanwhile
+            _audit("finish-registration", user, "denied", reason="window-or-approving-key-gone", via=via, pid=pid)
+            return {"ok": False, "error": "the unlock window or the approving passkey is no longer valid"}
+        if via == "web-first" and _creds_count_strict(user) != 0:
+            # 監査: two first keys finishing together leave one
+            _audit("finish-registration", user, "denied", reason="first-key-already-registered", pid=pid)
+            return {"ok": False, "error": "a passkey is already registered"}
+        if via and via.startswith("web-") and any(c.get("id") == cred_id_str for c in store["credentials"]):
+            # 前の監査の条件: a web registration never replaces a stored credential
+            _audit("finish-registration", user, "denied", reason="duplicate-credential-id", via=via, pid=pid)
+            return {"ok": False, "error": "this passkey is already registered"}
+        # Defensive de-dup in case the same credential id somehow reappears
+        # (shouldn't happen -- authenticators generate fresh ids -- but storing
+        # it twice would make _attested_list()/revoke ambiguous).
+        store["credentials"] = [c for c in store["credentials"] if c["id"] != cred_id_str]
+        store["credentials"].append(
+            {
+                "id": cred_id_str,
+                "attested_credential_data": base64.b64encode(bytes(cred_data)).decode("ascii"),
+                "aaguid": str(cred_data.aaguid),
+                "sign_count": auth_data.counter,
+                # BE (0x08), recorded at enrolment because it is the single best
+                # early warning that a credential may turn out to be unusable
+                # here. Set means backup-eligible, i.e. synced across a vendor
+                # account rather than bound to this device. Every credential that
+                # has so far enrolled cleanly and then failed every assertion
+                # with UV clear (2026-08-30) had it set. It is NOT a reliable
+                # rejection rule on its own -- a phone passkey used over the
+                # cross-device/QR flow is also backup-eligible and does perform
+                # user verification properly -- so this is surfaced in
+                # `aiza-passkey list` for a human to weigh, not enforced.
+                "backup_eligible": bool(int(auth_data.flags) & 0x08),
+                # What the authenticator said about how it can be reached
+                # (WebAuthn's getTransports(), carried in the registration
+                # response JSON). Stored so begin-registration can put it back
+                # on the excludeCredentials descriptors it hands the browser --
+                # without it, Android Chrome waits on the cross-device channel
+                # instead of prompting locally (_annotate_transports). Absent
+                # on anything enrolled before 2026-09-17; [] if the browser
+                # reported nothing usable.
+                "transports": _sanitize_transports(
+                    (credential.get("response") or {}).get("transports")
+                    if isinstance(credential, dict)
+                    else None
+                ),
+                "created_at": _now_iso(),
+                # "host" or "root" -- see verb_mint_registration_token for who
+                # was allowed to pick this, and _credential_tier() for how a
+                # record that somehow lacked this field would be read (as
+                # "host", never "root"). Always present on a credential
+                # enrolled through this code path; only ever absent on a
+                # credential enrolled before this change.
+                "tier": tier,
+                # _attestation_info(): what the registration's attestation
+                # proved (2026-11-04). Read by _root_policy_ok.
+                "attestation": attestation,
+            }
+        )
+        _save_creds(user, store)
+        if via == "web-first":
+            with _lock:
+                windows = _first_key_windows()
+                if windows.pop(user, None) is not None:
+                    _first_key_save(windows)      # the first key closes the first-key way
     effective_tier = _credential_tier(store["credentials"][-1])
     # Record the same flags byte verb_finish_assertion logs on a UV denial,
     # so the two are directly comparable. On 2026-08-30 a provider registered
@@ -1255,14 +1452,24 @@ def verb_finish_registration(uid, pid, req):
         att_verified=attestation.get("verified"),
         att_desc=(attestation.get("description") or "").replace(" ", "_") or None,
         att_kp=",".join(attestation.get("key_protection") or []) or None,
-        att_reason=attestation.get("reason"), effective_tier=effective_tier, pid=pid,
+        att_reason=attestation.get("reason"), effective_tier=effective_tier, via=via or "cli", pid=pid,
     )
     return {
         "ok": True, "credential_id": cred_id_str, "tier": effective_tier,
         "requested_tier": tier, "root_requires": ROOT_REQUIRES,
         "attestation": {k: attestation.get(k) for k in ("fmt", "verified", "description", "key_protection", "reason")},
         "backup_eligible": bool(int(auth_data.flags) & 0x08),
+        "via": via or "cli",
     }
+
+
+def verb_finish_registration(uid, pid, req):
+    """Serialize registration storage with assertion counters and revocation."""
+    user = _field(req, "user")
+    _resolve_uid(user)
+    _require_peer_is_user_or_root(uid, user)
+    with _lock:
+        return _finish_registration(uid, pid, req)
 
 
 def verb_begin_assertion(uid, pid, req):
@@ -1279,6 +1486,10 @@ def verb_begin_assertion(uid, pid, req):
     the one that actually matters for security, not just UX."""
     user = _field(req, "user")
     tier = _validate_tier(_field(req, "tier"))
+    purpose = req.get("purpose")
+    if purpose not in ASSERT_PURPOSES:
+        raise BadRequest("unknown purpose")
+    key = _assertion_key(req)
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
     store = _load_creds(user)
@@ -1292,7 +1503,7 @@ def verb_begin_assertion(uid, pid, req):
         user_verification=UserVerificationRequirement.REQUIRED,
     )
     with _lock:
-        _assert_states[user] = (state, time.time() + CHALLENGE_TTL, tier)
+        _assert_states[user, key] = (state, time.time() + CHALLENGE_TTL, tier, purpose)
     _audit("begin-assertion", user, "ok", tier=tier, pid=pid)
     options_dict = dict(options)
     # This installed fido2 version's Fido2Server hardcodes self.timeout =
@@ -1345,12 +1556,20 @@ def verb_finish_assertion(uid, pid, req):
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
 
+    key = _assertion_key(req)
     with _lock:
-        entry = _assert_states.pop(user, None)
+        return _finish_assertion(user, key, credential, pid)
+
+
+def _finish_assertion(user, key, credential, pid):
+    # Closing a window, updating a signature counter and granting root access
+    # must be ordered with respect to other ceremonies and the sweeper.
+    entry = _assert_states.pop((user, key), None)
     if entry is None:
         _audit("finish-assertion", user, "denied", reason="no-pending-challenge", pid=pid)
         return {"ok": False, "error": "no pending assertion"}
-    state, expires_at, requested_tier = entry
+    state, expires_at, requested_tier = entry[:3]
+    purpose = entry[3] if len(entry) > 3 else None
     if time.time() > expires_at:
         _audit("finish-assertion", user, "denied", reason="challenge-expired", pid=pid)
         return {"ok": False, "error": "challenge expired"}
@@ -1479,28 +1698,35 @@ def verb_finish_assertion(uid, pid, req):
         credential_tier = "host"
 
     window_start = time.time()
-    window_expires_at = window_start + UNLOCK_TTL
-    unlock_key = req.get("unlock_key")
-    with _lock:
-        prev = _unlocks.get(user)
-        if prev is None or prev[1] <= window_start:
-            _unlock_keys[user] = {}
-        if isinstance(unlock_key, str) and unlock_key:
-            _unlock_keys.setdefault(user, {})[unlock_key] = window_start
-        _unlocks[user] = (window_start, window_expires_at, credential_tier)
-    # THE single most important line in this whole daemon: a
-    # root shell is granted -- systemctl start aigw-root-tmux@<user> -- if
-    # and only if the credential that just verified is root tier. A
-    # host-tier assertion opens its window (above) exactly like before, but
-    # never reaches this call, so it can never produce a root pane no
-    # matter what location a compromised or buggy caller later claims.
+    window_expires_at = window_start + min(UNLOCK_TTL, UNLOCK_ABSOLUTE_MAX)
+    windows = _unlocks.setdefault(user, {})
+    had_root = any(w.tier == "root" for w in windows.values())
+    windows.pop(key, None)
+    windows[key] = UnlockWindow(window_start, window_expires_at, credential_tier,
+                                secrets.token_hex(24))
+    reg_token = None
+    if purpose == "web-registration" and isinstance(key, str) and key:
+        # 監査: the re-check's own answer carries the one-use, host-tier token; bound to this
+        # window, this browser's key and the key that just passed (checked again at saving)
+        reg_token = secrets.token_urlsafe(32)
+        _reg_tokens[reg_token] = {"user": user, "tier": "host", "expires_at": window_start + REG_TOKEN_TTL,
+                                  "used": False, "via": "web-reauth", "unlock_key": key,
+                                  "window_start": window_start, "approved_by": cred_id_str,
+                                  "generation": windows[key].generation}
     if credential_tier == "root":
         _start_unit(user)
+    elif had_root and not _has_root_window(user, window_start):
+        _revoke_access(user)
     _audit(
         "finish-assertion", user, "ok", tier=credential_tier,
         credential_id=cred_id_str, expires_at=int(window_expires_at),
         flags=f"0x{int(ad.flags):02x}", pid=pid,
     )
+    if reg_token is not None:
+        _audit("mint-web-registration-token", user, "ok", tier="host", via="web-reauth",
+               approved_by=cred_id_str, pid=pid)
+        return {"ok": True, "expires_at": int(window_expires_at), "tier": credential_tier,
+                "registration_token": reg_token}
     return {"ok": True, "expires_at": int(window_expires_at), "tier": credential_tier}
 
 
@@ -1512,11 +1738,10 @@ def verb_status(uid, pid, req):
     user = _field(req, "user")
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
-    now = time.time()
+    tier = _validate_tier(req["tier"]) if "tier" in req else None
     with _lock:
-        entry = _unlocks.get(user)
-        key_ok = _key_allowed(user, req, now)
-    unlocked = entry is not None and entry[1] > now and key_ok
+        entry = _window_for(user, req, time.time(), tier)
+    unlocked = entry is not None
     # `enrolled` (any tier) is what lets a UI offer a sandbox-outside action
     # while the window is *closed*. Without it the frontend has only
     # root_shell_allowed() -- "does the root tmux socket exist right now" --
@@ -1543,107 +1768,94 @@ def verb_status(uid, pid, req):
     return {
         "ok": True,
         "unlocked": unlocked,
-        "expires_at": int(entry[1]) if unlocked else None,
+        "expires_at": int(entry.expires_at) if unlocked else None,
         # The open window's own tier, or None while locked -- lets a UI
         # that cares (e.g. distinguishing "unlocked for host only" from
         # "unlocked for root") do so without a second round trip. Backend/
         # frontend code that doesn't care can simply ignore this field, same
         # as it already ignores fields it doesn't use elsewhere in this
         # reply.
-        "tier": entry[2] if unlocked else None,
+        "tier": entry.tier if unlocked else None,
         "enrolled": enrolled,
         "enrolled_root": enrolled_root,
     }
 
 
-def _key_allowed(user, req, now):
-    """False when the request carries an `unlock_key` that did not unlock
-    the user's current window itself (see _unlock_keys). Call with _lock
-    held. True for a request without the field (the per-user check alone)."""
-    if "unlock_key" not in req:
-        return True
+def verb_window_snapshot(uid, pid, req):
+    """Return an opaque generation only to the owning browser-key caller.
+
+    This is an internal, read-only pin for backend authorization. Ordinary
+    status remains generation-free, including keyless same-UID CLI calls.
+    """
+    user = _field(req, "user")
+    target_uid = _resolve_uid(user)
+    if uid != target_uid:
+        raise PermissionError("the owner's browser process is required")
+    tier = _validate_tier(_field(req, "tier"))
     key = req.get("unlock_key")
-    at = _unlock_keys.get(user, {}).get(key) if isinstance(key, str) and key else None
-    return at is not None and at + UNLOCK_ABSOLUTE_MAX > now
+    if not isinstance(key, str) or not 0 < len(key) <= 256:
+        _audit("window-snapshot", user, "denied", reason="missing-browser-key", tier=tier, pid=pid)
+        return {"ok": False, "unlocked": False, "error": "browser window not authorized"}
+    with _lock:
+        entry = _window_for(user, {"unlock_key": key}, time.time(), tier)
+    if entry is None:
+        _audit("window-snapshot", user, "denied", reason="not-unlocked", tier=tier, pid=pid)
+        return {"ok": False, "unlocked": False, "error": "browser window not authorized"}
+    _audit("window-snapshot", user, "ok", tier=tier, pid=pid)
+    return {"ok": True, "unlocked": True, "expires_at": int(entry.expires_at),
+            "generation": entry.generation, "tier": entry.tier}
 
 
-def verb_touch(uid, pid, req):
-    """The "idle-extending" half of the 15-minute window. A dedicated verb
-    rather than extend-on-status, so that passively polling `status` for a
-    UI countdown can never itself keep a window open. The intended caller
-    is aiza-backend, once per actual sandbox-outside action (send_message,
-    send_key, claude_auth_*, chrome_kill, ... -- whatever single choke
-    point a caller uses to gate those actions on an open unlock window),
-    not a timer.
-
-    `_sweeper()` separately re-extends every open window on its own timer
-    now too (2026-08-31, module docstring's "A WINDOW MERELY BEING OPEN NOW
-    COUNTS AS ACTIVITY") -- that does not make this verb redundant, it is
-    still what lets a real action push a window's `expires_at` further out
-    than the sweeper's own last tick would have.
-
-    Extension is capped at `unlocked_at + UNLOCK_ABSOLUTE_MAX`, never just
-    "now + UNLOCK_TTL" unconditionally -- see the module docstring's "WHY
-    `touch` HAS AN ABSOLUTE CAP" section for why an uncapped idle extension
-    would let any process running as this user keep a hijacked window open
-    indefinitely.
-
-    `tier` is the tier the caller's action actually
-    needs -- aiza-backend's require_unlock_if_outside_sandbox() derives it
-    from `location` ("root" -> "root", "host" -> "host", anything else that
-    reaches this point -> "root", fail closed) and sends it on every touch
-    call. A window whose own tier does not satisfy the requested tier
-    (_tier_satisfies) is treated exactly like "not unlocked" for THIS
-    request -- denied, and, just as importantly, left completely alone:
-    neither extended nor revoked. Extending a host-tier window because a
-    root-tier action was attempted against it would let a lesser credential
-    ride along on a root action's occurrence; revoking it would let a mere
-    attempt at the wrong tier end a legitimately open, correctly-scoped
-    host session out from under whoever is using it for host actions
-    elsewhere. Denying this one request and changing nothing else is the
-    only option that is safe in both directions. `touch` must not
-    change a window's tier: a satisfied check never
-    changes the stored tier either, whether or not it was the tier that
-    happened to satisfy the request."""
+def _authorize_window(uid, pid, req, extend):
     user = _field(req, "user")
     tier = _validate_tier(_field(req, "tier"))
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
-    now = time.time()
-    deny_reason = None
     with _lock:
-        entry = _unlocks.get(user)
-        if entry is None or entry[1] <= now or not _key_allowed(user, req, now):
-            deny_reason = "not-unlocked"
-        elif not _tier_satisfies(entry[2], tier):
-            deny_reason = "insufficient-tier"
-        else:
-            unlocked_at, _current_expires_at, window_tier = entry
-            new_expires_at = min(now + UNLOCK_TTL, unlocked_at + UNLOCK_ABSOLUTE_MAX)
-            if new_expires_at <= now:
-                # The absolute cap has already been reached even though the
-                # short TTL hadn't yet ticked over. Shouldn't happen given
-                # the invariant this function maintains (new_expires_at is
-                # always <= unlocked_at + UNLOCK_ABSOLUTE_MAX), but fail
-                # closed and drop the window rather than assume.
-                del _unlocks[user]
-                deny_reason = "absolute-max-reached"
+        now = time.time()
+        window = _window_for(user, req, now, tier)
+        lower_tier_window = (None if window is not None
+                             else _window_for(user, req, now))
+        if window is None and lower_tier_window is not None:
+            reason = "insufficient-tier"
+            error = f"unlocked, but not for {tier} -- re-authenticate with a {tier}-tier passkey"
+        if window is None:
+            if lower_tier_window is None:
+                reason = "not-unlocked"
+                error = "not unlocked"
             else:
-                # `window_tier`, unchanged -- see this function's own
-                # docstring for why touch must never alter it.
-                _unlocks[user] = (unlocked_at, new_expires_at, window_tier)
-    if deny_reason:
-        _audit("touch", user, "denied", reason=deny_reason, tier=tier, pid=pid)
-        error = {
-            "not-unlocked": "not unlocked",
-            "insufficient-tier": f"unlocked, but not for {tier} -- re-authenticate with a {tier}-tier passkey",
-            "absolute-max-reached": "unlock window's absolute lifetime reached -- re-authenticate",
-        }[deny_reason]
-        return {"ok": False, "error": error}
-    with _lock:
-        new_expires_at = _unlocks[user][1]
-    _audit("touch", user, "ok", tier=tier, expires_at=int(new_expires_at), pid=pid)
-    return {"ok": True, "expires_at": int(new_expires_at)}
+                window = None
+        elif not _tier_satisfies(window.tier, tier):
+            reason = "insufficient-tier"
+            error = f"unlocked, but not for {tier} -- re-authenticate with a {tier}-tier passkey"
+        else:
+            verb = "touch" if extend else "authz"
+            if extend:
+                windows = _unlocks[user]
+                key = next(key for key, current in windows.items() if current is window)
+                window = window.extend(now)
+                windows[key] = window
+                _audit(verb, user, "ok", tier=tier, expires_at=int(window.expires_at), pid=pid)
+            result = {"ok": True, "expires_at": int(window.expires_at)}
+            # A keyless touch can extend a window but must not reveal its pin.
+            # authz already requires that exact pin from the caller.
+            if not extend or "unlock_key" in req:
+                result["generation"] = window.generation
+            return result
+    _audit("touch" if extend else "authz", user, "denied", reason=reason, tier=tier, pid=pid)
+    return {"ok": False, "error": error}
+
+
+def verb_touch(uid, pid, req):
+    """Authorize activity and extend that exact window under the state lock."""
+    return _authorize_window(uid, pid, req, extend=True)
+
+
+def verb_authz(uid, pid, req):
+    """Recheck a particular generation without extending it."""
+    _field(req, "generation")
+    reply = _authorize_window(uid, pid, req, extend=False)
+    return dict(reply, authorized=reply["ok"])
 
 
 def verb_regrant(uid, pid, req):
@@ -1685,19 +1897,11 @@ def verb_regrant(uid, pid, req):
     user = _field(req, "user")
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
-    now = time.time()
     with _lock:
-        entry = _unlocks.get(user)
-        if entry is None or entry[1] <= now:
-            deny_reason = "not-unlocked"
-        elif not _tier_satisfies(entry[2], "root"):
-            deny_reason = "insufficient-tier"
-        else:
-            deny_reason = None
-    if deny_reason:
-        _audit("regrant", user, "denied", reason=deny_reason, pid=pid)
-        return {"ok": False, "error": "not unlocked for root"}
-    _grant_access(user)
+        if not _has_root_window(user, time.time()):
+            _audit("regrant", user, "denied", reason="not-unlocked", pid=pid)
+            return {"ok": False, "error": "not unlocked for root"}
+        _grant_access(user)
     _audit("regrant", user, "ok", pid=pid)
     return {"ok": True}
 
@@ -1707,14 +1911,14 @@ def verb_lock(uid, pid, req):
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
     with _lock:
-        was_unlocked = _unlocks.pop(user, None) is not None
+        was_unlocked = _clear_windows(user)
+        revoked = _revoke_access(user)
     # Revokes access, does not stop the tmux server -- see module docstring's
     # "SEVER ACCESS, DON'T KILL THE SERVER". Idempotent even if access was
     # already revoked. `revoked` is False only if _revoke_access() could not
     # confirm the revoke and had to fall back to _stop_unit() -- the window
     # is closed either way, but the audit trail needs to say which path it
     # took rather than always claiming the clean one.
-    revoked = _revoke_access(user)
     if revoked:
         _audit("lock", user, "ok", was_unlocked=was_unlocked, pid=pid)
     else:
@@ -1801,6 +2005,11 @@ def verb_revoke_credential(uid, pid, req):
     credential_id = _field(req, "credential_id")
     _resolve_uid(user)
     _require_peer_is_user_or_root(uid, user)
+    with _lock:
+        return _revoke_credential(user, credential_id, uid, pid, req.get("stop_panes") is True)
+
+
+def _revoke_credential(user, credential_id, uid, pid, force_stop):
     store = _load_creds(user)
     before = len(store["credentials"])
     store["credentials"] = [c for c in store["credentials"] if c["id"] != credential_id]
@@ -1832,9 +2041,7 @@ def verb_revoke_credential(uid, pid, req):
     # the deployment's changelog) stops them anyway: for a key that
     # was stolen, whatever its holder started in a root pane must not keep
     # running after the key is gone (the daily security review's finding).
-    force_stop = req.get("stop_panes") is True
-    with _lock:
-        was_unlocked = _unlocks.pop(user, None) is not None
+    was_unlocked = _clear_windows(user)
     root_left = any(c.get("tier") == "root" and _root_policy_ok(c)
                     for c in store["credentials"])
     stopped = force_stop or not root_left
@@ -1852,18 +2059,843 @@ def verb_revoke_credential(uid, pid, req):
     return {"ok": True, "stopped_panes": stopped}
 
 
+# ---------------------------------------------------------------------------
+# Root cards (the deployment notes, 2026-12-09, the 担当 for root-shell's tooldoc
+# scripts): a root duty asks a registered person to allow something, and the
+# answer is that person's passkey -- never a click a process of theirs could
+# make. aiza-root-card (root) writes /var/lib/aiza-root-cards/<id>.json; the
+# page asks through aiza-gateway (the `aiza` user), which puts its own cookie
+# user in "user
+CARD_DIR = Path("/var/lib/aiza-root-cards")
+CARD_ID_RE_S = r"^[0-9a-f]{16}$"
+CARD_KEY_MIN_AGE = 24 * 3600
+CARD_HOLD = 300          # an answer takes effect this long after it, and can be taken back till then
+CARD_BEGIN_RATE = (10, 60)   # begins per window (s), per user
+GATEWAY_USER = "aiza"
+CARD_OWNER_UID = 0       # who must own a card's file (root; a test's own uid in tests/unlockd_card_cases.py)
+_card_states = {}        # (user, card, browser key) -> (state, expires_at, option index, binding hex); a new begin replaces it
+_card_begins = {}        # user -> [ts, ...]
+
+
+def _require_gateway_or_root(peer_uid):
+    try:
+        gw = pwd.getpwnam(GATEWAY_USER).pw_uid
+    except KeyError:
+        gw = None
+    if peer_uid != 0 and peer_uid != gw:
+        raise PermissionError("only aiza-gateway or root")
+
+
+def _card_path(card):
+    import re as _re
+    if not isinstance(card, str) or not _re.match(CARD_ID_RE_S, card):
+        raise BadRequest("bad card")
+    return CARD_DIR / f"{card}.json"
+
+
+def _card_load(card):
+    p = _card_path(card)
+    try:
+        fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != CARD_OWNER_UID or not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077 or st.st_size > 65536:
+            return None
+        rec = json.loads(os.read(fd, 65536) or b"null")
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return rec if isinstance(rec, dict) and rec.get("id") == card else None
+
+
+def _card_save(rec):
+    p = _card_path(rec["id"])
+    fd, tmp = tempfile.mkstemp(dir=str(CARD_DIR), prefix=".card-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(p))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def card_content_hash(rec):
+    """What a card says, fixed when it is made: its text, effect and options. A card whose hash no
+    longer matches is refused (a card is never changed after it is made)."""
+    import hashlib
+    body = json.dumps([rec.get("text"), rec.get("effect"), rec.get("options")], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _card_binding(card, idx, content):
+    """H(card id || the option's index || the card's content hash): in the challenge, so what was
+    signed and what was written can be checked against each other afterwards."""
+    import hashlib
+    return hashlib.sha256(f"{card}|{idx}|{content}".encode("ascii")).digest()
+
+
+def _card_open_for(rec, user, now):
+    return (rec.get("to") == user and rec.get("content") == card_content_hash(rec)
+            and isinstance(rec.get("expires_at"), (int, float)) and now < rec["expires_at"])
+
+
+def _card_creds(user, now):
+    """The person's root-tier credentials enrolled at least CARD_KEY_MIN_AGE ago."""
+    import calendar
+    out = []
+    for c in _creds_for_tier(_load_creds(user)["credentials"], "root"):
+        try:
+            made = calendar.timegm(time.strptime(c.get("created_at") or "", "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            continue
+        if now - made >= CARD_KEY_MIN_AGE:
+            out.append(c)
+    return out
+
+
+def verb_card_list(uid, pid, req):
+    """The person's cards to show: open ones, and ones answered less than CARD_HOLD ago (to show
+    what was chosen, and to take it back). Text, effect and options as written by the duty."""
+    _require_gateway_or_root(uid)
+    user = _field(req, "user")
+    _resolve_uid(user)
+    now = time.time()
+    out = []
+    try:
+        names = sorted(os.listdir(str(CARD_DIR)))
+    except OSError:
+        names = []
+    import re as _re
+    for n in names:
+        m = _re.match(r"^([0-9a-f]{16})\.json$", n)
+        if not m:
+            continue
+        rec = _card_load(m.group(1))
+        if rec is None or not _card_open_for(rec, user, now):
+            continue
+        state = rec.get("state")
+        answered = rec.get("answered_at")
+        if state == "open" or (state == "answered" and isinstance(answered, (int, float)) and now < answered + CARD_HOLD):
+            out.append({"id": rec["id"], "text": rec.get("text"), "effect": rec.get("effect"),
+                        "options": rec.get("options"), "made_at": rec.get("made_at"), "state": state,
+                        "answer": rec.get("answer") if state == "answered" else None,
+                        "takes_effect_at": answered + CARD_HOLD if state == "answered" else None})
+    return {"ok": True, "cards": out[:20]}
+
+
+def verb_card_begin(uid, pid, req):
+    """{user, card, option}: option is the index of one of the card's options, or "undo" (take an
+    answer back within CARD_HOLD). The challenge carries the binding; a new begin for the same card
+    replaces the old one for that browser key."""
+    _require_gateway_or_root(uid)
+    user = _field(req, "user")
+    card = _field(req, "card")
+    key = _assertion_key(req)
+    if key is None and uid != 0:
+        raise BadRequest("missing browser unlock key")
+    _resolve_uid(user)
+    now = time.time()
+    with _lock:
+        recent = [t for t in _card_begins.get(user, []) if now - t < CARD_BEGIN_RATE[1]]
+        if len(recent) >= CARD_BEGIN_RATE[0]:
+            _audit("card-begin", user, "denied", reason="rate", card=card, pid=pid)
+            return {"ok": False, "error": "too many tries; wait a minute"}
+        recent.append(now)
+        _card_begins[user] = recent
+    rec = _card_load(card)
+    if rec is None or not _card_open_for(rec, user, now):
+        _audit("card-begin", user, "denied", reason="no-such-card", card=card, pid=pid)
+        return {"ok": False, "error": "no such card"}
+    option = req.get("option")
+    if option == "undo":
+        if rec.get("state") != "answered" or not now < (rec.get("answered_at") or 0) + CARD_HOLD:
+            return {"ok": False, "error": "nothing to take back"}
+        idx = -1
+    else:
+        opts = rec.get("options") or []
+        if rec.get("state") != "open" or not isinstance(option, int) or isinstance(option, bool) \
+                or not 0 <= option < len(opts):
+            return {"ok": False, "error": "bad option"}
+        idx = option
+    creds = _card_creds(user, now)
+    existing = _attested_list(creds)
+    if not existing:
+        _audit("card-begin", user, "denied", reason="no-root-tier-credential-old-enough", card=card, pid=pid)
+        return {"ok": False, "error": "no root-tier passkey registered at least a day ago"}
+    binding = _card_binding(card, idx, rec["content"])
+    challenge = secrets.token_bytes(16) + binding
+    options, state = _fido_server.authenticate_begin(
+        credentials=existing, user_verification=UserVerificationRequirement.REQUIRED, challenge=challenge)
+    with _lock:
+        _card_states[user, card, key] = (state, now + CHALLENGE_TTL, idx, binding.hex())
+    _audit("card-begin", user, "ok", card=card, option=idx, binding=binding.hex()[:16], pid=pid)
+    options_dict = dict(options)
+    options_dict["publicKey"]["timeout"] = CHALLENGE_TTL * 1000
+    _annotate_transports(options_dict["publicKey"].get("allowCredentials") or [],
+                         [{**c, "transports": ["internal"]} if c.get("backup_eligible") is False
+                          and not c.get("transports") else c for c in creds])   # as verb_begin_assertion
+    return {"ok": True, "options": options_dict}
+
+
+def verb_card_finish(uid, pid, req):
+    """{user, card, credential}: the passkey's answer to that card's begin, checked as an unlock's
+    (UV, signature, counter, a root-tier key, device-bound when root needs it); never opens a window."""
+    _require_gateway_or_root(uid)
+    user = _field(req, "user")
+    card = _field(req, "card")
+    credential = _field(req, "credential")
+    key = _assertion_key(req)
+    if key is None and uid != 0:
+        raise BadRequest("missing browser unlock key")
+    _resolve_uid(user)
+    _card_path(card)
+    with _lock:
+        return _finish_card(user, card, key, credential, pid)
+
+
+def _finish_card(user, card, key, credential, pid):
+    now = time.time()
+    entry = _card_states.pop((user, card, key), None)
+    if entry is None:
+        _audit("card-finish", user, "denied", reason="no-pending-challenge", card=card, pid=pid)
+        return {"ok": False, "error": "no pending answer"}
+    state, expires_at, idx, binding = entry
+    if now > expires_at:
+        _audit("card-finish", user, "denied", reason="challenge-expired", card=card, pid=pid)
+        return {"ok": False, "error": "challenge expired"}
+    rec = _card_load(card)
+    if rec is None or not _card_open_for(rec, user, now) or _card_binding(card, idx, rec["content"]).hex() != binding:
+        _audit("card-finish", user, "denied", reason="card-changed-or-gone", card=card, pid=pid)
+        return {"ok": False, "error": "no such card"}
+    if idx >= 0 and rec.get("state") != "open":
+        return {"ok": False, "error": "already answered"}
+    if idx < 0 and not (rec.get("state") == "answered" and now < (rec.get("answered_at") or 0) + CARD_HOLD):
+        return {"ok": False, "error": "nothing to take back"}
+    store = _load_creds(user)
+    creds = _card_creds(user, now)
+    existing = _attested_list(creds)
+    try:
+        parsed = AuthenticationResponse.from_dict(credential)
+    except Exception:
+        _audit("card-finish", user, "denied", reason="malformed-credential", card=card, pid=pid)
+        return {"ok": False, "error": "malformed credential"}
+    ad = parsed.response.authenticator_data
+    if not ad.is_user_verified():
+        _audit("card-finish", user, "denied", reason="uv-flag-not-set", card=card, pid=pid)
+        return {"ok": False, "error": "user verification flag not set"}
+    try:
+        matched = _fido_server.authenticate_complete(state, existing, credential)
+    except Exception as e:
+        _audit("card-finish", user, "denied", reason=f"verify-failed:{type(e).__name__}", card=card, pid=pid)
+        return {"ok": False, "error": "assertion verification failed"}
+    cred_id_str = websafe_encode(matched.credential_id)
+    stored = next((c for c in store["credentials"] if c["id"] == cred_id_str), None)
+    if stored is None or _credential_tier(stored) != "root":
+        _audit("card-finish", user, "denied", reason="not-root-tier", card=card, pid=pid)
+        return {"ok": False, "error": "a root-tier passkey is needed"}
+    if ROOT_REQUIRES != "any" and bool(int(ad.flags) & 0x08):
+        _audit("card-finish", user, "denied", reason="be-flag-mismatch", card=card, pid=pid)
+        return {"ok": False, "error": "a device-bound passkey is needed"}
+    new_count, old_count = ad.counter, stored.get("sign_count", 0)
+    if not (new_count == 0 and old_count == 0) and new_count <= old_count:
+        _audit("card-finish", user, "denied", reason=f"signcount-regression:{old_count}->{new_count}", card=card, pid=pid)
+        return {"ok": False, "error": "signature counter regression"}
+    stored["sign_count"] = new_count
+    _save_creds(user, store)
+    if idx < 0:
+        rec.update(state="open", answer=None, answer_index=None, answered_at=None, takes_effect_at=None, credential=None)
+        rec.setdefault("undone", []).append(now)
+    else:
+        rec.update(state="answered", answer=rec["options"][idx], answer_index=idx, answered_at=now,
+                   takes_effect_at=now + CARD_HOLD, binding=binding, credential=cred_id_str)
+    _card_save(rec)
+    _audit("card-finish", user, "ok", card=card, option=idx, binding=binding[:16], credential_id=cred_id_str, pid=pid)
+    return {"ok": True, "state": rec["state"], "answer": rec.get("answer"),
+            "takes_effect_at": now + CARD_HOLD if idx >= 0 else None}
+
+
+# Root Codex settings use the existing root-owned conversation relay. Only
+# unlockd writes the bounded control frame, under the window revocation lock.
+_ROOT_CODEX_RELAY_DIR = Path("/run/aigw-root-chat")
+_ROOT_CODEX_RELAY_UID = 0
+_ROOT_CODEX_CONTROL_TIMEOUT = 1.0
+_ROOT_CODEX_OPERATIONS_MAX = 1024
+_root_codex_operations = {}
+
+
+def _root_codex_control_fields(uid, req, *, status=False, runtime=False):
+    expected = {"verb", "user", "unlock_key", "sid", "generation", "expires_at",
+                "thread", "control_generation", "socket_ids"}
+    if not status:
+        expected |= {"operation_id", "action" if runtime else "field", "value"}
+    if set(req) != expected:
+        raise BadRequest("bad root Codex control request")
+    user, sid, thread = req["user"], req["sid"], req["thread"]
+    match = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+    if (not match(user, r"[a-z_][a-z0-9_-]{0,31}") or not match(sid, r"[0-9a-f]{12}")
+            or not match(thread, r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+            or not valid_unlock_generation(req["generation"])
+            or not match(req["control_generation"], r"[0-9a-f]{48}")
+            or type(req["expires_at"]) is not int or not 0 < req["expires_at"] < 10**11
+            or not isinstance(req["unlock_key"], str) or not 0 < len(req["unlock_key"]) <= 256):
+        raise BadRequest("bad root Codex control binding")
+    _require_peer_is_user_or_root(uid, user)
+    if _resolve_uid(user) <= 0:
+        raise PermissionError("invalid root Codex owner")
+    ids = req["socket_ids"]
+    if (not isinstance(ids, list) or len(ids) != 2 or any(
+            not isinstance(key, list) or len(key) != 3 or any(
+                type(part) is not int or part < 0 for part in key) for key in ids)):
+        raise BadRequest("bad root Codex relay identities")
+    if not status:
+        value = req["value"]
+        if runtime:
+            action = req["action"]
+            valid = (action in ("read", "compact") and value is None
+                     or action == "effort" and value in ("none", "minimal", "low", "medium", "high", "xhigh")
+                     or action == "fast" and type(value) is bool
+                     or action == "side" and isinstance(value, str) and 0 < len(value) <= 1000)
+        else:
+            field = req["field"]
+            valid = (field == "mode" and value in ("default", "plan")
+                     or field == "model" and match(value, r"[A-Za-z0-9._\[\]-]{1,60}"))
+        if not match(req["operation_id"], r"[0-9a-f]{32}") or not valid:
+            raise BadRequest("bad root Codex control selection")
+    return tuple(tuple(parts) for parts in ids)
+
+
+def _root_codex_window_allowed(req, now):
+    entry = _window_for(req["user"], req, now, "root")
+    return bool(req.get("unlock_key") and entry and now < req["expires_at"] <= int(entry.expires_at))
+
+
+@contextlib.contextmanager
+def _root_codex_control_channel(user, sid, expected):
+    # Root owns each directory and neither a client-supplied path nor a
+    # user-owned socket outside this tree can become the privileged writer.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def directory(stack):
+        fd = os.open(_ROOT_CODEX_RELAY_DIR, flags)
+        stack.callback(os.close, fd)
+        for part in (None, user, sid):
+            if part is not None:
+                fd = os.open(part, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            if st.st_uid != _ROOT_CODEX_RELAY_UID or st.st_mode & 0o022:
+                raise PermissionError("unprotected root Codex relay directory")
+        return fd
+
+    def socket_ids(fd):
+        identities = []
+        for name in ("in.sock", "out.sock"):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISSOCK(info.st_mode):
+                raise PermissionError("not a root Codex relay socket")
+            identities.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+        return tuple(identities)
+
+    with contextlib.ExitStack() as stack:
+        relay_dir = directory(stack)
+        info = os.fstat(relay_dir)
+        address = f"/proc/self/fd/{relay_dir}/in.sock"
+        conn = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        conn.settimeout(_ROOT_CODEX_CONTROL_TIMEOUT)
+        if socket_ids(relay_dir) != expected:
+            raise PermissionError("root Codex relay changed")
+        conn.connect(address)
+        pid, uid, _ = _peer_creds(conn)
+        if pid <= 0 or uid != _ROOT_CODEX_RELAY_UID or socket_ids(relay_dir) != expected:
+            raise PermissionError("unexpected root Codex relay")
+        conn.sendall((json.dumps({"type": "aiza_root_codex_control_lease", "sid": sid}) + "\n").encode("ascii"))
+        fd_size = struct.calcsize("i")
+        data, ancillary, msg_flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(fd_size), socket.MSG_CMSG_CLOEXEC)
+        received = []
+        for level, kind, raw in ancillary:
+            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                for (received_fd,) in struct.iter_unpack("i", raw[:len(raw) // fd_size * fd_size]):
+                    received.append(received_fd)
+                    stack.callback(os.close, received_fd)
+        if data != b"L" or len(received) != 1 or msg_flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise PermissionError("root Codex relay did not lend a control channel")
+        deadline = b""
+        while len(deadline) < 8:
+            chunk = conn.recv(8 - len(deadline))
+            if not chunk:
+                raise PermissionError("root Codex control lease lacks a deadline")
+            deadline += chunk
+        until, = struct.unpack("!Q", deadline)
+        if not time.monotonic_ns() < until <= time.monotonic_ns() + 2_000_000_000:
+            raise PermissionError("invalid root Codex control lease deadline")
+        writer_fd = os.dup(received[0])
+        try:
+            writer = socket.socket(fileno=writer_fd)
+        except OSError:
+            os.close(writer_fd)
+            raise
+        stack.enter_context(writer)
+        if (writer.family != socket.AF_UNIX or writer.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_SEQPACKET
+                or _peer_creds(writer)[:2] != (pid, uid)):
+            raise PermissionError("invalid root Codex relay control channel")
+        writer.setblocking(False)
+
+        def current():
+            with contextlib.ExitStack() as fresh:
+                fd = directory(fresh)
+                st = os.fstat(fd)
+                return ((st.st_dev, st.st_ino) == (info.st_dev, info.st_ino) and socket_ids(fd) == expected)
+
+        yield writer, current, until
+
+
+def verb_root_codex_control_status(uid, pid, req):
+    identities = _root_codex_control_fields(uid, req, status=True)
+    with _lock:
+        if not _root_codex_window_allowed(req, time.time()):
+            return {"ok": True, "available": False, "protocol": 1}
+    try:
+        with _root_codex_control_channel(req["user"], req["sid"], identities) as (_writer, current, until):
+            with _lock:
+                available = (current() and _root_codex_window_allowed(req, time.time())
+                             and time.monotonic_ns() < until)
+    except OSError:
+        available = False
+    return {"ok": True, "available": available, "protocol": 1}
+
+
+def verb_root_codex_control(uid, pid, req):
+    return _root_codex_commit(uid, req, runtime=False)
+
+
+def verb_root_codex_runtime(uid, pid, req):
+    return _root_codex_commit(uid, req, runtime=True)
+
+
+def _root_codex_commit(uid, req, *, runtime):
+    identities = _root_codex_control_fields(uid, req, runtime=runtime)
+    name = "action" if runtime else "field"
+    user, op = req["user"], req["operation_id"]
+    key = (user, op)
+    binding = (req["sid"], req["generation"], req["expires_at"], req["thread"],
+               req["control_generation"], identities, runtime, req[name], req["value"])
+
+    def reply(status):
+        return {"ok": True, "status": status, "operation_id": op}
+
+    now = time.time()
+    deadline = time.monotonic() + 2 * _ROOT_CODEX_CONTROL_TIMEOUT
+    with _lock:
+        for old_key, (until, *_rest) in tuple(_root_codex_operations.items()):
+            if until <= now:
+                del _root_codex_operations[old_key]
+        if not _root_codex_window_allowed(req, time.time()):
+            return reply("not_sent")
+        known = _root_codex_operations.get(key)
+        if known is not None:
+            return reply(known[2] if known[1] == binding else "not_sent")
+        if len(_root_codex_operations) >= _ROOT_CODEX_OPERATIONS_MAX:
+            return reply("not_sent")
+        keep_until = now + UNLOCK_ABSOLUTE_MAX
+        _root_codex_operations[key] = (keep_until, binding, "unknown")
+
+    prefix, subtype = (("aiza-root-runtime-", "root_codex_runtime") if runtime
+                       else ("aiza-root-control-", "set_root_codex_control"))
+    frame = {"type": "control_request", "request_id": prefix + op,
+             "request": {"subtype": subtype, "thread": req["thread"],
+                         "control_generation": req["control_generation"], name: req[name],
+                         "value": req["value"]}}
+    wire = (json.dumps(frame, separators=(",", ":")) + "\n").encode("ascii")
+    status = "not_sent"
+    try:
+        with _root_codex_control_channel(user, req["sid"], identities) as (writer, current, until):
+            with _lock:
+                if (len(wire) <= (8192 if runtime and req.get("action") == "side" else 1024) and current() and _root_codex_window_allowed(req, time.time())
+                        and time.monotonic() < deadline and time.monotonic_ns() < until):
+                    # No callback/scheduling after the final check: unlockd
+                    # holds the same lock as lock, expiry and revocation.
+                    status = "unknown"
+                    try:
+                        sent = writer.send(wire)
+                    except (BlockingIOError, BrokenPipeError):
+                        status = "not_sent"
+                    else:
+                        if sent == len(wire):
+                            status = "written"
+    except OSError:
+        # A failure before write remains not_sent. Once write was attempted,
+        # the conservative result is unknown unless the complete write won.
+        pass
+    finally:
+        with _lock:
+            _root_codex_operations[key] = (keep_until, binding, status)
+    return reply(status)
+
+
+_CODEX_DISPLAY_SID = re.compile(r"^[a-f0-9]{8,32}$")
+_CODEX_DISPLAY_PANE = re.compile(r"^%[0-9]+$")
+
+
+def _codex_display_proc(pid):
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as f:
+            fields = f.read().rsplit(b")", 1)[1].split()
+        return {"pid": int(pid), "ppid": int(fields[1]), "pgrp": int(fields[2]),
+                "tty_nr": int(fields[4]), "tpgid": int(fields[5]), "starttime": int(fields[19])}
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _codex_display_dev(st_rdev):
+    return ((os.major(st_rdev) & 0xfff) << 8) | (os.minor(st_rdev) & 0xff) | ((os.minor(st_rdev) & ~0xff) << 12)
+
+
+def _codex_display_pane(user, sid):
+    if not _CODEX_DISPLAY_SID.fullmatch(sid):
+        return None
+    sock = f"/run/aigw-root-tmux/{user}/sock"
+    result = subprocess.run(["tmux", "-S", sock, "display-message", "-p", "-t", sid,
+                             "#{pane_id}|#{pane_tty}|#{pane_pid}"],
+                            capture_output=True, text=True, timeout=3)
+    if result.returncode != 0:
+        return None
+    parts = result.stdout.strip().split("|")
+    if len(parts) != 3 or not _CODEX_DISPLAY_PANE.fullmatch(parts[0]) or not parts[1].startswith("/dev/"):
+        return None
+    try:
+        tty = os.stat(parts[1])
+        pane_pid = int(parts[2])
+        proc = _codex_display_proc(pane_pid)
+        if not stat.S_ISCHR(tty.st_mode) or proc is None:
+            return None
+        return {"pane": parts[0], "tty": parts[1], "tty_nr": _codex_display_dev(tty.st_rdev),
+                "pane_pid": pane_pid, "pane_starttime": proc["starttime"]}
+    except (OSError, ValueError):
+        return None
+
+
+def _codex_display_window_current(user, generation):
+    now = time.time()
+    with _lock:
+        return _window_for(user, {"generation": generation}, now, "root") is not None
+
+
+def _codex_display_child_is_pane(user, sid, binding, status):
+    pane = _codex_display_pane(user, sid)
+    if (pane is None or pane["pane"] != binding["pane"] or pane["tty"] != binding["tty"]
+            or pane["pane_pid"] != binding["pane_pid"]
+            or pane["pane_starttime"] != binding["pane_starttime"]):
+        return False
+    child = _codex_display_proc(status["pid"])
+    if (child is None or child["starttime"] != status["starttime"] or child["tty_nr"] != pane["tty_nr"]
+            or child["tty_nr"] == 0 or child["pgrp"] != child["tpgid"]):
+        return False
+    current = child
+    for _ in range(48):
+        if current["pid"] == binding["pane_pid"]:
+            return current["starttime"] == binding["pane_starttime"]
+        current = _codex_display_proc(current["ppid"])
+        if current is None or current["pid"] <= 1:
+            return False
+    return False
+
+
+def verb_codex_display_register(uid, pid, req):
+    user = _field(req, "user")
+    owner_uid = _resolve_uid(user)
+    _require_peer_is_user_or_root(uid, user)
+    if uid != owner_uid:
+        raise PermissionError("owner backend required")
+    sid = _field(req, "session")
+    generation = _field(req, "generation")
+    authz = verb_authz(uid, pid, {**req, "tier": "root"})
+    if not req.get("unlock_key") or authz.get("authorized") is not True:
+        return {"ok": False, "error": "window authorization expired"}
+    pane = _codex_display_pane(user, sid)
+    if pane is None:
+        return {"ok": False, "error": "pane unavailable"}
+    ok = _codex_root_display_store.register(owner_uid, sid, generation, pane["pane"], pane["tty"],
+                                            pane["pane_pid"], pane["pane_starttime"],
+                                            expected_thread=req.get("expected_thread"))
+    return {"ok": bool(ok)}
+
+
+def verb_codex_display_report(uid, pid, req):
+    if uid != 0:
+        raise PermissionError("root observer required")
+    user = _field(req, "user")
+    owner_uid = _resolve_uid(user)
+    sid = _field(req, "session")
+    binding = _codex_root_display_store.binding(owner_uid, sid)
+    if binding is None or not _codex_display_window_current(user, binding["generation"]):
+        return {"ok": False, "error": "registration expired"}
+    pane = _codex_display_pane(user, sid)
+    report = {"pid": req.get("pid"), "starttime": req.get("starttime")}
+    if (pane is None or pane["pane"] != binding["pane"] or pane["tty"] != binding["tty"]
+            or pane["pane_pid"] != binding["pane_pid"] or pane["pane_starttime"] != binding["pane_starttime"]
+            or not _codex_display_child_is_pane(user, sid, binding, report)):
+        return {"ok": False, "error": "pane binding changed"}
+    ok = _codex_root_display_store.report(uid, owner_uid, sid, req.get("pane"), report["pid"],
+                                          report["starttime"], req.get("thread"), req.get("model"), req.get("mode"),
+                                          registration=binding["registration"])
+    return {"ok": bool(ok)}
+
+
+def verb_codex_display_read(uid, pid, req):
+    user = _field(req, "user")
+    owner_uid = _resolve_uid(user)
+    _require_peer_is_user_or_root(uid, user)
+    if uid != owner_uid:
+        raise PermissionError("owner backend required")
+    sid = _field(req, "session")
+    generation = _field(req, "generation")
+    authz = verb_authz(uid, pid, {**req, "tier": "root"})
+    if not req.get("unlock_key") or authz.get("authorized") is not True:
+        return {"ok": False, "error": "window authorization expired"}
+    binding = _codex_root_display_store.binding(owner_uid, sid)
+    status = binding.get("status") if binding else None
+    # A fresh pane has no turn_context yet. A first poll must not unregister it.
+    if binding is None or status is None or binding["generation"] != generation:
+        return {"ok": True, "known": False}
+    token = binding["registration"]
+    if not _codex_display_child_is_pane(user, sid, binding, status):
+        _codex_root_display_store.clear_session(owner_uid, sid, registration=token)
+        return {"ok": True, "known": False}
+    if verb_authz(uid, pid, {**req, "tier": "root"}).get("authorized") is not True:
+        return {"ok": False, "error": "window authorization expired"}
+    fields = _codex_root_display_store.read(owner_uid, sid, generation, registration=token)
+    return {"ok": True, "known": fields is not None, **(fields or {})}
+
+
+_ROOT_CLAUDE_MODES = ("default", "plan", "acceptEdits", "auto")
+_root_claude_operations = {}
+
+
+def _root_claude_mode_fields(uid, req, *, status=False, runtime=False):
+    expected = {"verb", "user", "unlock_key", "sid", "generation", "expires_at", "socket_ids"}
+    if not status:
+        expected |= {"relay_generation", "operation_id"}
+        expected |= {"action", "value"} if runtime else {"expected_mode", "mode"}
+    if set(req) != expected:
+        raise BadRequest("bad root Claude mode request")
+    match = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+    if (not match(req["user"], r"[a-z_][a-z0-9_-]{0,31}") or not match(req["sid"], r"[0-9a-f]{12}")
+            or not valid_unlock_generation(req["generation"])
+            or type(req["expires_at"]) is not int or not 0 < req["expires_at"] < 10**11
+            or not isinstance(req["unlock_key"], str) or not 0 < len(req["unlock_key"]) <= 256):
+        raise BadRequest("bad root Claude mode binding")
+    _require_peer_is_user_or_root(uid, req["user"])
+    if _resolve_uid(req["user"]) <= 0:
+        raise PermissionError("invalid root Claude owner")
+    ids = req["socket_ids"]
+    if (not isinstance(ids, list) or len(ids) != 2 or any(
+            not isinstance(key, list) or len(key) != 3 or any(
+                type(part) is not int or part < 0 for part in key) for key in ids)):
+        raise BadRequest("bad root Claude relay identities")
+    if not status:
+        if runtime:
+            action, value = req["action"], req["value"]
+            valid = (action in ("settings", "context", "compact") and value is None
+                     or action == "effort" and value in ("low", "medium", "high")
+                     or action == "fast" and type(value) is bool)
+        else:
+            valid = req["expected_mode"] in (None, *_ROOT_CLAUDE_MODES) and req["mode"] in _ROOT_CLAUDE_MODES
+        if (not match(req["relay_generation"], r"[0-9a-f]{48}")
+                or not match(req["operation_id"], r"[0-9a-f]{32}") or not valid):
+            raise BadRequest("bad root Claude mode selection")
+    return tuple(tuple(parts) for parts in ids)
+
+
+@contextlib.contextmanager
+def _root_claude_mode_connection(user, sid, expected):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def directory(stack):
+        fd = os.open(_ROOT_CODEX_RELAY_DIR, flags)
+        stack.callback(os.close, fd)
+        for part in (None, user, sid):
+            if part is not None:
+                fd = os.open(part, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            if st.st_uid != _ROOT_CODEX_RELAY_UID or st.st_mode & 0o022:
+                raise PermissionError("unprotected root Claude relay directory")
+        return fd
+
+    def identities(fd):
+        keys = []
+        for name in ("in.sock", "out.sock", "mode.sock"):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISSOCK(info.st_mode) or
+                    (name == "mode.sock" and (info.st_uid != _ROOT_CODEX_RELAY_UID or info.st_mode & 0o077))):
+                raise PermissionError("not a private root Claude mode socket")
+            keys.append((info.st_dev, info.st_ino, info.st_ctime_ns))
+        return tuple(keys)
+
+    with contextlib.ExitStack() as stack:
+        fd = directory(stack)
+        info = os.fstat(fd)
+        keys = identities(fd)
+        if keys[:2] != expected:
+            raise PermissionError("root Claude relay changed")
+        conn = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
+        conn.settimeout(0.6)
+        conn.connect(f"/proc/self/fd/{fd}/mode.sock")
+        pid, uid, _ = _peer_creds(conn)
+        if pid <= 0 or uid != _ROOT_CODEX_RELAY_UID or identities(fd) != keys:
+            raise PermissionError("unexpected root Claude mode relay")
+
+        def current():
+            with contextlib.ExitStack() as fresh:
+                current_fd = directory(fresh)
+                current_info = os.fstat(current_fd)
+                return ((current_info.st_dev, current_info.st_ino) == (info.st_dev, info.st_ino)
+                        and identities(current_fd) == keys)
+
+        yield conn, current
+
+
+def verb_root_claude_mode_status(uid, pid, req):
+    identities = _root_claude_mode_fields(uid, req, status=True)
+    absent = {"ok": True, "available": False, "protocol": 1, "relay_generation": None, "mode": None, "modes": []}
+    with _lock:
+        if not _root_codex_window_allowed(req, time.time()):
+            return absent
+    try:
+        with _root_claude_mode_connection(req["user"], req["sid"], identities) as (conn, current):
+            conn.send(json.dumps({"verb": "status", "sid": req["sid"]}).encode("ascii"))
+            raw, _, flags, _ = conn.recvmsg(1024)
+            if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                return absent
+            observed = json.loads(raw)
+            with _lock:
+                if not current() or not _root_codex_window_allowed(req, time.time()):
+                    return absent
+    except (OSError, ValueError, RecursionError):
+        return absent
+    if (not isinstance(observed, dict) or set(observed) != {"available", "relay_generation", "mode", "modes"}
+            or type(observed["available"]) is not bool
+            or not isinstance(observed["relay_generation"], str)
+            or re.fullmatch("[0-9a-f]{48}", observed["relay_generation"]) is None
+            or observed["mode"] not in (None, *_ROOT_CLAUDE_MODES)
+            or observed["modes"] != (list(_ROOT_CLAUDE_MODES) if observed["available"] else [])):
+        return absent
+    return {"ok": True, "protocol": 1, **observed}
+
+
+def _root_claude_fenced_commit(conn, control):
+    """Return only after the relay wrote, declined, or can no longer write."""
+    packed = json.dumps(control, separators=(",", ":")).encode("ascii")
+    fence = os.memfd_create("aiza-root-claude-mode", os.MFD_CLOEXEC)
+    try:
+        if os.write(fence, b"P") != 1:
+            return "not_sent"
+        try:
+            if conn.sendmsg([packed], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", fence))]) == len(packed):
+                conn.recv(1)
+        except OSError:
+            pass
+        # The relay opens its own file description and holds this fence only
+        # across the local, nonblocking write. The caller still holds _lock.
+        fcntl.flock(fence, fcntl.LOCK_EX)
+        state = os.pread(fence, 1, 0)
+        if state == b"P":
+            return "not_sent" if os.pwrite(fence, b"C", 0) == 1 else "unknown"
+        return {b"W": "written", b"N": "not_sent"}.get(state, "unknown")
+    finally:
+        os.close(fence)
+
+
+def verb_root_claude_mode(uid, pid, req):
+    return _root_claude_commit(uid, req, runtime=False)
+
+
+def verb_root_claude_runtime(uid, pid, req):
+    return _root_claude_commit(uid, req, runtime=True)
+
+
+def _root_claude_commit(uid, req, *, runtime):
+    identities = _root_claude_mode_fields(uid, req, runtime=runtime)
+    fields = ("action", "value") if runtime else ("expected_mode", "mode")
+    user, op = req["user"], req["operation_id"]
+    key = (user, op)
+    binding = (req["sid"], req["generation"], req["expires_at"], identities,
+               req["relay_generation"], runtime, *(req[field] for field in fields))
+    keep_until = time.time() + UNLOCK_ABSOLUTE_MAX
+    until_ns = time.monotonic_ns() + 1_000_000_000
+
+    def reply(status):
+        return {"ok": True, "status": status, "operation_id": op}
+
+    with _lock:
+        now = time.time()
+        if not _root_codex_window_allowed(req, now):
+            return reply("not_sent")
+        for old_key, entry in tuple(_root_claude_operations.items()):
+            if entry[0] <= now:
+                del _root_claude_operations[old_key]
+        old = _root_claude_operations.get(key)
+        if old is not None:
+            return reply(old[2] if old[1] == binding else "not_sent")
+        if len(_root_claude_operations) >= _ROOT_CODEX_OPERATIONS_MAX:
+            return reply("not_sent")
+        _root_claude_operations[key] = (keep_until, binding, "unknown")
+
+    status = "not_sent"
+    try:
+        with _root_claude_mode_connection(user, req["sid"], identities) as (conn, current):
+            with _lock:
+                if current() and time.monotonic_ns() < until_ns and _root_codex_window_allowed(req, time.time()):
+                    status = "unknown"
+                    command = {field: req[field] for field in (
+                        "sid", "relay_generation", "operation_id", "expires_at", *fields)}
+                    verb = "runtime" if runtime else "commit"
+                    status = _root_claude_fenced_commit(conn, dict(command, verb=verb, until_ns=until_ns))
+    except OSError:
+        pass
+    finally:
+        with _lock:
+            _root_claude_operations[key] = (keep_until, binding, status)
+    return reply(status)
+
+
 _VERBS = {
     "mint-registration-token": verb_mint_registration_token,
+    "mint-web-registration-token": verb_mint_web_registration_token,
+    "web-registration-status": verb_web_registration_status,
+    "open-first-key-window": verb_open_first_key_window,
     "begin-registration": verb_begin_registration,
     "finish-registration": verb_finish_registration,
     "begin-assertion": verb_begin_assertion,
     "finish-assertion": verb_finish_assertion,
     "status": verb_status,
+    "root-codex-control": verb_root_codex_control,
+    "root-codex-runtime": verb_root_codex_runtime,
+    "root-codex-control-status": verb_root_codex_control_status,
+    "root-claude-mode": verb_root_claude_mode,
+    "root-claude-runtime": verb_root_claude_runtime,
+    "root-claude-mode-status": verb_root_claude_mode_status,
+    "codex-display-register": verb_codex_display_register,
+    "codex-display-report": verb_codex_display_report,
+    "codex-display-read": verb_codex_display_read,
+    "window-snapshot": verb_window_snapshot,
     "touch": verb_touch,
+    "authz": verb_authz,
     "regrant": verb_regrant,
     "lock": verb_lock,
     "list-credentials": verb_list_credentials,
     "revoke-credential": verb_revoke_credential,
+    "card-list": verb_card_list,
+    "card-begin": verb_card_begin,
+    "card-finish": verb_card_finish,
 }
 
 
@@ -1879,36 +2911,34 @@ _VERBS = {
 # docstring) rather than something systemd itself times out and treats as a
 # failure.
 # ---------------------------------------------------------------------------
+def _sweep_windows():
+    with _lock:
+        now = time.time()
+        for states in (_assert_states, _card_states):
+            for scope, state in list(states.items()):
+                if state[1] <= now:
+                    del states[scope]
+        for user, windows in list(_unlocks.items()):
+            expired_root = False
+            for key, window in list(windows.items()):
+                if window.expires_at <= now:
+                    del windows[key]
+                    expired_root |= window.tier == "root"
+                else:
+                    windows[key] = window.extend(now)
+            if not windows:
+                del _unlocks[user]
+            if expired_root and not _has_root_window(user, now):
+                _codex_root_display_store.clear_owner(_resolve_uid(user))
+                revoked = _revoke_access(user)
+                _audit("expire", user, "ok" if revoked else "failed",
+                       **({} if revoked else {"reason": "revoke-unverified-stopped-unit"}))
+
+
 def _sweeper():
     while True:
         time.sleep(SWEEP_INTERVAL)
-        now = time.time()
-        expired = []
-        with _lock:
-            for user, entry in list(_unlocks.items()):
-                unlocked_at, expires_at, tier = entry
-                if expires_at <= now:
-                    del _unlocks[user]
-                    expired.append(user)
-                    continue
-                # Same formula verb_touch uses, still capped at the absolute
-                # ceiling -- once that ceiling is behind `now`, this stops
-                # extending and a later sweep's `expires_at <= now` check
-                # above closes the window like any other expiry.
-                new_expires_at = min(now + UNLOCK_TTL, unlocked_at + UNLOCK_ABSOLUTE_MAX)
-                if new_expires_at > expires_at:
-                    _unlocks[user] = (unlocked_at, new_expires_at, tier)
-        for user in expired:
-            # See verb_lock's own comment on the same pattern: `revoked` is
-            # False only when _revoke_access() had to fall back to
-            # _stop_unit() because it could not confirm the ordinary revoke
-            # took effect -- reflect that in the audit trail rather than
-            # always logging "ok".
-            revoked = _revoke_access(user)
-            if revoked:
-                _audit("expire", user, "ok")
-            else:
-                _audit("expire", user, "failed", reason="revoke-unverified-stopped-unit")
+        _sweep_windows()
 
 
 # ---------------------------------------------------------------------------

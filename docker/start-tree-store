@@ -1,0 +1,13 @@
+#!/bin/sh
+# The work tree's store in a container (docker/entrypoint.sh, docker/room/entrypoint.sh): as root, in place of
+# a host's aiza-tree-store.service. The store wants its notice ledger made once by an administrator and never
+# makes one by itself (aiza-tree-store --init-notice-epochs); a container has nobody to do it, so it is made here, but
+# only where there is no tree at all yet. A tree whose ledger is missing is left to say so and stop.
+# No Discord notices from a container.
+set -eu
+data="${AIZA_TREE_DIR:-/var/lib/aiza-tree}"
+store="${AIZA_TREE_STORE:-/usr/local/sbin/aiza-tree-store}"
+if [ ! -e "$data/nodes.json" ] && [ ! -e "$data/notice-epochs.json" ]; then
+  "$store" --init-notice-epochs
+fi
+AIZA_TREE_NOTIFY_HELPER= exec "$store"

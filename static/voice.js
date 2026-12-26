@@ -8,8 +8,7 @@
 "use strict";
 
   // ---- voice mode (the deployment notes, 2026-11-08) ----------------------------------
-  // The user: "aiza を音声だけで操作するモード…クリックやフォーカスの移動が
-  // 手作業になって、完全なハンズフリーでは使えない". 🎙 turns it on: the
+  // The user. 🎙 turns it on: the
   // browser's speech recognition listens all the time; a few fixed words
   // act at once (次・読んで・ストップ・はい/いいえ・送信…), everything else goes
   // to the server's resident Haiku (POST /voice/command), which answers with
@@ -31,8 +30,7 @@
   // Japanese runs on with no space; a space only between two Latin words.
   const voiceJoin = (a, b) => a + (a && /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b) ? " " : "") + b;
   // Dictation goes where the cursor is, replacing a selection (2026-11-11,
-  // the user: マウスで選択してから喋ったら、選択したところが消えてそこに
-  // 文字が入るように。今は常に一番後ろに追加される). The textarea keeps its
+  // the user). The textarea keeps its
   // selection while focus is elsewhere, so a selection made before speaking
   // still counts. After it, the cursor sits after what was put in.
   function voiceSplice(base, start, end, text) {
@@ -54,17 +52,18 @@
 
   function voiceShow(heard) {
     const st = voiceBarEl.querySelector(".st");
-    st.textContent = voiceDraft
-      ? t("voice.dictating_into_l_say_send", { l: labelOf(voiceDraft.session) })
-      : voicePending ? `❓ ${voicePending.say}` : (heard ? `👂 ${heard}` : t("voice.listening"));
+    const { ICON, ic } = window.aizaIcons;
+    if (voiceDraft) st.textContent = t("voice.dictating_into_l_say_send", { l: labelOf(voiceDraft.session) });
+    else if (voicePending) st.replaceChildren(ic(ICON.askBack, "❓"), " " + voicePending.say);
+    else if (heard) st.replaceChildren(ic(ICON.heard, "👂"), " " + heard);
+    else st.textContent = t("voice.listening");
   }
   function labelOf(id) {
     const s = lastSessions.find((x) => x.id === id);
     return s ? s.label : id;
   }
   // Short sounds instead of words for the frequent acknowledgements
-  // (2026-11-08, the user: the talkback was too much, and 「送信しました」was
-  // lost under the reading of replies). A tone can overlap speech and still
+  // (2026-11-08, the user). A tone can overlap speech and still
   // be told apart. The context is made on 🎙's own tap (browsers start
   // audio only from one).
   let voiceAudio = null;
@@ -118,8 +117,7 @@
           const u = utterance(c);
           u.onend = u.onerror = once;
           // Android's speech often reports its end late or not at all, and
-          // listening waited for it (2026-11-09, the user: after 「停止しますか」
-          // nothing was heard for a while): go on after the time it should take.
+          // listening waited for it (2026-11-09, the user): go on after the time it should take.
           timer = setTimeout(once, 600 + c.length * 120);
           speechSynthesis.speak(u);
         };
@@ -159,11 +157,9 @@
     r.lang = "ja-JP";
     r.continuous = true;
     r.interimResults = true;
-    // What is being recognized is shown as it comes (2026-11-08, the user:
-    // the text arrived all at once, well after speaking, with nothing to
-    // see before): while dictating, straight in the input box (replaced
+    // What is being recognized is shown as it comes (2026-11-08, the user): while dictating, straight in the input box (replaced
     // as the guess changes, kept when final); otherwise on the bar.
-    // Android's Chrome (2026-11-09, the user: text came in many times over)
+    // Android's Chrome (2026-11-09, the user)
     // hands back results already given -- the same final again, and each
     // final holding everything said so far in this run. A final is taken
     // once per index, and on Android only the part after the last one.
@@ -249,7 +245,7 @@
   function voiceStart() {
     if (!SpeechRec) return ui.toast(t("voice.use_chrome_or_edge_voice"), { error: true });
     voiceOn = true;
-    voiceBtns.forEach((b) => b.classList.add("on"));
+    voiceBtns.forEach((b) => { b.classList.add("on"); b.setAttribute("aria-pressed", "true"); });
     voiceBarEl.hidden = false;
     try { voiceAudio = voiceAudio || new (window.AudioContext || window.webkitAudioContext)(); voiceAudio.resume(); } catch (e) {}
     voiceShow();
@@ -260,20 +256,22 @@
     voiceOn = false;
     voicePending = null;
     voiceDraft = null;
-    voiceBtns.forEach((b) => b.classList.remove("on"));
+    // (the chat's 🎙 stays pressed while it still reads aloud: .active, speak.js)
+    voiceBtns.forEach((b) => { b.classList.remove("on"); b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false"); });
     voiceBarEl.hidden = true;
     try { voiceRec && voiceRec.abort(); } catch (e) {}
     voiceRec = null;
     voiceHush();
   }
-  { const vb = document.getElementById("voice-btn"); vb.addEventListener("click", () => openAudioMenu(vb)); }
+  { const vb = document.getElementById("voice-btn"); vb.addEventListener("click", () => openAudioMenu(ui.topAnchor(vb))); }   // (in ⋯ on a narrow bar: under ⋯)
   voiceBarEl.querySelector(".off").addEventListener("click", voiceStop);
 
   async function voiceSend(sid, text) {
+    const sendId = newSendId();
     try {
       await withUnlockRetry(() => api(sessionPath(sid, "/messages", null), {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, submit: true }),
+        body: JSON.stringify({ text, submit: true, send_id: sendId }),
       }));
       voiceTone("sent");
     } catch (e) {
@@ -296,7 +294,7 @@
     try {
       const r = await api("/voice/summary", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: sid }) });
       return r.say || "";
-    } catch (e) { return ""; }
+    } catch (e) { return e.unlockRequired ? t("voice.unlock") : ""; }
   }
   // 「次」: the next session whose turn is yours (and 寝かせ whose date came),
   // opened, its note and a short summary of its last reply read out.
@@ -308,6 +306,7 @@
     if (!s) return voiceSay(t("voice.nothing"));
     voiceTodoDone.add(s.id);
     await voiceOpen(s.id);
+    if (s.locked) return voiceSay(t("voice.unlock"));   // its name and words are not read out either
     const note = (s.task && s.task.text) || "";
     await voiceSay(`${s.label}。${note}`);
     const sum = await voiceSummary(s.id);
@@ -364,7 +363,7 @@
         return voiceSay(a.say);
     }
   }
-  // 中断・停止・再開 (2026-11-08, the user: "セッションの中断・再開も音声で").
+  // 中断・停止・再開 (2026-11-08, the user).
   // 中断 is Esc (Claude stops what it is doing, the session stays); 停止
   // ends the session (asked first, like the green dot); 再開 resumes an
   // ended one with its conversation (the grey dot's ↻).
@@ -383,7 +382,7 @@
     return voiceConfirm(t("voice.stop_l", { l: s.label }), async () => {
       try {
         await withUnlockRetry(() => api(sessionPath(sid, "/stop", null), { method: "POST" }));
-        if (chatNow.id === sid) chatNow.close(); else await refreshSessions();
+        await refreshSessions();
         voiceTone("sent");
       } catch (e) { voiceTone("err"); return voiceSay(e.unlockRequired ? t("voice.unlock") : t("voice.stop_failed")); }
     });
@@ -408,7 +407,7 @@
     const d = voiceDraft;
     if (!textEl.value.trim()) return voiceSay(t("voice.empty"));
     // Dictation goes on after a send, until 「入力終わり」 (2026-11-09, the
-    // user: having to say 「入力」 again after every 送信 was tedious).
+    // user).
     const go = async () => {
       await send(true);
       if (chatNow.id !== d.session) { voiceDraft = null; voiceShow(); }
@@ -418,7 +417,7 @@
     return go();
   }
   function voiceShowTodo() {
-    showTodoView(true);
+    ui.tabs.show("work", "search");   // 探す > 状態 is 番ごと now
     const n = lastSessions.filter((s) => ["you", "due"].includes(taskGroup(s))).length;
     return voiceSay(t("voice.do_n", { n }));
   }
@@ -441,9 +440,7 @@
   });
 
   // Answers to a question (はい/いいえ). Taken from the guess already, not
-  // only once the recognizer settles on it (2026-11-09, the user: answering
-  // 「停止しますか」 took very long -- on Android the settled result comes
-  // well after one stops talking).
+  // only once the recognizer settles on it (2026-11-09, the user).
   const VOICE_YES = /^(はい|はーい|うん|お願い|送って|オッケー|オーケー|OK|いいよ|どうぞ)/i;
   const VOICE_NO = /^(いいえ|いや|やめ|キャンセル|取り消|違う|ちがう|だめ|ダメ|ノー)/;
   const VOICE_DICT_END = /^(入力|書き取り)(終わり|終わって|終了|停止|ストップ|やめ|やめて|止めて|を終わって|を終了|を止めて|をやめて)(して)?$/;
@@ -492,7 +489,7 @@
       if (!chatNow.id) return voiceSay(t("voice.open_session"));
       return voiceInterrupt(chatNow.id);
     }
-    if (/^(停止|停止して|セッションを止めて|セッション停止|終了して)$/.test(n)) {
+    if (/^(停止|停止して|チャットを止めて|チャット停止|セッションを止めて|セッション停止|終了して)$/.test(n)) {
       if (!chatNow.id) return voiceSay(t("voice.open_session"));
       return voiceStopSession(chatNow.id);
     }
@@ -512,7 +509,7 @@
     if (/^(次|次の|つぎ)$/.test(n)) return voiceTodoNext();
     if (/^(音声モード終了|音声終わり|おしまい)$/.test(n)) { await voiceSay(t("voice.bye")); return voiceStop(); }
     if (/^(読んで|要約して)$/.test(n) && chatNow.id) return voiceSay((await voiceSummary(chatNow.id)) || t("voice.no_reply_yet"));
-    voiceBarEl.classList.add("busy");
+    voiceBarEl.setAttribute("aria-busy", "true");   // the light along its bottom edge, as a busy button's (the deployment notes; was a " …")
     try {
       const a = await api("/voice/command", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -522,7 +519,7 @@
     } catch (e) {
       voiceTone("err");
     } finally {
-      voiceBarEl.classList.remove("busy");
+      voiceBarEl.removeAttribute("aria-busy");
       voiceShow();
     }
   }

@@ -108,8 +108,8 @@ export function coreTests(label, mk, opts = {}) {
       const r = b.node('done-sync.mjs');
       assert.equal(r.status, 0, r.stderr);
       assert.match(r.stdout, /todo 2 refs 2/);
-      assert.match(r.stdout, /mail 18a000000000000c archived 片付け待ち/);
-      assert.match(r.stdout, /mail 18a00000000000a1 archived \(misc:noaction の refs\)/);
+      assert.match(r.stdout, /mail 18a000000000000c archived\+read 片付け待ち/);
+      assert.match(r.stdout, /mail 18a00000000000a1 archived\+read \(misc:noaction の refs\)/);
       const by = Object.fromEntries(b.items().items.map(i => [i.id, i]));
       assert.ok(by['mail:18a000000000000c'].synced);
       assert.ok(by['misc:noaction'].synced);

@@ -61,7 +61,7 @@ FAKES = r"""
     }
     return realFetch(url, opt);
   };
-  window.__menu = () => [...document.querySelectorAll('.audio-menu button')].filter((b) => !b.hidden).map((b) => b.textContent);
+  window.__menu = () => [...document.querySelectorAll('.audio-menu button, .audio-menu a.jump')].filter((b) => !b.hidden).map((b) => b.textContent);
   // a tap on the sentence that starts with `s` in the bubble that has it (a click there, as a finger's)
   window.__tapAt = (s) => {
     const w = document.createTreeWalker(document.getElementById('messages'), NodeFilter.SHOW_TEXT);
@@ -92,7 +92,7 @@ def live(*events):
     return faults({STREAM: [{"sse": list(events)}]})
 
 
-MENU_ON = "document.getElementById('audio-btn').click(); tap('.audio-menu button', '🔇 読み上げ オフ')"
+MENU_ON = "document.getElementById('audio-btn').click(); tap('.audio-menu button, .audio-menu a.jump', '🔇 読み上げ オフ')"
 LIVE = "最初の文です。English is read in English. 詳しくは https://example.com/a を見て。\n```\ncode\n```"
 HIST = [ev(1, "user_message", "質問"),
         ev(2, "agent_output", "一つ目の文です。二つ目の文です。三つ目の文です。"),
@@ -105,7 +105,7 @@ CASES = {
     "on from the menu, a live reply in pieces": (ENDED, [
         (FAKES + "localStorage.setItem('aiza-speak-rate', '1.5'); localStorage.setItem('aiza-speak-rate-en', '2');"
                  " localStorage.setItem('aiza-speak-voice', 'kyoko')", 100),
-        ("document.getElementById('audio-btn').click(); out.menu = window.__menu(); tap('.audio-menu button', '🔇 読み上げ オフ')", 500),
+        ("document.getElementById('audio-btn').click(); out.menu = window.__menu(); tap('.audio-menu button, .audio-menu a.jump', '🔇 読み上げ オフ')", 500),
         ("out.menu2 = window.__menu(); out.active = document.getElementById('audio-btn').classList.contains('active');"
          " out.loop = window.__played.filter((p) => p[0] === 'loop').length; " + live(ev(2, "agent_output", LIVE)), 4500),
         (SAID + "; document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))", 300),
@@ -126,7 +126,7 @@ CASES = {
         (FAKES + "navigator.mediaDevices.enumerateDevices = async () => [{ kind: 'audiooutput', deviceId: 'default', label: '' },"
                  " { kind: 'audiooutput', deviceId: 'spk2', label: '' }, { kind: 'audioinput', deviceId: 'mic', label: '' }];"
                  " navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [] });", 100),
-        ("document.getElementById('audio-btn').click(); tap('.audio-menu button', '⚙ 設定')", 500),
+        ("document.getElementById('audio-btn').click(); tap('.audio-menu button, .audio-menu a.jump', '⚙ 設定')", 500),
         ("const p = document.querySelector('#speak-settings'); out.menuGone = !document.querySelector('.audio-menu');"
          " out.heads = [...p.querySelectorAll('.speak-pop-lang')].map((e) => e.textContent);"
          " out.selects = [...p.querySelectorAll('label')].filter((l) => !l.hidden).map((l) => [l.firstChild.textContent, [...l.querySelector('select').options].map((o) => o.value)]);"
@@ -156,12 +156,32 @@ CASES = {
     ]),
     "other sessions: name and summary; the lock screen's ⏸": ({"POST /voice/summary": [{"every": True, "body": {"say": "要約です"}}]}, [
         (FAKES, 100),
-        ("document.getElementById('audio-btn').click(); out.menu = window.__menu(); tap('.audio-menu button', '🔇 裏も読む オフ')", 500),
+        ("document.getElementById('audio-btn').click(); out.menu = window.__menu(); tap('.audio-menu button, .audio-menu a.jump', '🔇 ほかのチャットも読む オフ')", 500),
         ("out.menu2 = window.__menu(); fetch('/agents/api/__bump')", 21500),
         ("out.bg = window.__said.map((x) => x[0]); window.__ms.pause()", 300),
         ("out.after = window.__menu(); out.stored = [localStorage.getItem('aiza-speak'), localStorage.getItem('aiza-speak-bg')];"
          " window.__said = []; window.__ms.play()", 300),
         ("out.played = window.__said.map((x) => x[0]); out.on = document.getElementById('audio-btn').classList.contains('active')", 100),
+    ]),
+    "another session behind the passkey window": ({"POST /voice/summary": [{"every": True, "status": 403,
+                                                  "body": {"error": "locked", "unlock_required": True, "tier": "host"}}]}, [
+        (FAKES, 100),
+        ("document.getElementById('audio-btn').click(); tap('.audio-menu button, .audio-menu a.jump', '🔇 ほかのチャットも読む オフ')", 500),
+        ("fetch('/agents/api/__bump')", 21500),
+        ("out.bg = window.__said.map((x) => x[0])", 100),
+    ]),
+    "another session whose kind goes to no model": ({"POST /voice/summary": [{"every": True, "body": {"say": "", "kind": "email"}}]}, [
+        (FAKES, 100),
+        ("document.getElementById('audio-btn').click(); tap('.audio-menu button, .audio-menu a.jump', '🔇 ほかのチャットも読む オフ')", 500),
+        ("fetch('/agents/api/__bump')", 21500),
+        ("out.bg = window.__said.map((x) => x[0]); window.__said = []", 100),
+    ]),
+    "one waiting on a prompt, or whose summary fails, by its kind": ({"POST /voice/summary": [{"every": True, "status": 503, "body": {"error": "x"}}]}, [
+        (FAKES, 100),
+        ("document.getElementById('audio-btn').click(); tap('.audio-menu button, .audio-menu a.jump', '🔇 ほかのチャットも読む オフ')", 1000),
+        ("window.__said = []; const at = { mail: ['mail-tui', 'host'], root: ['root-shell', 'root'], host: ['host-shell', 'host'], home: ['claude-tui-home1', 'ssh:home1'], dev: ['claude-tui', 'container'] };"
+         " for (const k in at) for (const prompt of [true, false]) bgAnnounce({ id: 'aaaaaaaaaa99', label: '題の' + k, preset: at[k][0], tmux_location: at[k][1] }, { state: 'you', text: '状態の' + k, prompt })", 4000),
+        ("out.bg = window.__said.map((x) => x[0])", 100),
     ]),
     "a piece stalled in a hidden tab starts again": (ENDED, [
         (FAKES + "window.__hold = true", 100),
@@ -190,7 +210,7 @@ class PageSpeakTest(unittest.TestCase):
 
     def test_on_from_the_menu_a_live_reply_in_pieces(self):
         out = self.got("on from the menu, a live reply in pieces")
-        self.assertEqual(out["menu"], ["🔇 読み上げ オフ", "🎙 音声モード オフ", "🔇 裏も読む オフ", "⚙ 設定"])
+        self.assertEqual(out["menu"], ["🔇 読み上げ オフ", "🎙 音声モード オフ", "🔇 ほかのチャットも読む オフ", "⚙ 設定"])
         self.assertEqual(out["menu2"][0], "🔊 読み上げ オン")
         self.assertTrue(out["active"])
         self.assertGreaterEqual(out["loop"], 1)          # the keep-alive clip plays while 🔊 is on
@@ -250,13 +270,32 @@ class PageSpeakTest(unittest.TestCase):
 
     def test_other_sessions_by_name_and_summary_and_the_lock_screen(self):
         out = self.got("other sessions: name and summary; the lock screen's ⏸")
-        self.assertEqual(out["menu2"][2], "🔊 裏も読む オン")
-        self.assertEqual(out["bg"], ["ほかのセッションの返事も読み上げます", "s2。", "要約です"])
+        self.assertEqual(out["menu2"][2], "🔊 ほかのチャットも読む オン")
+        self.assertEqual(out["bg"], ["ほかのチャットの返事も読み上げます", "s2。", "要約です"])
         self.assertEqual(self.posted(out, "/voice/summary"), [{"session_id": "aaaaaaaaaa02", "brief": True}])
-        self.assertEqual(out["after"][2], "🔇 裏も読む オフ")
+        self.assertEqual(out["after"][2], "🔇 ほかのチャットも読む オフ")
         self.assertEqual(out["stored"], ["0", "0"])
         self.assertEqual(out["played"], ["読み上げをオンにしました"])   # the lock screen's ▶ turns 🔊 on
         self.assertTrue(out["on"])
+
+    def test_another_session_behind_the_window_is_not_named(self):
+        out = self.got("another session behind the passkey window")
+        said = "".join(out["bg"])
+        self.assertIn("解錠してください", said)
+        self.assertNotIn("s2", said)
+        self.assertNotIn("見てください", said)
+
+    def test_another_session_that_goes_to_no_model(self):
+        out = self.got("another session whose kind goes to no model")
+        self.assertEqual(out["bg"], ["ほかのチャットの返事も読み上げます", "Email のチャットに返事が来ました"])
+        out = self.got("one waiting on a prompt, or whose summary fails, by its kind")
+        said = "".join(out["bg"])
+        for name in ("Email の", "root の", "ホストの", "自宅の PC の"):
+            self.assertEqual(said.count(f"{name}チャットに返事が来ました"), 2, said)
+        for k in ("mail", "root", "host", "home"):
+            self.assertNotIn(f"題の{k}", said)
+            self.assertNotIn(f"状態の{k}", said)
+        self.assertEqual((said.count("題のdev"), said.count("状態のdev")), (2, 2))
 
     def test_a_piece_stalled_in_a_hidden_tab_starts_again(self):
         out = self.got("a piece stalled in a hidden tab starts again")

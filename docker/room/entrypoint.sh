@@ -19,13 +19,25 @@ install -d -m 755 /var/log/aiza-room
 install -d -o aiza -g aiza -m 700 /var/lib/aiza /var/lib/aiza/gateway-state   # bound from the room's data
 install -d -o root -g aiza -m 770 /run/aiza-room /run/aiza-room/kick   # the gateway's notes: who was sent out
 install -d -o root -g root -m 700 /run/aiza-room-lock   # aiza-room-start-backend's locks: root's only, outside anything aiza can write
+install -d -o root -g aiza -m 750 /etc/aiza/demo-viewer   # the seats' viewer keys, for the 新着 tab's route (ext/digest/gateway.py)
 export AIZA_DEMO_ROOM
 
-pids=""
+# The work tree's store (aiza-tree-store, root), as on a host: each person's
+# backend asks it over /run/aiza-tree/sock and is told apart by uid. Kept in
+# the room (gone with it); no Discord notices from here.
+/usr/local/sbin/aiza-start-tree-store >>/var/log/aiza-room/tree.log 2>&1 &
+pids="$!"
 n=1
 while [ "$n" -le "$AIZA_DEMO_SEATS" ]; do
   user="demo$n"
   getent passwd "$user" >/dev/null || { echo "aiza-room: no user $user" >&2; exit 1; }
+  # The seat's viewer key: the seat's digest server checks the gateway's
+  # X-Aiza-Sig with it. aiza-room-start-backend gives the person a copy outside
+  # sandhome (which the box can write; nothing is made there as root -- review).
+  if [ ! -s "/etc/aiza/demo-viewer/$user.key" ]; then
+    (umask 027; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "/etc/aiza/demo-viewer/$user.key")
+    chown root:aiza "/etc/aiza/demo-viewer/$user.key"
+  fi
   port=$((21000 + n))
   rm -f "/run/aiza-backend/$port.sock"
   socat "UNIX-LISTEN:/run/aiza-backend/$port.sock,fork,user=aiza,group=aiza,mode=600" \

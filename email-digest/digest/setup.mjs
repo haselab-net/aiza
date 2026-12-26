@@ -3,6 +3,9 @@
 //   node <共用のコピー>/digest/setup.mjs status [--json]      何が済んで何が残っているか
 //   node <共用のコピー>/digest/setup.mjs init --name <名前> [--sources gmail,calendar,<読む先>]
 //                                       入口を作り、local/config.json(me・sources)と ~/.config/mailbox/oauth.json を書く
+//   node <共用のコピー>/digest/setup.mjs client < <Google の OAuth クライアントの JSON>
+//                                       自分の OAuth クライアント(Google Cloud Console の「デスクトップアプリ」)を置く。
+//                                       サイトの設定(AIZA_DIGEST_SITE_OAUTH、Docker 版)が oauthClient を本人の場所にしているときだけ
 //   node <共用のコピー>/digest/setup.mjs confirm <読む先>   本人が済ませたと言った手作業(箱のブラウザでのログイン)を記録
 //   node <共用のコピー>/digest/setup.mjs login <gmail|calendar>   (箱の中で)ホストに Google のログインを始めてもらい、箱の画面に出す
 //   node <共用のコピー>/digest/setup.mjs open <読む先>            (箱の中で)箱のブラウザの画面(noVNC)にログインのページを出す
@@ -19,7 +22,12 @@ const LOCAL = process.env.DIGEST_LOCAL || path.join(DATA, 'local');
 const CONFIG = path.join(LOCAL, 'config.json');
 const STATE = path.join(LOCAL, 'setup.json');       // 本人が済ませたと言った手作業({confirmed: {<読む先>: 時刻, …}})
 const OAUTH = path.join(HOME, '.config', 'mailbox', 'oauth.json');
-const ACCOUNTS = path.join(LOCAL, 'accounts.json');   // 箱のブラウザでログインしている名前(whoami が書く。{読む先: {name, at}})
+const ACCOUNTS = path.join(LOCAL, 'accounts.json');
+// このサイトの Google のログインの設定の雛形(~/.config/mailbox/oauth.json に写す)。研究室のホストは /opt/gdrive-tool のもの(下の init)。
+// Docker 版は {python, oauthClient: "~/…/client.json", redirectUri: "http://localhost:<port>/gdrive", loginHere: true}:
+// クライアントは本人が置く(client)。研究室の公開用クライアントが Google の審査に通ったら、雛形の oauthClient をそれにすれば誰でも動く
+const SITE_OAUTH = process.env.AIZA_DIGEST_SITE_OAUTH || '';
+const homePath = p => String(p || '').replace(/^~(?=\/)/, HOME);   // 箱のブラウザでログインしている名前(whoami が書く。{読む先: {name, at}})
 // 選べる読む先。gmail は芯(外せない)。calendar はログインだけ。ほかは拡張の読む先(表示名のある ext/<名前>.mjs)で、
 // loginUrl のあるものは本人が箱のブラウザでログインする
 process.env.DIGEST_DATA ||= DATA;   // ext.mjs が読む設定を、この箱のものに合わせてから
@@ -46,7 +54,7 @@ export function chosen(c = readJson(CONFIG)) {
 }
 
 // 手順の一覧。done は今のファイルから決める(覚えておくのは本人の手作業の「済んだ」だけ)
-// claude.ai の Gmail コネクタの手順は 2026-11-24 に外した(gmail.py が gmail.modify で全部できる。利用者「手順を外して修正してください」)
+// claude.ai の Gmail コネクタの手順は 2026-11-24 に外した(gmail.py が gmail.modify で全部できる。利用者)
 const MODIFY = 'https://www.googleapis.com/auth/gmail.modify';
 function gmailStep() {
   const tok = readJson(path.join(HOME, '.gmail', 'token.json')), has = fs.existsSync(path.join(HOME, '.gmail', 'token.json'));
@@ -67,8 +75,11 @@ export function status() {
     // 入口と、Google のログインに使う研究室の共用の設定(~/.config/mailbox/oauth.json)。どちらも init が自動で作る。アカウントとは関係しない
     { id: 'entries', label: '箱の準備(自動)', label_key: 'digest.setup.step.entries', done: isFile(path.join(DATA, 'start.sh')) && isFile(path.join(DATA, 'run-check.sh')) && !!readJson(OAUTH) },
     // gmail.py だけで一覧・本文・アーカイブができるのは gmail.modify のトークン(2026-10-09 から)。それより前の読み取り専用のものはログインし直す
-    gmailStep(),
   ];
+  // 自分の OAuth クライアント(Docker 版。雛形の oauthClient が本人の場所で、まだ置いていないとき)
+  const site = SITE_OAUTH ? readJson(SITE_OAUTH) : null, cl = site && homePath(site.oauthClient);
+  if (cl && cl.startsWith(HOME + '/')) steps.push({ id: 'client', label: 'Google の OAuth クライアントを置く(自分で作ったもの)', label_key: 'digest.setup.step.client', done: isFile(cl) });
+  steps.push(gmailStep());
   if (src.includes('calendar')) steps.push({ id: 'calendar', label: 'Google カレンダーにログイン', label_key: 'digest.setup.step.calendar', done: fs.existsSync(path.join(HOME, '.gcal', 'token.json')), login: 'google', account: line(path.join(HOME, '.gcal', 'account')) });
   steps.push({ id: 'claude', label: '新着まとめ用の Claude ログイン', label_key: 'digest.setup.step.claude', done: fs.existsSync(path.join(HOME, '.claude', '.credentials.json')),
     account: fs.existsSync(path.join(HOME, '.claude', '.credentials.json')) ? (((readJson(path.join(HOME, '.claude.json')) || {}).oauthAccount || {}).emailAddress || '') : '' });
@@ -104,7 +115,11 @@ export function init({ name, sources }) {
   c.me = me; c.sources = [...new Set(['gmail', ...src])];
   writeJson(CONFIG, c);
   // 3. Google のログインの設定(共用の OAuth クライアント。戻り先のホストはホストの設定ファイルから)
-  if (!readJson(OAUTH)) {
+  if (!readJson(OAUTH) && SITE_OAUTH) {
+    const site = readJson(SITE_OAUTH);
+    if (!site) throw new Error('サイトの Google の設定が読めない: ' + SITE_OAUTH);
+    writeJson(OAUTH, { ...site, ...(site.oauthClient ? { oauthClient: homePath(site.oauthClient) } : {}) });
+  } else if (!readJson(OAUTH)) {
     let host = ''; try { host = fs.readFileSync('/opt/gdrive-tool/public-host', 'utf8').trim(); } catch {}
     writeJson(OAUTH, { python: '/opt/gdrive-tool/venv/bin/python3', oauthClient: '/opt/gdrive-tool/config.json', ...(host ? { publicHost: host } : {}) });
   }
@@ -126,6 +141,20 @@ export async function whoami(what) {
   else delete acc[what];
   writeJson(ACCOUNTS, acc);
   return got === null ? null : name;
+}
+
+// 本人の OAuth クライアントを置く(Google がくれた JSON をそのまま)。置き場はサイトの雛形が決めた本人の場所だけ
+export function client(text) {
+  const site = SITE_OAUTH ? readJson(SITE_OAUTH) : null, cl = site && homePath(site.oauthClient);
+  if (!cl || !cl.startsWith(HOME + '/')) throw new Error('このサイトでは OAuth クライアントを置けない(サイトのものを使う)');
+  let j; try { j = JSON.parse(String(text || '')); } catch { throw new Error('JSON として読めない'); }
+  const c = j && (j.installed || j.web);
+  if (!c || typeof c.client_id !== 'string' || typeof c.client_secret !== 'string' || !/\.apps\.googleusercontent\.com$/.test(c.client_id))
+    throw new Error('Google の OAuth クライアントの JSON ではない(Google Cloud Console の「デスクトップアプリ」の JSON をそのまま)');
+  const kind = j.installed ? 'installed' : 'web';
+  // auth_uri・token_uri は Google の決まった値だけ(漏洩対策: 渡された JSON のまま写すと、認可コードと秘密が別の所へ行き得る)
+  writeJson(cl, { [kind]: { client_id: c.client_id, client_secret: c.client_secret, auth_uri: 'https://accounts.google.com/o/oauth2/auth', token_uri: 'https://oauth2.googleapis.com/token' } });
+  return status();
 }
 
 export function confirm(what) {
@@ -150,7 +179,7 @@ export function openBox(url) {
 }
 async function hostLogin(which) {
   // ホストの aiza の backend が本人として gmail.py/gcal.py login を始め、承認の URL を返す(箱では待ち受けられない)
-  const c = readJson(CONFIG) || {}, base = c.notifyUrl || `http://172.17.0.1:${23000 + os.userInfo().uid - 1000}/notify`;
+  const c = readJson(CONFIG) || {}, base = c.notifyUrl || process.env.DIGEST_NOTIFY_URL || `http://172.17.0.1:${23000 + os.userInfo().uid - 1000}/notify`;
   const res = await fetch(base.replace(/\/notify$/, '/digest/setup/login'), { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ which }), signal: AbortSignal.timeout(60000) });
   const d = await res.json().catch(() => ({}));
@@ -170,6 +199,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (cmd === 'status') show(status());
     else if (cmd === 'init') show(init({ name: opt('name'), sources: opt('sources') }));
     else if (cmd === 'confirm') show(confirm(rest[0]));
+    else if (cmd === 'client') show(client(fs.readFileSync(0, 'utf8')));
     else if (cmd === 'login') {
       if (!['gmail', 'calendar'].includes(rest[0])) throw new Error('login gmail|calendar');
       const url = await hostLogin(rest[0]);
@@ -189,6 +219,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const n = await whoami(rest[0]);
       console.log(rest.includes('--json') ? JSON.stringify(n === null ? { loggedOut: true } : { name: n }) : n === null ? '(ログインが切れている)' : (n || '(読めなかった)'));
     } else if (cmd === 'close') { desktop(['stop', '--shared']); console.log('箱の画面を閉じた'); }
-    else { console.error('usage: setup.mjs status [--json] | init --name <名前> [--sources a,b] | confirm <what> | login gmail|calendar | open <読む先> | show <URL> | whoami <読む先> | close'); process.exit(2); }
+    else { console.error('usage: setup.mjs status [--json] | init --name <名前> [--sources a,b] | client < <JSON> | confirm <what> | login gmail|calendar | open <読む先> | show <URL> | whoami <読む先> | close'); process.exit(2); }
   } catch (e) { console.error(String(e.message || e)); process.exit(1); }
 }

@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""aiza-demo-ask — root, on the demo host: one Claude API request for the lab's
+usage analysis (aiza-demo-analyze, run on the lab's server, asks through ssh).
+The request body (JSON) comes on stdin, the API's answer goes to stdout; nothing
+is kept here. The API key stays on this host (/etc/aiza-demo/anthropic.key).
+Only the Messages API, with no tools and a bounded size."""
+import json, sys, urllib.request
+
+KEY = "/etc/aiza-demo/anthropic.key"
+MODELS = ("claude-sonnet-5-5", "claude-haiku-5-5")
+
+
+def main():
+    raw = sys.stdin.buffer.read(1_000_000 + 1)
+    if len(raw) > 1_000_000:
+        sys.exit("too large")
+    req = json.loads(raw)
+    if set(req) - {"model", "max_tokens", "messages"} or req.get("model") not in MODELS or not 0 < int(req.get("max_tokens", 0)) <= 4000:
+        sys.exit("refused")
+    r = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(req).encode(), headers={
+        "x-api-key": open(KEY).read().strip(), "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    with urllib.request.urlopen(r, timeout=300) as resp:
+        sys.stdout.write(resp.read().decode())
+
+
+if __name__ == "__main__":
+    main()

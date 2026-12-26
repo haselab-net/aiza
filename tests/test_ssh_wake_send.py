@@ -47,7 +47,7 @@ class SshWakeSendTest(unittest.TestCase):
         B.LINKS_PATH = self.root / "links.json"
         B.session_dir = lambda sid: self.root / sid
         self.sent, self.events, self.woken, self.handoffs = [], [], [], []
-        B.send_message = lambda sid, text, submit=True, from_user=None: self.sent.append((sid, text, from_user))
+        B.send_message = lambda sid, text, submit=True, from_user=None, **kw: self.sent.append((sid, text, from_user))
         B.append_event = lambda sid, ev: self.events.append((sid, ev))
         B.handoff_record = lambda frm, to, text: self.handoffs.append((frm, to))
         self.awake = {"pc": False, "other": False}
@@ -62,6 +62,9 @@ class SshWakeSendTest(unittest.TestCase):
         p = mock.patch.dict(B.SSH_MACHINES, MACHINES, clear=True)
         p.start()
         self.addCleanup(p.stop)
+        c = mock.patch.object(B, "_ssh_count", lambda m: None)      # its own thread is not the test (test_ssh_renew)
+        c.start()
+        self.addCleanup(c.stop)
         t = mock.patch.object(B.threading, "Thread", HeldThread)
         t.start()
         self.addCleanup(t.stop)
@@ -142,6 +145,18 @@ class SshWakeSendTest(unittest.TestCase):
         sid, ev = self.events[0]
         self.assertEqual(sid, P)
         self.assertIn("起きなかった", ev["text"])
+
+        self.assertNotIn("Issue が Ready", ev["text"])
+
+    def test_mail_parent_wake_failure_keeps_no_body(self):
+        self.wakes_up = False
+        self.assertFalse(B.send_message_waking(P, "PRIVATE_MAIL_SENTINEL",
+                                               talk_origin={"kind": "mail", "session": A}))
+        self.run_threads()
+        self.assertEqual(self.to_p(), [])
+        self.assertEqual(len(self.events), 1)
+        self.assertIn("起きなかった", self.events[0][1]["text"])
+        self.assertNotIn("PRIVATE_MAIL_SENTINEL", str(self.events))
 
     def test_notice_on_sent_after_wake(self):
         done = []

@@ -1,0 +1,44 @@
+/* ext/digest's page part (ext/digest/README.md): the 新着まとめ over the page,
+   and its line on top of the to-do list. */
+#todo-modal .item.digest { background: var(--fold-bg); border-radius: var(--radius-md); }
+#email-overlay { position: fixed; inset: 0; z-index: 65; background: var(--color-background); display: flex; flex-direction: column; }
+#email-overlay[hidden] { display: none; }
+/* The 新着 tab (the deployment notes): under the header, in the page's column. */
+#email-overlay.as-tab { position: static; flex: 1; min-height: 0; z-index: auto; }
+#email-overlay.as-tab .bar { display: none; }
+/* Replace only the list content. The drawer header and the adjacent chat stay usable. */
+body[data-tab="inbox"] #view-list { display: none !important; }
+#email-overlay.as-tab iframe { min-height: 0; }
+#email-overlay .bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.7rem; background: var(--color-card); color: var(--color-foreground); border-bottom: 1px solid var(--color-border); }
+#email-overlay .bar span { flex: 1; font-weight: bold; }
+#email-overlay .bar .close { background: none; border: none; color: var(--color-foreground); font-size: 1.1rem; cursor: pointer; }
+/* the digest's Claude logged out or run out (2026-12-03) */
+#email-overlay .digest-login { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.8rem; background: var(--danger); color: #fff; font-size: 0.9rem; }
+#email-overlay .digest-login[hidden] { display: none; }
+#email-overlay .digest-login span { flex: 1; }
+#email-overlay .digest-login button { background: var(--color-primary); color: var(--color-primary-foreground); border: none; border-radius: var(--radius-md); padding: 0.3rem 0.7rem; font-weight: bold; cursor: pointer; }
+#email-overlay iframe { flex: 1; border: none; width: 100%; background: var(--color-background); color-scheme: normal; }
+/* Starting the digest (digest-setup.js, on /email/ when the digest is off): the choices, then the steps left. */
+body .digest-setup { padding: 1.5rem 1rem; color: var(--color-foreground); margin: 0 auto; box-sizing: border-box; }
+/* its words as shadcn's Typography (F3, 2026-12-16; examples typography-*.tsx at e6e247e855b0, as CSS):
+   what it says now = typography-large, the status = typography-muted, a paragraph = typography-p's leading-7 */
+body .digest-setup .msg { font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; }
+body .digest-setup .status { color: var(--color-muted-foreground); font-size: 0.875rem; line-height: 1.25rem; min-height: 1.2em; }
+body .digest-setup .tut { color: var(--link); font-size: 0.9rem; }
+body .digest-setup, body .digest-setup .body { display: flex; flex-direction: column; gap: 0.6rem; max-width: 40rem; width: 100%; }
+body .digest-setup[hidden] { display: none; }
+body .digest-setup p { margin: 0; line-height: 1.75rem; }
+body .digest-setup .choose { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+body .digest-setup .name input { width: 14rem; max-width: 100%; }
+body .digest-setup button:disabled { opacity: 0.6; }
+body .digest-setup .steps { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 0.5rem; }
+body .digest-setup .steps li { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; align-items: center; }
+body .digest-setup .steps li.done { color: var(--color-muted-foreground); }
+body .digest-setup .steps .mark { width: 1.2rem; }
+body .digest-setup .acts, body .digest-setup .links { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; align-items: center; }
+body .digest-setup .go { color: var(--link); }
+body .digest-setup .note { color: var(--color-muted-foreground); font-size: 0.85rem; }
+body .digest-setup .err { color: var(--danger-text); }
+body .digest-setup .hint { color: var(--color-muted-foreground); font-size: 0.85rem; }
+body .digest-setup .steps .acct { color: var(--link); font-size: 0.85rem; }
+body .digest-setup .steps .acct.err { color: var(--danger-text); }

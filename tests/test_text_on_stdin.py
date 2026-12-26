@@ -36,6 +36,17 @@ class TextOnStdinTest(unittest.TestCase):
         self.assertFalse(any("日本語" in a for a in argv))
         self.assertEqual(inp, TEXT.encode("utf-8"))
 
+    def test_text_then_enter_in_one_exec(self):
+        """The text and its Enter in one sandbox exec (the deployment notes): still on stdin."""
+        B.tmux_exec_text("container", ["send-keys", "-t", "abc", "-l", "--"], TEXT,
+                         then=[";", "send-keys", "-t", "abc", "Enter"])
+        self.assertEqual(len(self.calls), 1)
+        argv, inp = self.calls[0]
+        self.assertEqual(argv[:4], ["sandbox", "--stdin", "exec", "--"])
+        self.assertFalse(any("日本語" in a for a in argv))
+        self.assertEqual(argv[-6:], [B._TEXT_MARK, ";", "send-keys", "-t", "abc", "Enter"])
+        self.assertEqual(inp, TEXT.encode("utf-8"))
+
     def test_host_and_root_text_not_in_argv(self):
         for loc in ("host", "root"):
             self.calls.clear()
@@ -48,6 +59,22 @@ class TextOnStdinTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("tmux"), "tmux not installed")
 class TextOnStdinLiveTest(unittest.TestCase):
     """The sh snippet hands tmux the text unchanged, trailing newline included."""
+    def test_text_then_enter_roundtrip(self):
+        """The marker script puts the text in its place, unchanged, and tmux runs what follows it."""
+        sock = f"aiza-test-{int(time.time() * 1000)}"
+        L = ["tmux", "-L", sock]
+        try:
+            subprocess.run(L + ["new-session", "-d", "-s", "t", "cat"], check=True)
+            argv = ["sh", "-c", B._TEXT_FROM_STDIN_AT, "sh", *L, "set-buffer", "-b", "b", "--", B._TEXT_MARK,
+                    ";", "set-buffer", "-b", "c", "--", "after"]
+            subprocess.run(argv, input=TEXT.encode("utf-8"), check=True)
+            got = subprocess.run(L + ["show-buffer", "-b", "b"], capture_output=True, check=True).stdout
+            self.assertEqual(got.decode("utf-8"), TEXT)
+            got = subprocess.run(L + ["show-buffer", "-b", "c"], capture_output=True, check=True).stdout
+            self.assertEqual(got.decode("utf-8"), "after")
+        finally:
+            subprocess.run(L + ["kill-server"], capture_output=True)
+
     def test_set_buffer_roundtrip(self):
         sock = f"aiza-test-{int(time.time() * 1000)}"
         L = ["tmux", "-L", sock]

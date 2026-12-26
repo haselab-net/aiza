@@ -9,7 +9,7 @@ import shutil
 import tempfile
 
 from page_harness import STATIC
-from page_run import run_page, steps_js
+from page_run import budget, run_page, steps_js, with_until
 
 HEAD = r"""<script>
 window.__errs = [];
@@ -17,7 +17,7 @@ addEventListener("error", (e) => window.__errs.push("error: " + e.message));
 addEventListener("unhandledrejection", (e) => window.__errs.push("rejection: " + ((e.reason && e.reason.message) || e.reason)));
 __STUBS__
 </script>"""
-PROBE = r"""<script>
+PROBE = with_until(r"""<script>
 (function () {
   const out = {};
   const text = (sel) => { const e = document.querySelector(sel); return e ? e.textContent.trim() : null; };
@@ -36,14 +36,14 @@ PROBE = r"""<script>
   }
   setTimeout(next, 800);
 })();
-</script>"""
+</script>""")
 EVERY = lambda body: [{"every": True, "body": body}]
 
 
 def run_standalone(files, page, stubs, faults, steps, static=None):
     """files: {path under /agents/: a file to put there, or its text};
     page: the URL to open (/agents/<one of them>?...); stubs: JS run first
-    in the page; faults: the stand-in's answers; steps: [(js, wait ms)],
+    in the page; faults: the stand-in's answers; steps: [(js, wait ms[, until])] (page_run),
     the first 800 ms after the page has loaded, `out` and `text(sel)` at hand."""
     with tempfile.TemporaryDirectory() as d:
         copy = os.path.join(d, "static")
@@ -67,4 +67,4 @@ def run_standalone(files, page, stubs, faults, steps, static=None):
         html = html.replace("</body>", probe + "</body>", 1) if "</body>" in html else html + probe
         with open(p, "w", encoding="utf-8") as fh:
             fh.write(html)
-        return run_page("", {"faults": faults}, 3000 + sum(w for _, w in steps), start=page, static=copy)
+        return run_page("", {"faults": faults}, budget(steps, 3000), start=page, static=copy)

@@ -35,7 +35,7 @@ usage() {
 }
 
 # Only an address someone has just signed in to Google with (2026-11-24, root
-# audit S4): before, any address could be written here, and whoever wrote
+# audit): before, any address could be written here, and whoever wrote
 # someone's address first got that person's later logins. aiza-gateway keeps,
 # for a Google login no account matches, a code for that verified address
 # (/var/lib/aiza-email-proof/<sha256(code)>, owner aiza, 15 minutes); the
@@ -71,7 +71,7 @@ case "$1" in
         email="" ;;
     --code)
         [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{12}$ ]] || usage
-        # Asked at a terminal below (audit E1); not from a script or an agent,
+        # Asked at a terminal below (audit); not from a script or an agent,
         # and that before the code is used up.
         if ! [ -t 0 ] || ! [ -t 2 ]; then
             echo "端末で打ってください(確かめを聞くので、スクリプトやエージェントからは結び付けません)。" >&2
@@ -114,7 +114,7 @@ room="$(cut -d, -f2 <<<"$gecos")"
 work="$(cut -d, -f3 <<<"$gecos")"
 home="$(cut -d, -f4 <<<"$gecos")"
 
-# Asked at a terminal, with the address shown (2026-11-24, audit E1): the code
+# Asked at a terminal, with the address shown (2026-11-24, audit): the code
 # is shown to whoever signed in to Google, and someone could hand theirs to
 # another person ("run this") to have that person's account take their
 # Google login. Not from a script or an agent (no terminal): refused.

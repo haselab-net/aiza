@@ -1,3 +1,7 @@
 preact 10.29.8 (MIT, (c) Jason Miller) — dist/preact.min.umd.js, hooks/dist/hooks.umd.js (npm tarball sha1 fc85b82dc2474e245b1430b51781d417361f5fc3)
 htm 3.1.1 (Apache-2.0, Google) — dist/htm.umd.js (npm tarball sha1 49266582be0dc66ed2235d5ea892307cc0c24b78)
 Fetched with npm pack; used by app.js's tree view (the deployment notes). Licenses: LICENSE-preact, LICENSE-htm.
+lucide-static 1.92.0 (ISC, Lucide Icons and Contributors) — icons/*.svg, copied inline into icons.html (the emoji -> icon table) (npm tarball sha1 38fd54dd5d8d96091de9ecff63bd4670d999b185). License: LICENSE-lucide.
+Tailwind CSS v4.3.5 (MIT, (c) Tailwind Labs) — not here as a file: its preflight and the utilities the page uses are built into ../style.css (tools/tailwind-build) and the 新着まとめ's shadcn.css (tools/tailwind-build-digest). License: LICENSE-tailwindcss (the v4.3.5 tag's LICENSE).
+shadcn/ui (MIT, (c) shadcn) — no package: its colours, sizes and class lists are followed in ../tw.css and ../md-view.css. License: LICENSE-shadcn (the repository's LICENSE.md).
+LICENSE-lucide, LICENSE-tailwindcss and LICENSE-shadcn are also in email-digest/digest/, which is installed without this folder: the same texts (ext/digest/tests/test_digest_images.py).

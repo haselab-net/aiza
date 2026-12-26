@@ -1,0 +1,25 @@
+#!/bin/sh
+# tailwind-build-digest -- build email-digest/digest/shadcn.css: the page's Tailwind (static/tw.css: the shadcn/ui theme and
+# the .btn .badge .card .item-* .input classes) with the classes the 新着まとめ page writes (digest/server.mjs, client.js, ...).
+# The page is on another origin and has no style.css, so the server inlines this file. Fonts: left out (the device's own).
+# Commit it with the change. --check: only say whether it is what the sources make now (exit 1 if not).
+set -eu
+cd "$(dirname "$0")/.."
+BIN=$(sh tools/tailwind-get)
+tmp=static/.digest-tw.$$.css; out=$(mktemp); trap 'rm -f "$tmp" "$out" "$out.err" "$out.raw"' EXIT
+python3 - "$tmp" <<'PY'
+import re, sys
+s = open("static/tw.css", encoding="utf-8").read()
+s = s.replace('@source "./index.html";\n', '@source "../email-digest/digest/server.mjs";\n')
+s = s.replace('@source "./*.js";\n', '@source "../email-digest/digest/client.js";\n@source "../email-digest/digest/busy.js";\n@source "../email-digest/digest/speak.js";\n')
+s = re.sub(r'@font-face \{[^}]*\}\n', '', s)
+s = s.replace('"Geist Mono", ', '').replace('"Geist", ', '')
+open(sys.argv[1], "w", encoding="utf-8").write(s)
+PY
+"$BIN" -i "$tmp" -o "$out.raw" 2>"$out.err" || { cat "$out.err" >&2; exit 1; }
+# css-prune drops every comment, Tailwind's licence line too: said here instead
+ver=$(sed -n "s/^VERSION=//p" tools/tailwind-get)
+{ echo "/* Made by tools/tailwind-build-digest: do not edit. tailwindcss $ver (MIT: LICENSE-tailwindcss beside this file); the look follows shadcn/ui (MIT: LICENSE-shadcn). */"
+  python3 tools/css-prune < "$out.raw"; } > "$out"
+if [ "${1:-}" = "--check" ]; then cmp -s "$out" email-digest/digest/shadcn.css || { echo "tailwind-build-digest: email-digest/digest/shadcn.css is not what the sources make: run tools/tailwind-build-digest" >&2; exit 1; }; exit 0; fi
+cat "$out" > email-digest/digest/shadcn.css

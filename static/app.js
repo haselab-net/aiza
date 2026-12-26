@@ -6,11 +6,24 @@
 // theirs (the deployment notes). Until 2026-11-24 all of it was one
 // closure; the old indentation is kept.
 "use strict";
+
+  const { ICON: appIcon, icHTML: appIcHTML } = window.aizaIcons;
   function urlBase64ToUint8Array(base64) {
     const padding = "=".repeat((4 - (base64.length % 4)) % 4);
     const base64safe = (base64 + padding).replace(/-/g, "+").replace(/_/g, "/");
     const raw = atob(base64safe);
     return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+  }
+
+  // Only this site's own service worker stays. An app opened from a box under this same address could have
+  // left one of its own, which would go on answering here after the apps have moved to another (2026-12-24).
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistrations().then((rs) => {
+      for (const r of rs) {
+        const w = r.active || r.waiting || r.installing;
+        if (w && new URL(w.scriptURL).pathname !== window.aizaBase + "/agents/sw.js") r.unregister();
+      }
+    }).catch(() => { /* not this browser's: nothing to remove */ });
   }
 
   async function setupPush() {
@@ -45,8 +58,7 @@
   }
 
   // 設定's 通知 card (the deployment notes): whether this device gets the
-  // notifications -- its push subscription, on or off (2026-11-26, the user:
-  // 通知が何も選べないのはどういうこと) -- and what the browser allows.
+  // notifications -- its push subscription, on or off (2026-11-26, the user) -- and what the browser allows.
   // Off unsubscribes here; the server drops a subscription the push service
   // then answers 410 for.
   const notifyOnEl = document.getElementById("notify-on");
@@ -130,6 +142,12 @@
     showTab: (tab, view) => ui.tabs.show(tab, view),
     // Runs fn and, when the server asks for the passkey, asks for it and runs fn once more.
     withUnlockRetry: (fn) => withUnlockRetry(fn),
+    // The page's own popups (page.js): ui.ask (fields, choices), ui.confirm, ui.toast.
+    ask: (o) => ui.ask(o),
+    confirm: (text, o) => ui.confirm(text, o),
+    toast: (text, o) => ui.toast(text, o),
+    // An unexpected error on an extension's own page (the deployment notes): to the desk, as "ext" (no words, no session).
+    deskAuto: (r) => ui.deskAuto({ method: r.method, path: r.path, status: r.status, type: r.type, fn: r.fn, kind: "ext", noSession: true }),
     // Redraws what extensions add to (the list, the to-do list).
     render() {
       renderSessionList();
@@ -169,12 +187,39 @@
     window.aizaExt.fillSlot("header-links", document.getElementById("ext-slot-header-links"), window.aizaExt.app);
     // 設定's card of the extensions' own (the deployment notes): shown once one puts something in it.
     const setSlot = document.getElementById("ext-slot-settings");
-    new MutationObserver(() => { setSlot.hidden = !setSlot.children.length; }).observe(setSlot, { childList: true });
+    new MutationObserver(() => { window.aizaSettingsFold.adoptExt(setSlot); setSlot.hidden = !setSlot.children.length; }).observe(setSlot, { childList: true });
     window.aizaExt.fillSlot("settings", setSlot, window.aizaExt.app);
   }
 
+  // A browser-local bookmark, scoped to this installation and authenticated account.
+  // Resolve it against fresh session metadata, never against a stored permission.
+  let lastChatKey = null;
+  function lastChat() {
+    if (!lastChatKey) return null;
+    try {
+      const ref = JSON.parse(localStorage.getItem(lastChatKey));
+      if (ref && typeof ref.id === "string" && /^[0-9a-f]{8,32}$/.test(ref.id) &&
+          (ref.owner === null || typeof ref.owner === "string")) return ref;
+    } catch (_) { /* storage blocked or invalid */ }
+    return null;
+  }
+  ui.rememberChat = (s, listOpen = false) => {
+    if (!lastChatKey || s.locked || !/^[0-9a-f]{8,32}$/.test(s.id)) return;
+    try { localStorage.setItem(lastChatKey, JSON.stringify({ id: s.id, owner: s.owner || null, listOpen })); }
+    catch (_) { /* storage blocked */ }
+  };
+
+  ui.rememberDrawer = (open) => {
+    const ref = lastChat();
+    if (ref && ref.id === chatNow.id && ref.owner === chatNow.owner && ref.listOpen !== open)
+      ui.rememberChat(chatNow.meta, open);
+  };
+
   async function init() {
-    const extReady = extLoaded = loadExtensions();
+    const initialUrl = location.href;
+    const initial = ui.ticket();
+    performance.mark("aiza-init-start");
+    const extReady = extLoaded = loadExtensions().then((v) => { performance.mark("aiza-ext-done"); return v; });
     const me = await api("/me").catch((e) => (e && e.loginLost ? "lost" : null));
     if (me === "lost") {
       // Logged out already when opened: straight to the login, back to this
@@ -186,8 +231,19 @@
       location.href = window.aizaBase + "/agents/";
       return;
     }
+    performance.mark("aiza-me-done");
     setLoginReady();
     whoEl.textContent = me.username;
+    if (me.username) lastChatKey = "aiza-last-chat:" + window.aizaBase + ":" + me.username;
+    const drawer = history.state?.aiza === "drawer";
+    const home = ui.get().tab === "work" && (ui.get().view === "tree" || ui.get().view === "ball");
+    // 設定, 新着 or 利用 open in the left pane beside a chat (a wide window): the address is the tab's, without the
+    // chat's id, and the entry is still the chat's. Both come back (2026-12-24, the user).
+    const beside = history.state?.aiza === "session" && ui.drawer.wide();
+    const saved = (home || drawer || beside) && (!location.hash || (drawer && location.hash.startsWith("#machine=")))
+      ? lastChat() : null;
+    if (saved && drawer) saved.listOpen = true;
+    if (saved && initial() && location.href === initialUrl) document.documentElement.classList.add("opening-session");
     buildKeyToolbar();
     // Display language (the deployment notes): the picker on the settings page, and the
     // choice saved on the server (another device may have changed it).
@@ -200,14 +256,32 @@
     }
     langSelectEl.value = window.aizaI18n.lang();
     langSelectEl.addEventListener("change", () => window.aizaI18n.setLang(langSelectEl.value));
+    // Light or dark, and the theme's base and accent (2026-12-16): this browser's choice, put on <html> by theme.js
+    // (in <head>, before the page draws; another tab's change reaches this one through storage, and its selects follow).
+    const themeSelects = [["theme-select", "aiza-theme", "dark"], ["base-select", "aiza-base", "neutral"], ["accent-select", "aiza-accent", ""]];
+    const themeShow = () => {
+      for (const [id, key, dflt] of themeSelects) {
+        const sel = document.getElementById(id);
+        try { sel.value = localStorage.getItem(key) || dflt; } catch (e) { sel.value = dflt; }
+      }
+    };
+    themeShow();
+    window.aizaTheme.onchange = themeShow;
+    for (const [id, key, dflt] of themeSelects) {
+      const sel = document.getElementById(id);
+      sel.addEventListener("change", () => {
+        try { if (sel.value && (sel.value !== dflt || key === "aiza-theme")) localStorage.setItem(key, sel.value); else localStorage.removeItem(key); } catch (e) {}
+        window.aizaTheme.apply();
+      });
+    }
     window.aizaI18n.syncFromServer();
 
     // A session (or auth) deep link -- typically a push notification's
     // click, see sw.js -- gets in as fast as possible: applyHash()'s own
     // refreshSessions() call is all it needs. Everything below is state
     // only the *list* view's own controls need (capabilities for the
-    // preset dropdown, workdirs for new sessions, tmux-sessions for
-    // "attach" candidates) and none of it should hold up a notification tap
+    // preset dropdown and workdirs for new sessions) and none of it should
+    // hold up a notification tap
     // that already knows exactly which session it wants -- each of those
     // calls is a real network/SSH round trip, and ssh_reachable() alone can
     // cost several seconds per GPU machine that's asleep or off
@@ -215,9 +289,20 @@
     // notification tap paid for all of them before showing anything.
     // The extensions first (one quick call): their folders decide where a
     // session is listed.
-    await extReady;
-    ui.tabs.addExt();   // their tabs (aizaExt tabs) before the page's own tab is shown
-    await applyHash();
+    // A plain reload (no #hash, no saved session to open) does not wait for them (2026-12-17, 一覧の再読み込みが
+    // 遅い): the list is drawn at once and redrawn when they arrive (onRegister above); a link to a place
+    // (a hash) still waits, as that place may be an extension's.
+    const waitExt = !!location.hash || !/^(work|settings)$/.test(ui.get().tab);   // (an extension's tab is its own; a saved session to reopen is a session's, never an extension's)
+    if (waitExt) await extReady;
+    else extReady.then(() => { ui.tabs.addExt(); if (lastVisibleSessions.length) renderSessionList(); });
+    if (waitExt) ui.tabs.addExt();   // their tabs (aizaExt tabs) before the page's own tab is shown
+    if (saved && initial() && location.href === initialUrl && !chatNow.id) {
+      try { await applyHash(saved); }
+      finally { ui.revealPage(); }
+    } else {
+      if (saved) ui.revealPage();
+      await applyHash();
+    }
 
     await applyCapabilities();
     // applyHash() above may have picked a machine (a "machine=" hash, or an
@@ -227,10 +312,11 @@
     // and shown without its 🐚/🪟 badge. Redo both now.
     if (chatNow.meta) {
       setMachine(sessionMachine(chatNow.meta));
-      chatLabelEl.textContent = typeIcon(chatNow.meta) + screenBadge(chatNow.meta) + chatNow.meta.label;
+      ui.drawChatLabel(chatNow.meta);
     }
     const wanted = currentMachine;
     syncMachineSelect();
+    ui.search.machine.draw();
     if (currentMachine !== "local") rebuildPresetOptions();
     if (wanted !== currentMachine && !chatNow.id) setHash(listHash());
     // Same for the settings page opened by its hash (a reload there):
@@ -240,9 +326,39 @@
     initUnlockUI();
     fillExtSlots();
     applyPresetOptions();
-    await refreshWorkdirs(false);
-    await refreshSessions();
-    await refreshTmuxSessions();
+    // The folder picker's list is not what the page shows first: after the list is drawn, not before.
+    performance.mark("aiza-sessions-ask");   // everything before it: /me, the hash's own page, capabilities
+    await refreshSessions({ first: true });
+    performance.mark("aiza-list-drawn");
+    try {
+      const m = (a, b) => Math.round(performance.measure("x", a, b).duration);
+      const at = (n) => { const e = performance.getEntriesByName(n).pop(); return e ? Math.round(e.startTime) : "-"; };
+      // ms since the page began loading: /me back, extensions' files in, /sessions asked, list drawn
+      console.info(`aiza reload (ms from navigation start): me=${at("aiza-me-done")} ext=${at("aiza-ext-done")} ask=${at("aiza-sessions-ask")} drawn=${at("aiza-list-drawn")}; init start=${at("aiza-init-start")}; sessions took ${m("aiza-sessions-ask", "aiza-list-drawn")}ms`);
+      // The same numbers to this backend's log, for a phone where there is no Console (numbers only).
+      const nav = performance.getEntriesByType("navigation")[0] || {};
+      const res = performance.getEntriesByType("resource").filter((r) => /\.(js|css)(\?|$)/.test(r.name));
+      const N = (n) => { const v = at(n); return v === "-" ? -1 : v; };
+      const R = (v) => (typeof v === "number" && isFinite(v) ? Math.round(v) : -1);
+      const note = {
+        me: N("aiza-me-done"), ext: N("aiza-ext-done"), ask: N("aiza-sessions-ask"), drawn: N("aiza-list-drawn"),
+        init: N("aiza-init-start"), sessions: m("aiza-sessions-ask", "aiza-list-drawn"),
+        nav_resp_end: R(nav.responseEnd), nav_dcl: R(nav.domContentLoadedEventEnd), nav_load: R(nav.loadEventEnd),
+        nav_type: nav.type === "reload" ? 1 : nav.type === "back_forward" ? 2 : 0,
+        sw: navigator.serviceWorker && navigator.serviceWorker.controller ? 1 : 0,
+        files: res.length, files_end: R(Math.max(0, ...res.map((r) => r.responseEnd))),
+        files_kb: R(res.reduce((a, r) => a + (r.transferSize || 0), 0) / 1024),
+        cached: res.filter((r) => r.transferSize === 0).length, hash: location.hash ? 1 : 0,
+        // the file that ended last, when it began and how long it took; the number that took over 1s
+        last: (res.slice().sort((a, b) => b.responseEnd - a.responseEnd)[0] || { name: "" }).name.split("/").pop().split("?")[0].toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 24),
+        last_start: R((res.slice().sort((a, b) => b.responseEnd - a.responseEnd)[0] || {}).startTime),
+        slow_files: res.filter((r) => r.duration > 1000).length,
+        max_dur: R(Math.max(0, ...res.map((r) => r.duration))),
+      };
+      window.aizaReloadNote = note;
+      api("/perf-note", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(note) }).catch(() => {});
+    } catch (e) { /* no performance API */ }
+    refreshWorkdirs(false).catch((e) => console.warn("workdirs:", e));
     // Not awaited: it shells into the container, which is slower than
     // everything else here and shouldn't hold up the first paint.
     refreshAuthStatus();
@@ -297,13 +413,12 @@
     ui.start.open({
       title: `#${info.number} ${info.title}`.slice(0, 80), kind: "claude", place: "dev",
       note: "🔗 " + lines.join("\n"),
-      prepare(body) { if (body.preset === "claude-tui") body.issue = info.ref; },
+      prepare(body) { if (body.preset === "claude-tui" || body.preset === "claude-chat") { body.preset = "claude-tui"; body.issue = info.ref; } },
     });
   }
 
   // The desk (the deployment notes): a popup with two ways in (2026-11-27, the
-  // user: 報告とデプロイ依頼は分けて…ポップアップに2つの口…コミットは番号で
-  // なくブランチ・プルリクを選ぶ) -- 📮 a report, 🚀 a deploy request naming
+  // user) -- 📮 a report, 🚀 a deploy request naming
   // a branch or an open pull request of the session's repository, which the
   // backend resolves as this user (GET /desk/choices, POST /desk/report
   // {kind, pick}). From the other host the report comes here as
@@ -328,8 +443,8 @@
     deskEl.className = "aiza-pop";
     deskEl.hidden = true;
     deskEl.innerHTML = `<div class="box" role="dialog" aria-modal="true">
-      <div class="desk-head"><span>📮 ${escapeHtml(t("app.desk_title"))}</span><button type="button" class="close" aria-label="close">✕</button></div>
-      <div class="desk-tabs"><button type="button" data-kind="report">📮 ${escapeHtml(t("app.desk_report_tab"))}</button><button type="button" data-kind="deploy">🚀 ${escapeHtml(t("app.desk_deploy_tab"))}</button></div>
+      <div class="desk-head"><span>${appIcHTML(appIcon.desk, "📮")} ${escapeHtml(t("app.desk_title"))}</span><button type="button" class="close" aria-label="close">${appIcHTML(appIcon.close, "✕")}</button></div>
+      <div class="desk-tabs tabs" role="tablist"><button type="button" class="tab-item" role="tab" data-kind="report">${appIcHTML(appIcon.desk, "📮")} ${escapeHtml(t("app.desk_report_tab"))}</button><button type="button" class="tab-item" role="tab" data-kind="deploy">${appIcHTML(appIcon.deploy, "🚀")} ${escapeHtml(t("app.desk_deploy_tab"))}</button></div>
       <p class="desk-hint"></p>
       <textarea class="desk-text" rows="5"></textarea>
       <div class="desk-deploy"><label class="desk-pick-label"></label><select class="desk-pick"></select><p class="desk-pick-note"></p></div>
@@ -376,7 +491,7 @@
       }
       pickEl.disabled = false;
       lab.textContent = t("app.desk_pick_what");
-      if (!session) { note.textContent = t("app.desk_deploy_needs_session"); return; }
+      if (!session) { window.aizaI18n.fill(note, t("app.desk_deploy_needs_session")); return; }
       if (!choices) {
         note.textContent = t("app.desk_reading_branches");
         api(`/desk/choices?session=${encodeURIComponent(session)}`).then((r) => { choices = r; if (kind === "deploy" && !el.hidden) fillPick(); })
@@ -417,20 +532,18 @@
         body.ref = ref;
         if (pos) body.pos = pos;
         if (kind === "deploy") {
-          if (!c) { errEl.textContent = t("app.desk_deploy_needs_session"); errEl.hidden = false; return; }
+          if (!c) { window.aizaI18n.fill(errEl, t("app.desk_deploy_needs_session")); errEl.hidden = false; return; }
           body.commit = commit;
         }
       } else if (kind === "deploy") {
-        errEl.textContent = t("app.desk_deploy_needs_session"); errEl.hidden = false; return;
+        window.aizaI18n.fill(errEl, t("app.desk_deploy_needs_session")); errEl.hidden = false; return;
       }
       const btn = $(".desk-send");
-      btn.disabled = true;
-      const r = await api("/desk/report", {
+      const r = await ui.busy(btn, api("/desk/report", {   // 処理中 (the deployment notes)
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      }).catch((e) => ({ error: e.message }));
-      btn.disabled = false;
+      }), { say: false }).catch((e) => ({ error: e.message }));
       if (r.error) { errEl.textContent = t("app.could_not_send_desk_err", { err: r.error }); errEl.hidden = false; return; }
       deskDraftSet(key, null);
       el.hidden = true; el.onclick = null;
@@ -446,8 +559,9 @@
     textEl2.focus();
   }
 
-  async function applyHash() {
-    const hashId = location.hash.slice(1);
+  async function applyHash(saved = null) {
+    ui.drawer.cancelChatLoad();
+    const hashId = saved ? saved.id : location.hash.slice(1);
     if (hashId === "desk" || hashId.startsWith("desk&")) {
       setHash(""); // one-shot
       const q = new URLSearchParams(hashId.slice(5));
@@ -462,8 +576,37 @@
       return;
     }
     if (hashId.startsWith("tree=")) {
-      setHash(""); // one-shot, like issue=
+      // A jump's place (the deployment notes): the tree at that branch. Its entry keeps the address it was
+      // reached by (Back and Forward come to it again), the tree drawing the tab's own over it.
+      const at = location.href, st = history.state;
       jumpToTree(decodeURIComponent(hashId.slice("tree=".length)));
+      if (location.href !== at) history.replaceState(st, "", at);
+      return;
+    }
+    if (hashId.startsWith("folder=")) {
+      // A folder of the list (the deployment notes; was the ⋯ 「📁 フォルダ」's button): the list, the folder
+      // opened and in sight.
+      const fid = decodeURIComponent(hashId.slice("folder=".length));
+      const at = location.href, st = history.state;
+      if (pageNow() === "auth" || ui.get().tab !== "work" || (ui.get().view !== "tree" && ui.get().view !== "ball")) ui.tabs.show("work", "tree");
+      if (location.href !== at) history.replaceState(st, "", at);
+      await refreshSessions().catch(() => null);
+      const row = ui.names.showFolder(fid);
+      if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("search-flash"); }
+      return;
+    }
+    if (hashId.startsWith("open=")) {
+      // A path to open in this page (2026-12-05: a push's /email/#<item> from another origin, as the backend's
+      // app_link writes it): the extension that takes such links opens it here (the new-mail tab at that item),
+      // with the page's header. One-shot.
+      setHash("");
+      openPath(decodeURIComponent(hashId.slice("open=".length)));
+      return;
+    }
+    if (hashId.startsWith("set=")) {
+      // A fold of 設定 (2026-12-18): the page, that fold open and in sight (settings.js).
+      openAuthView();
+      window.aizaSettingsFold.open(decodeURIComponent(hashId.slice("set=".length)));
       return;
     }
     if (hashId === "auth") {
@@ -483,24 +626,92 @@
       // An open session is closed by then: every hash move is a popstate
       // first, and that one closes it (pushSessionHistory).
       if (pageNow() === "auth") showPage("list");
+      if (ui.get().tab === "work" && ui.get().view === "search") {
+        // 探す's 状態, of the machine named (search.js); where a new chat starts stays as it is
+        ui.search.machine.read();
+        if (hashId) { await refreshSessions(); ui.search.machine.draw(); return; }
+      }
       selectMachine(hashId ? decodeURIComponent(hashId.slice("machine=".length)) : "local");
-      await refreshSessions();
+      await refreshSessions({ first: true });
       return;
     }
-    if (hashId === chatNow.id) return; // already there
-    // Not when the user has gone elsewhere (or a newer hash came) while the list loaded.
-    const still = ui.ticket(), newest = ui.ticket("hash");
-    const sessions = await refreshSessions();
-    if (!still() || !newest()) return;
-    const meta = sessions.find((s) => s.id === hashId);
-    if (meta) chatNow.open(meta);
-    else {
-      // A link to a session this list does not have (deleted, no longer
-      // shared, or on the other host): say so rather than show the list as
-      // if that was where the link led.
-      setHash("");
-      ui.toast(t("common.cannot_see_session_no_longer"), { error: true });
+    if (hashId === chatNow.id) {
+      if (pageNow() !== "chat") ui.drawer.hide();
+      ui.revealPage();
+      return;
+    } // already there
+    const pending = ui.drawer.beginChatLoad();
+    try {
+      // Not when the user has gone elsewhere (or a newer hash came) while the list loaded.
+      const still = ui.ticket(), newest = ui.ticket("hash");
+      // A reload on #<id> (the deployment notes, 2026-12-06, the user): that
+      // session first (GET /sessions?id=), the whole list behind it. Not one's own (shared with
+      // one) or not found: through the list, as before.
+      let meta = null;
+      const restoreUrl = location.href;
+      const current = () => still() && newest() && (!saved || location.href === restoreUrl);
+      if (!listLoaded && !saved?.owner) {
+        meta = await api(`/sessions?id=${encodeURIComponent(hashId)}`)
+          .then((r) => (r.sessions || []).find((s) => s.id === hashId && !s.owner) || null, () => null);
+        if (!pending.isConnected || !current()) { ui.revealPage(); return; }
+      }
+      const behind = !!meta;
+      if (!meta) {
+        const sessions = await refreshSessions();
+        if (!pending.isConnected || !current()) { ui.revealPage(); return; }
+        meta = sessions.find((s) => s.id === hashId && (!saved || (s.owner || null) === saved.owner));
+      }
+      // a locked one through the passkey, as a tap on its row (U4: opened in another window)
+      if (meta) {
+        const restoreList = () => {
+          if (!ui.drawer.wide() && saved?.listOpen === true && chatNow.id === saved.id && chatNow.owner === saved.owner &&
+              !ui.drawer.visible()) ui.drawer.show();
+          // the left pane's own tab, with what it reads when it opens (the lists are there already)
+          const { tab, view } = ui.get();
+          if (saved && ui.drawer.wide() && chatNow.id === saved.id && ui.drawer.visible() &&
+              !(tab === "work" && (view === "tree" || view === "ball" || view === "search"))) ui.tabs.back();
+        };
+        if (meta.locked) Promise.resolve(openLockedSession(meta, saved ? current : null))
+          .then(restoreList).finally(ui.revealPage);
+        else {
+          chatNow.open(meta);
+          restoreList();
+        }
+        if (behind) refreshSessions().catch(() => {});   // the list, once its chat is on its way
+      } else {
+        // An unavailable bookmark quietly falls back to the list. A transient
+        // sharing outage must not discard the bookmark.
+        if (saved) return;
+        // A link to a session this list does not have (deleted, no longer
+        // shared, or on the other host): say so rather than show the list as
+        // if that was where the link led.
+        ui.revealPage();
+        setHash("");
+        ui.toast(t("common.cannot_see_session_no_longer"), { error: true });
+      }
+    } finally {
+      pending.remove();   // a later selection has its own status
     }
+  }
+
+  // p as the browser reads it, or null when that is not a path of this site: a tab or a line's end in an address
+  // is dropped and "\\" is a "/", so "/<tab>/other.example" is another site (#open= comes from the address).
+  function sitePath(p) {
+    if (typeof p !== "string" || !p.startsWith("/")) return null;
+    try {
+      const u = new URL(p, location.origin);
+      const path = u.pathname + u.search + u.hash;
+      return u.origin === location.origin && !path.startsWith("//") ? path : null;
+    } catch (e) { return null; }
+  }
+  // A path of this site to show in this page: an extension's link (aizaExt links) opens it here; else the path itself.
+  async function openPath(p) {
+    p = sitePath(p);
+    if (!p) return;
+    await extLoaded;
+    const open = window.aizaExt.linkHandler(p);
+    if (open) open(p);
+    else location.assign(`${window.aizaBase}${p}`);
   }
 
   // A plain click on a link an extension handles (aizaExt links): its own
@@ -514,22 +725,153 @@
     open(a.getAttribute("href"));
   });
 
+  // A jump's place, or Back/Forward to one (page.js route): what the hash names.
+  window.addEventListener("aiza-route", () => { applyHash(); });
   window.addEventListener("hashchange", () => {
     // The hashchange of a Back from a session: its popstate did it all.
     if (!takePopped()) applyHash();
   });
   // sw.js's notificationclick posts {type: "open-session"} to an already-open
   // window rather than relying on WindowClient.navigate(), which not every
-  // browser has (iOS Safari) -- 2026-10-04, at the user's request
-  // ("通知を開いたときに、当該セッションが開きません").
+  // browser has (iOS Safari) -- 2026-10-04, at the user's request.
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", (e) => {
       const d = e.data || {};
-      if (d.type === "open-session" && typeof d.session_id === "string") {
+      if (d.type === "open-session" && typeof d.session_id === "string" && /^[a-f0-9]{8,32}$/.test(d.session_id)) {
         setHash(d.session_id);
         applyHash();
       }
+      if (d.type === "open-path" && typeof d.path === "string") openPath(d.path);
     });
   }
 
   init();
+
+// Someone allowed to open this user's Email box's browser screen (the deployment notes, 2026-12-11): a bar at the top
+// while the grant is live and its screen was started, saying so while they are on it.
+// Since 2026-12-11 (everyone, with the owner's leave): a request's card here -- the asker's reason (their words,
+// as text only), the warnings, [1時間] [今日いっぱい] [許可しない] (allowing needs this user's host passkey window) --
+// and [取り消す] on a live grant. The settings card offers it first and asks others (boxViewCard).
+const BOX_VIEW_WARN = ["box_view.warn_profile", "box_view.warn_keys", "box_view.warn_stop"];
+function boxViewEl(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function boxViewUntil(ts) {
+  const d = new Date(ts * 1000), n = new Date();
+  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === n.toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+async function boxViewPost(what, body) {
+  const go = () => api(`/box-view/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return what === "revoke" || body.choice === "deny" ? go() : withUnlockRetry(go);
+}
+const boxViewHooks = [];
+async function boxViewRefresh() {
+  let r = null;
+  try { r = await api("/box-view/status"); } catch (e) { r = null; }
+  for (const f of boxViewHooks) f(r);
+}
+function boxViewRevokeBtn(v) {
+  const b = boxViewEl("button", t("box_view.revoke"), "box-view-btn");
+  b.type = "button";
+  b.addEventListener("click", async () => {
+    if (!confirm(t("box_view.revoke_confirm", { name: v.name }))) return;
+    b.disabled = true;
+    try { await boxViewPost("revoke", { viewer: v.viewer }); } catch (e) { alert(e.message); }
+    boxViewRefresh();
+  });
+  return b;
+}
+(function boxViewBar() {
+  const bar = document.createElement("div");
+  bar.id = "box-view-bar"; bar.hidden = true;
+  document.body.prepend(bar);
+  boxViewHooks.push((r) => {
+    const rows = (r && r.viewers) || [], asks = (r && r.asks) || [];
+    bar.hidden = !rows.length && !asks.length;
+    const out = rows.map((v) => {
+      const p = boxViewEl("div");
+      const words = t(v.looking ? "box_view.looking" : "box_view.may_open", { name: v.name, until: boxViewUntil(v.expires_ts) });
+      if (words.startsWith("📺 ")) p.append(window.aizaIcons.ic(appIcon.boxBrowser, "📺"), words.slice("📺".length), " ");
+      else p.textContent = words + " ";
+      p.append(boxViewRevokeBtn(v));
+      return p;
+    });
+    for (const a of asks) {
+      const c = boxViewEl("div", null, "box-view-ask");
+      const head = boxViewEl("div", null, "box-view-ask-head");
+      const words = t("box_view.asks", { name: a.name });
+      if (words.startsWith("📺 ")) head.append(window.aizaIcons.ic(appIcon.boxBrowser, "📺"), words.slice("📺".length));
+      else head.textContent = words;
+      c.append(head);
+      if (a.reason) c.append(boxViewEl("div", t("box_view.reason", { reason: a.reason }), "box-view-reason"));
+      for (const k of BOX_VIEW_WARN) c.append(boxViewEl("div", "・" + t(k, { name: a.name }), "box-view-warn"));
+      const btns = boxViewEl("div");
+      for (const [choice, key] of [["1h", "box_view.allow_1h"], ["today", "box_view.allow_today"], ["deny", "box_view.deny"]]) {
+        const b = boxViewEl("button", t(key), "box-view-btn");
+        b.type = "button";
+        b.addEventListener("click", async () => {
+          b.disabled = true;
+          try { await boxViewPost("answer", { viewer: a.viewer, choice }); } catch (e) { if (!e.unlockFailed) alert(e.message); }
+          boxViewRefresh();
+        });
+        btns.append(b);
+      }
+      c.append(btns);
+      out.push(c);
+    }
+    bar.replaceChildren(...out);
+  });
+  boxViewRefresh();
+  setInterval(() => { if (!document.hidden) boxViewRefresh(); }, 30000);
+})();
+(function boxViewCard() {
+  const card = document.getElementById("box-view-card");
+  if (!card) return;
+  let people = null;
+  boxViewHooks.push(async (r) => {
+    const out = [];
+    if (r && r.has_box) {
+      out.push(boxViewEl("div", t("box_view.offer_head"), "set-row"));
+      for (const v of r.grants || []) {
+        const row = boxViewEl("div", t("box_view.granted", { name: v.name, until: boxViewUntil(v.expires_ts) }) + " ", "set-note");
+        row.append(boxViewRevokeBtn(v));
+        out.push(row);
+      }
+      if (people === null) {
+        try { people = ((await api("/box-view/people")) || {}).people || []; } catch (e) { people = []; }
+      }
+      const sel = boxViewEl("select");
+      sel.append(boxViewEl("option", t("box_view.pick_person")));
+      sel.firstChild.value = "";
+      for (const p of people) { const o = boxViewEl("option", p.name); o.value = p.user; sel.append(o); }
+      const row = boxViewEl("div", null, "set-row");
+      row.append(sel);
+      for (const [choice, key] of [["1h", "box_view.allow_1h"], ["today", "box_view.allow_today"]]) {
+        const b = boxViewEl("button", t(key), "box-view-btn");
+        b.type = "button";
+        b.addEventListener("click", async () => {
+          if (!sel.value) return;
+          const name = sel.selectedOptions[0].textContent;
+          if (!confirm(t("box_view.offer_confirm", { name }) + "\n" + BOX_VIEW_WARN.map((k) => "・" + t(k, { name })).join("\n"))) return;
+          b.disabled = true;
+          try { await boxViewPost("offer", { viewer: sel.value, choice }); } catch (e) { if (!e.unlockFailed) alert(e.message); }
+          b.disabled = false;
+          boxViewRefresh();
+        });
+        row.append(b);
+      }
+      out.push(row);
+    }
+    const a = boxViewEl("a", t("box_view.ask_others"));
+    a.href = `${window.aizaBase}/agents/box-view`;
+    a.target = "_blank"; a.rel = "noopener";
+    const ra = boxViewEl("div", null, "set-row");
+    ra.append(a);
+    out.push(ra);
+    card.replaceChildren(...out);
+  });
+})();

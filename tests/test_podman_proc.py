@@ -29,9 +29,10 @@ class ScanScriptTest(unittest.TestCase):
             talk = f"{d}/.aiza/aaaaaaaaaa01/talkto_out.jsonl"
             # a stand-in for codex (holds the rollout open) and one for ssh (its argv[0] is "ssh")
             holder = subprocess.Popen([sys.executable, "-c", f"f=open({str(roll)!r});import time;time.sleep(30)"],
-                                      env={**os.environ, "AIZA_TALKTO": talk})
+                                      env={**{k: v for k, v in os.environ.items() if not k.endswith("TALKTO")}, "AIZA_TALKTO": talk})
             ssh = subprocess.Popen(["bash", "-c", "exec -a ssh sleep 30", "x", "winbox-a"],
-                                   env={**os.environ, "AIGW_TALKTO": talk.replace("/.aiza/", "/.aigw/")})
+                                   env={**{k: v for k, v in os.environ.items() if not k.endswith("TALKTO")},   # not the running session's AIZA_TALKTO
+                                        "AIGW_TALKTO": talk.replace("/.aiza/", "/.aigw/")})
             plain = subprocess.Popen(["sleep", "30"], env={k: v for k, v in os.environ.items() if not k.endswith("TALKTO")})
             try:
                 time.sleep(0.5)

@@ -94,15 +94,59 @@ class SessionTest(unittest.TestCase):
         c = self.login()
         self.clock.now += G.SESSION_ROTATE_INTERVAL
         _, header, _, chain = G.check_and_rotate_session(c)
+        G.check_and_rotate_session(self.value(header))              # the newer cookie is in use
         self.clock.now += G.SESSION_REUSE_GRACE + 1
         self.assertEqual(G.check_and_rotate_session(c), (None, None, None, None))   # someone has a copy
         self.assertEqual(G.check_and_rotate_session(self.value(header)), (None, None, None, None))
         self.assertIn(chain, self.store()["revoked_chains"])
 
+    def test_a_lost_rotation_reply_keeps_the_chain_for_a_while(self):
+        # 2026-12-08 (a train): the reply carrying the new cookie never arrived, the old one comes back
+        # past SESSION_REUSE_GRACE -- the same browser, while nobody has used the newer one.
+        c = self.login()
+        self.clock.now += G.SESSION_ROTATE_INTERVAL
+        _, header, tip, chain = G.check_and_rotate_session(c)
+        self.clock.now += G.SESSION_LOST_ROTATION_GRACE
+        user, again, jti, chain2 = G.check_and_rotate_session(c)
+        self.assertEqual((user, jti, chain2), (ME, tip, chain))      # the same chain: the same passkey window
+        self.assertEqual(self.value(again), self.value(header))     # pointed at the tip
+        self.assertEqual(G.check_and_rotate_session(self.value(again))[0], ME)
+        self.assertNotIn(chain, self.store()["revoked_chains"])
+
+    def test_past_the_lost_rotation_grace_it_is_reuse(self):
+        c = self.login()
+        self.clock.now += G.SESSION_ROTATE_INTERVAL
+        _, _, _, chain = G.check_and_rotate_session(c)
+        self.clock.now += G.SESSION_LOST_ROTATION_GRACE + 1
+        self.assertEqual(G.check_and_rotate_session(c), (None, None, None, None))
+        self.assertIn(chain, self.store()["revoked_chains"])
+
+    def test_once_the_newer_cookie_is_used_the_old_one_is_reuse(self):
+        c = self.login()
+        self.clock.now += G.SESSION_ROTATE_INTERVAL
+        _, header, _, chain = G.check_and_rotate_session(c)
+        self.clock.now += 1
+        self.assertEqual(G.check_and_rotate_session(self.value(header))[0], ME)
+        self.clock.now += G.SESSION_REUSE_GRACE
+        self.assertEqual(G.check_and_rotate_session(c), (None, None, None, None))   # two holders
+        self.assertIn(chain, self.store()["revoked_chains"])
+
+    def test_an_older_cookie_than_the_one_replaced_is_reuse(self):
+        c0 = self.login()
+        self.clock.now += G.SESSION_ROTATE_INTERVAL
+        _, h1, _, chain = G.check_and_rotate_session(c0)
+        c1 = self.value(h1)
+        self.clock.now += G.SESSION_ROTATE_INTERVAL
+        _, h2, _, _ = G.check_and_rotate_session(c1)                # c1 rotated before it was ever used again
+        self.clock.now += G.SESSION_REUSE_GRACE + 1
+        self.assertEqual(G.check_and_rotate_session(c0), (None, None, None, None))  # two rotations back
+        self.assertIn(chain, self.store()["revoked_chains"])
+
     def test_another_login_is_not_touched_by_a_revoked_chain(self):
         a, b = self.login(), self.login()
         self.clock.now += G.SESSION_ROTATE_INTERVAL
-        G.check_and_rotate_session(a)
+        _, h, _, _ = G.check_and_rotate_session(a)
+        G.check_and_rotate_session(self.value(h))
         self.clock.now += G.SESSION_REUSE_GRACE + 1
         G.check_and_rotate_session(a)
         self.assertEqual(G.check_and_rotate_session(b)[0], ME)

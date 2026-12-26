@@ -9,10 +9,14 @@ never handed to anyone else.
 One request per connection: a JSON line {"op": ..., ...}; one JSON line back.
 
   list                          the nodes the caller may see
-  add      {title, parent?, visibility?, links?, ball?}
-  update   {id, title?, parent?, state?, ball?, visibility?, members?, links?}
+  add      {title, parent?, visibility?, links?, ball?, desc?}   links.plan: the session it is a 予定 of (G1)
+  desc     {id, text}           a branch's 説明 (who wrote it, or the tree's owner, rewrites it)
+  update   {id, title?, parent?, state?, ball?, visibility?, members?, links?, theme?}   theme: テーマの印 (bool)
   remove   {id}                 only a node without children
-  ball     {session, ball}      the ball of the caller's node that session took on last (current_of)
+  ball     {session, ball}      the ball of the caller's node that session took on last (place_of: a branch it
+                                holds, or one it joined)
+  join     {id, session, role?, by?, handoff?}  one's own session joins a branch someone holds (加わった人)
+  decide   {id, session, how, text?}  what becomes of a branch one's session left: done / check / keep
   history  {id}                 what happened to a node the caller may see
   owners_for {user}             (the gateway only) owners of sessions linked to nodes that user may see
   take     {id, session}        take a node's work on with one's own session (and become its member)
@@ -22,6 +26,9 @@ One request per connection: a JSON line {"op": ..., ...}; one JSON line back.
   report   {desk, title, ref?, deploy?}  (any lab member) a report to the desk: a child of the desk's root;
                                 with deploy {repo, sha}, a request to deploy a commit the sender made
   desk     {id}                 (root only) make a root of root's the desk's root, seen by the lab
+  meet     {action, ...}        a lab meeting shown from the tree (the deployment notes)
+  show     {id, session, file, on}  「会議で見せる」 a file of one's own session on a node
+  summary  {id, text, drafted_by_ai?, edited?}  the presenter's summary of a node
 
 The desk (the deployment notes, 2026-11-19): reports of bugs and missing
 features, one child each under one lab-visible root. A report's session is
@@ -33,23 +40,36 @@ desk's deploy tool fetches it as that user and takes it by the same rule as
 the bot's fixes. Its ball says so (DEPLOY_WAITING), so the bot does not
 start on it.
 
-Rest ("その他"), made only when needed (2026-11-22, the user: その他を作るほう
-が良い場合もありませんか？ 親の仕事がない状態で子ができるときと、親の仕事を
-分割して子に分けるとき): a node that gets children keeps its own session and
+Joined (2026-12-24, the user): any number of sessions work on
+one branch. Its 担当 (links.session, else the one it is a 予定 of) stays; the
+others are in n["joined"]: [{"owner", "session", "role" (helper / review),
+"ts", "by" (who asked), "handoff", "ball" (its last state), "done_ts",
+"gone_ts"}]. Absent: nobody (every branch from before). A joined session's
+state goes to its entry (place_of), its 済み is a report there and closes
+nothing, and what it says after that goes nowhere till it takes a branch on or
+names one ("over"; "told": the session was told so, once); when all of them are done the branch's turn is its 担当's again
+(turn_back). A 🤝 helper or an aiza-spawn child that holds a branch itself
+reports the same way, unless the branch was handed over to it ("handed") or it
+leads helpers of its own (reports_only). Joining gives nobody a look at the
+session: sharing (owners_for, the backend's tree_share_mode) goes by
+links.session alone, as before.
+
+Asked again (決まり 7): a request on a closed branch opens that branch (join,
+or the update of a hand-over) instead of making a 「(続き)」 one. A state alone
+still opens nothing.
+
+Rest ("その他"), made only when needed (2026-11-22, the user): a node that gets children keeps its own session and
 ball. It is done when all its children are and its own part is (no session
-on it, or a done ball) -- settle. Only when its session goes on working on
-it after it has children (a status that is not 🤖 or ✓ comes to it) is its
-own work made a child, named by that status's text (else "その他"), and the
-session and ball move there; that child, like the rest child from before,
-makes the node done exactly when all its children are. A session that moves
+on it, or a done ball) -- settle. A child for its own work is made only when a
+person opens it again by hand (since 2026-12-24 no longer from a state's text:
+決まり 1・2, no branch is made of what someone said); that child, like the rest
+child from before, makes the node done exactly when all its children are. A session that moves
 from a node to one under it (or from a rest child to one under the same
 parent) takes its work down with it: the node it left keeps no session
 (moved down), not left. Nodes that follow GitHub (a repo's root and its
 issues) are left out.
 
-Before the turn (2026-11-22, the user: 置き去りは多くの場合、AI の仕事は
-終わって人に最終確認を求めて止まり、人がそれに答えずに次の仕事を与えた場合
-に起きている): a new message turns a node's ball to 🤖 at once. What it was
+Before the turn (2026-11-22, the user): a new message turns a node's ball to 🤖 at once. What it was
 just before (🙋, 💤, ✓ ...) is kept for a while (before_turn); if the
 session then takes on another node elsewhere within BEFORE_TURN_KEEP, the
 node it leaves goes back to that -- a 🙋 stays the person's, a ✓ closes
@@ -58,14 +78,15 @@ again -- instead of being left with a 🤖 nobody holds.
 One session, one place: a session may hold several nodes, but its state
 (the ball, with its text) goes only to the one it took on last -- linked_ts,
 set whenever a session is linked to a node (add, update with a new session
-or "relink", take). When it takes on another (2026-11-19, the user: 木の
-止めているものが実際より多い), each open one it held before is closed if
+or "relink", take). When it takes on another (2026-11-19, the user), each open one it held before is closed if
 its ball was done, and otherwise marked "left" (置き去り: no session follows
 it any more) instead of showing the ball it had as if still held. Linked
 again, it is not left.
 
-Closing: a done ball closes the node (closed_by "ball"); the session's next
-ball that is not done opens it again. Not a 担当's while its team still works
+Closing: a done ball closes the node (closed_by "ball"), as ✓ by hand does
+(closed_by "hand"); either way it stays closed whatever ball comes next --
+only a person's ↺ opens it (2026-12-04, the user). The ball op then says so ("closed"), and the
+backend tells the AI to make a new branch for what goes on. Not a 担当's while its team still works
 (lead_busy: helpers, or open handoff branches under its item): its ball then
 waits for them (kind "ai", wait "team", the done text kept) and the node is
 closed when the last of them is done or gone (release_waiting_leads). Closed by hand (closed_by "hand"), the
@@ -77,9 +98,7 @@ of the lab group as well). The owner and the members may change a node;
 only the owner changes who sees it, or removes it. Every change is appended
 to the history file (who, when, what). Both files are root's alone.
 
-Shared from the root (2026-11-19, the user: 木の根を共有した場合、その子孫も
-同じ共有設定に / 枝葉側の設定は消して根に合わせる / 根で共有していない場合は
-この限りではない): under a root shared with someone (lab, or members named),
+Shared from the root (2026-11-19, the user): under a root shared with someone (lab, or members named),
 every descendant sees by the root's setting -- its visibility, its members,
 and the root's owner -- and keeps nothing of its own (only a taker stays a
 member while the take stands). Such a node is marked "follows" (the root's
@@ -91,11 +110,13 @@ import grp
 import json
 import os
 import pwd
+import contextlib
+import fcntl
+import stat
 import re
 import secrets
 import socket
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -117,6 +138,33 @@ GATEWAY_USER = os.environ.get("AIZA_TREE_GATEWAY_USER", "aiza")
 TITLE_MAX = 200
 MAX_NODES = 20000
 MAX_REQUEST = 64 * 1024
+# 木だけ読めば仕事を続けられる (2026-12-15, the user's decision on an earlier task): a branch's 説明 is what
+# lasts (goal, why, when done; rewritten, the old one in the history), its notes what happens on the way
+# (places, sha, steps, results, more asked; only added). Both up to 10 000 characters, lines allowed, both
+# leak_check'd. Lists show their first line; one's own branch shows them whole (the backend's aiza-tree).
+NOTE_LEN = 10000   # a note on a node (op "note"); 200 on one line until 2026-12-15
+NOTE_MAX = 100     # the newest kept (20 until 2026-12-15)
+NOTE_TOTAL_MAX = 100000   # all of one node's notes, in characters: the oldest go first (監査)
+# What an Email box's session writes (説明・ノート) is marked private (案B): its writer sees it, anyone
+# else who sees the branch gets PRIVATE_TEXT in its place -- in every answer of this store (redact_for).
+# The branch's own visibility is decided as ever, by its root.
+PRIVATE_TEXT = "(本人だけ)"
+# A branch's 説明 (op "desc", 2026-12-15, the user): what it is,
+# why, and when it is done -- one per node, rewritten in place (the old text
+# stays in the history), lines allowed. Checked by leak_check.
+DESC_MAX = 10000   # 600 until 2026-12-15
+DESC_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+LEAK_MAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+LEAK_KEY_RES = (
+    re.compile(r"-----BEGIN [A-Z ]*(PRIVATE KEY|CERTIFICATE)"),
+    re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+               r"|xox[abpors]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,})"),
+)
+# A run of 24 or more letters and digits mixed (漏洩対策's review): key-like -- but
+# an md5's 32 hex, a commit's 40 and a sha256's 64, which a branch names (deploys, leak_check).
+LEAK_RUN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{24,}(?![A-Za-z0-9])")
+LEAK_HEX_OK_RE = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 ID_RE = re.compile(r"^n[0-9a-f]{12}$")
 SESSION_RE = re.compile(r"^[0-9a-f]{12}$")
 ISSUE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#[0-9]{1,9}$")
@@ -131,7 +179,7 @@ VISIBILITY = ("self", "lab")
 
 REST_TITLE = "その他"
 BEFORE_TURN_KEEP = 30 * 60
-SHORT_TITLE = 20   # titles made up from a text (2026-11-22, the user: 推測で作るタイトルの長さはだいたい20文字程度に)
+SHORT_TITLE = 20   # titles made up from a text (2026-11-22, the user)
 
 
 def short_title(text, n=SHORT_TITLE):
@@ -153,25 +201,12 @@ def short_title(text, n=SHORT_TITLE):
 
 lock = threading.Lock()
 
-# the deployment notes (2026-11-21, the user: 木の共有も Discord の知らせから
-# 直接飛べるように): someone newly named on a node gets a Discord DM with a
-# link to it. The helper reads the node itself (title, members) and sends
-# only if the person is still named; it never holds sharing up.
-NOTIFY_HELPER = os.environ.get("AIZA_TREE_NOTIFY_HELPER", "/usr/local/sbin/aiza-discord-dm")
-
-
+# the deployment notes (2026-11-21, the user): someone newly named on a node gets a Discord DM with a
+# link to it. This store has no network (its unit), so it only says in its answer
+# whom to tell ("notify"); the caller's backend asks root's helper, which reads the
+# tree itself and sends only what is so.
 def notify_members(user, node_id, added):
-    if not NOTIFY_HELPER or not os.path.isfile(NOTIFY_HELPER):
-        return
-
-    def run():
-        for to in added:
-            try:
-                subprocess.run([NOTIFY_HELPER, "tree", user, to, node_id],
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-    threading.Thread(target=run, daemon=True).start()
+    return [{"what": f"tree:{node_id}", "to": w} for w in added]
 
 
 def log(msg):
@@ -187,12 +222,438 @@ def load():
     return data if isinstance(data, dict) else {}
 
 
+# Read-only asks (the lists every backend and page poll for) take the parsed file again only when the file
+# changed: parsing 3MB for each of them kept the store at a quarter of a CPU (2026-12-18, the user via the 担当). A change always goes through save()'s rename, so the file's inode / mtime / size says so.
+# Asks that change what they read (everything but these) parse their own copy.
+READ_ONLY_OPS = ("list",)
+# ...and the meeting asks that only read them (the pages and the meeting loops poll these); "list" of
+# meetings does not look at the nodes at all
+MEET_READ_ACTIONS = ("view", "practice_view", "practice_fileref")
+
+
+def reads_only(req):
+    op = req.get("op")
+    return op in READ_ONLY_OPS or (op == "meet" and req.get("action") in MEET_READ_ACTIONS)
+_nodes_cache = {"key": None, "data": None}
+
+
+def load_shared():
+    """The nodes for an ask that only reads them (the caller must not change them); under `lock`."""
+    try:
+        st = os.stat(NODES)
+    except FileNotFoundError:
+        return {}
+    key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if _nodes_cache["key"] != key:
+        _nodes_cache.update(key=None, data=None)
+        _nodes_cache.update(data=load(), key=key)
+    return _nodes_cache["data"]
+
+
+# 当時のセッション (2026-11-29, the user via the aiza 担当): every session that held a
+# node -- 🧭 its 担当, ✉ the one a request was handed to (talkto --node), 🤝 a
+# helper of its 担当 -- stays in n["held"] after it moved on or was archived:
+# [{"session", "owner", "role", "from", "to" (None while it holds it),
+# "label", "kind" (what its backend said last), "ball" ({kind, text}: its last
+# state line there)}]. Kept in step with the nodes and teams on every save.
+HELD_MAX = 20
+_held_hint = {}     # (owner, sid) -> {"label", "kind"}, from the backend's requests
+
+
+def note_session_hint(user, req):
+    """A request that names a session may say its name and kind (the
+    backend's ball, help, add, update): kept for its held entries."""
+    links = req.get("links") if isinstance(req.get("links"), dict) else {}
+    sid = req.get("session") if isinstance(req.get("session"), str) else links.get("session")
+    if not isinstance(sid, str) or not SESSION_RE.match(sid):
+        return
+    h = {}
+    lab, kind = req.get("session_label"), req.get("session_kind")
+    if isinstance(lab, str) and lab.strip() and len(lab) <= 80 and not CONTROL_RE.search(lab):
+        h["label"] = lab.strip()
+    if isinstance(kind, str) and re.fullmatch(r"[a-z0-9_:.-]{1,32}", kind):
+        h["kind"] = kind
+    if h:
+        _held_hint[(user, sid)] = h
+
+
+def holders(nodes, teams):
+    """node id -> {(owner, sid): role}: who holds each node now."""
+    out = {}
+    for n in nodes.values():
+        links = n.get("links") or {}
+        sid = links.get("session")
+        if not sid:
+            continue
+        role = "handoff" if links.get("handoff") else "helper" if n.get("team_branch") else "lead"
+        # A request's branch that is done is no longer held by the session it went to (2026-12-03,
+        # the user's decision); its own branch (lead) stays as it is.
+        if role == "handoff" and node_done(n):
+            continue
+        out.setdefault(n["id"], {})[(n.get("session_owner") or n["owner"], sid)] = role
+    for n in nodes.values():
+        for e in n.get("joined") or []:
+            if join_open(e) and not node_done(n):
+                out.setdefault(n["id"], {}).setdefault((e.get("owner"), e.get("session")), e.get("role") or "helper")
+    for t in teams.values():
+        lead = t.get("lead") or {}
+        cur = current_of(nodes, lead.get("owner"), lead.get("session"))
+        if cur is None or node_done(cur):
+            continue
+        if cur.get("rest") and cur.get("parent") in nodes:
+            cur = nodes[cur["parent"]]        # the item its その他 stands for
+        for h in t.get("helpers", []):
+            out.setdefault(cur["id"], {}).setdefault((h.get("owner"), h.get("session")), "helper")
+    return out
+
+
+_done_at = None   # node id -> when it last became done (history.jsonl), read once
+
+
+def done_at(nid):
+    """When a node became done, from the history: its last state done or ball done."""
+    global _done_at
+    if _done_at is None:
+        _done_at = {}
+        try:
+            with open(HISTORY) as f:
+                for line in f:
+                    if '"done"' not in line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    ch = e.get("changes") if isinstance(e.get("changes"), dict) else {}
+                    b = ch.get("ball") if isinstance(ch.get("ball"), dict) else {}
+                    if (ch.get("state") == "done" or b.get("kind") == "done") and isinstance(e.get("ts"), (int, float)) and e.get("id"):
+                        _done_at[e["id"]] = e["ts"]
+        except OSError:
+            pass
+    return _done_at.get(nid)
+
+
+def sync_held(nodes, teams=None, now=None):
+    """n["held"] in step with who holds each node now: new holders get an
+    open entry, those gone get their "to", each holder's last state line on
+    its own node goes with it. Recorded in history (held / held_end)."""
+    teams = load_teams() if teams is None else teams
+    now = time.time() if now is None else now
+    cur = holders(nodes, teams)
+    for n in nodes.values():
+        held = list(n.get("held") or [])
+        want = cur.get(n["id"], {})
+        if not held and not want:
+            continue
+        changed, opened = False, {}
+        for e in held:
+            if e.get("to") is not None:
+                continue
+            k = (e.get("owner"), e.get("session"))
+            if k in want:
+                opened[k] = e
+            else:
+                # a request's done branch: ended when it was done (one left open before, too)
+                end = now
+                if e.get("role") == "handoff" and node_done(n):
+                    d = done_at(n["id"])
+                    if d is not None:
+                        end = min(now, max(d, e.get("from") or d))
+                e["to"] = end
+                changed = True
+                record(e.get("owner") or "?", "held_end", n["id"], {"session": e.get("session"), "role": e.get("role"),
+                                                                    **({"at": end} if end != now else {})})
+        for k, role in want.items():
+            e = opened.get(k)
+            if e is None:
+                e = {"session": k[1], "owner": k[0], "role": role, "from": now, "to": None}
+                held.append(e)
+                changed = True
+                record(k[0] or "?", "held", n["id"], {"session": k[1], "role": role})
+            elif e.get("role") != role:
+                e["role"] = role
+                changed = True
+            hint = _held_hint.get(k)
+            if hint and any(e.get(x) != v for x, v in hint.items()):
+                e.update(hint)
+                changed = True
+            j = joined_of(n, *k)
+            if j is not None or (n.get("links") or {}).get("session") == k[1]:
+                b = (n.get("ball") if j is None else {} if j.get("private") else j.get("ball")) or {}
+                last = {x: b[x] for x in ("kind", "text", "private", "by") if b.get(x)}
+                if last and e.get("ball") != last:
+                    e["ball"] = last
+                    changed = True
+        if changed:
+            if len(held) > HELD_MAX:
+                old = [id(e) for e in held if e.get("to") is not None][:len(held) - HELD_MAX]
+                held = [e for e in held if id(e) not in old]
+            n["held"] = held
+
+
+def backfill_title_via(nodes):
+    """n["title_via"] for the nodes made before it was kept, from each one's last history row that set
+    its title. Whether it was typed was not kept, so on the safe side: an add tied to no session (the
+    page's typed add, a session's aiza-tree add) keeps its via; an add tied to one (a session's name,
+    the small model's branch, a continuation) and a rename are "auto"; a row without a via "cli"."""
+    last = {}
+    try:
+        with open(HISTORY) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or not isinstance(e.get("changes"), dict) or not isinstance(e.get("id"), str):
+                    continue
+                if e.get("op") == "add" or "title" in e["changes"]:
+                    v = e.get("via")
+                    if not isinstance(v, str) or not VIA_RE.match(v):
+                        last[e["id"]] = "cli"
+                    elif e.get("op") == "add" and v != "auto" and not any((e["changes"].get("links") or {}).values()):
+                        last[e["id"]] = v
+                    else:
+                        last[e["id"]] = "auto"
+    except OSError:
+        return 0
+    made = 0
+    for nid, n in (nodes.items() if isinstance(nodes, dict) else ((x.get("id"), x) for x in nodes)):
+        if "title_via" not in n and nid in last:
+            n["title_via"] = last[nid]
+            made += 1
+    return made
+
+
+def backfill_held(nodes, teams):
+    """n["held"] for what happened before it was kept, from history.jsonl:
+    each node's sessions with their periods and last state lines. Entries
+    already there (open ones) keep their session and get their start."""
+    events = []
+    try:
+        with open(HISTORY) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and isinstance(e.get("changes"), dict):
+                    events.append(e)
+    except FileNotFoundError:
+        return 0
+    events.sort(key=lambda e: e.get("ts") or 0)
+    past = {}       # node id -> [entry]
+    now_of = {}     # node id -> its open lead/handoff entry
+    helping = {}    # (owner, sid) -> open helper entries
+
+    def end(e, ts):
+        if e is not None and e.get("to") is None:
+            e["to"] = ts
+
+    for ev in events:
+        op, nid, ch, ts, user = ev.get("op"), ev.get("id"), ev["changes"], ev.get("ts") or 0, ev.get("user")
+        if op in ("add", "update", "take", "moved_down") and isinstance(ch.get("links"), dict) and nid:
+            sid = ch["links"].get("session")
+            cur = now_of.get(nid)
+            if cur is not None and cur["session"] == sid:
+                continue
+            end(cur, ts)
+            now_of.pop(nid, None)
+            if sid and SESSION_RE.match(str(sid)):
+                e = {"session": sid, "owner": ch.get("session_owner") or user,
+                     "role": "handoff" if ch["links"].get("handoff") else "lead", "from": ts, "to": None}
+                past.setdefault(nid, []).append(e)
+                now_of[nid] = e
+        elif op == "ball" and nid in now_of:
+            b = ch.get("ball") or {}
+            last = {x: b[x] for x in ("kind", "text", "private", "by") if isinstance(b, dict) and b.get(x)}
+            if last:
+                now_of[nid]["ball"] = last
+        elif op == "help" and nid and ch.get("session"):
+            e = {"session": ch["session"], "owner": user, "role": "helper", "from": ts, "to": None}
+            for x in helping.pop((user, ch["session"]), []):
+                end(x, ts)
+            past.setdefault(nid, []).append(e)
+            helping[(user, ch["session"])] = [e]
+        elif op in ("unhelp", "left_team") and ch.get("session"):
+            for x in helping.pop((ch.get("owner") or user, ch["session"]), []):
+                end(x, ts)
+        elif op == "team_left" and ch.get("session"):
+            for k in [k for k in helping if k[1] == ch["session"]]:
+                for x in helping.pop(k):
+                    end(x, ts)
+        elif op == "remove" and nid:
+            past.pop(nid, None)
+            now_of.pop(nid, None)
+    made = 0
+    for nid, es in past.items():
+        n = nodes.get(nid)
+        if n is None or n.get("held_backfilled"):
+            continue
+        held = list(n.get("held") or [])
+        for e in held:
+            if e.get("to") is None:
+                same = [x for x in es if x["session"] == e.get("session") and x.get("to") is None]
+                if same:
+                    e["from"] = min(e.get("from") or same[-1]["from"], same[-1]["from"])
+                    e.setdefault("ball", same[-1].get("ball"))
+                    es = [x for x in es if x is not same[-1]]
+        older = [x for x in es if x.get("to") is not None]
+        n["held"] = (older + held)[-HELD_MAX:]
+        n["held_backfilled"] = True
+        made += 1
+    return made
+
+
+# Root-owned, monotonic authority history for managed notifications. Deliberately
+# Work progress is not an authority change.
+NOTICE_EPOCHS = os.path.join(DATA_DIR, "notice-epochs.json")
+
+
+@contextlib.contextmanager
+def notice_lock():
+    """Serialize offline administrator initialization with every store save/read."""
+    fd = os.open(os.path.join(DATA_DIR, "notice-epochs.lock"),
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise PermissionError("unsafe notice lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def notice_load():
+    # Missing/corrupt is an error, never an implicit reset to generation zero.
+    fd = os.open(NOTICE_EPOCHS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise PermissionError("unsafe notice epochs")
+        data = json.load(f)
+    if (not isinstance(data, dict) or set(data) != {"epoch", "sessions"}
+            or not isinstance(data["epoch"], str) or not re.fullmatch(r"[0-9a-f]{32}", data["epoch"])
+            or not isinstance(data["sessions"], dict)
+            or any(not isinstance(sid, str) or not SESSION_RE.fullmatch(sid)
+                   or type(v) is not int or v < 0 for sid, v in data["sessions"].items())):
+        raise ValueError("invalid notice epochs; administrator initialization required")
+    return data
+
+
+def notice_write(data):
+    dfd = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    name = ".notice-epochs-" + secrets.token_hex(12)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(name, os.path.basename(NOTICE_EPOCHS), src_dir_fd=dfd, dst_dir_fd=dfd)
+            os.fsync(dfd)
+        finally:
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(dfd)
+
+
+def notice_initialize():
+    """Explicit offline admin command only; never exposed as a socket operation."""
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    with notice_lock():
+        notice_write({"epoch": secrets.token_hex(16), "sessions": {}})
+
+
+def notice_projection(nodes):
+    return {nid: {"owner": n.get("owner"), "session_owner": n.get("session_owner") or n.get("owner"),
+                  "members": sorted(set(n.get("members") or [])), "visibility": n.get("visibility", "self"),
+                  "parent": n.get("parent"), "session": (n.get("links") or {}).get("session")}
+            for nid, n in nodes.items()}
+
+
+def notice_chains(projected):
+    """All links, including closed nodes; removed links remain in the epoch ledger."""
+    chains = {}
+    for nid, n in projected.items():
+        sid = n["session"]
+        if not isinstance(sid, str) or not SESSION_RE.fullmatch(sid):
+            continue
+        chain, seen, cur = [], set(), nid
+        while cur is not None:
+            if cur in seen or cur not in projected:
+                chain.append([cur, None])       # fail private checks on malformed ancestry
+                break
+            seen.add(cur)
+            node = projected[cur]
+            chain.append([cur, node])
+            cur = node["parent"]
+        chains.setdefault(sid, []).append([nid, chain])
+    for rows in chains.values():
+        rows.sort(key=lambda row: row[0])
+    return chains
+
+
+def notice_advance(previous, nodes):
+    ledger = notice_load()
+    old, new = notice_projection(previous), notice_projection(nodes)
+    if old == new:
+        return
+    before, after = notice_chains(old), notice_chains(new)
+    changed = {sid for sid in before.keys() | after.keys() if before.get(sid) != after.get(sid)}
+    if changed:
+        for sid in changed:
+            ledger["sessions"][sid] = ledger["sessions"].get(sid, 0) + 1
+        # This is durable BEFORE nodes.json. A failed node write can cause an
+        # extra invalidation, but can never restore an earlier authorization.
+        notice_write(ledger)
+
+
+def notice_scope(nodes, user, req):
+    if set(req) - {"op", "session", "via"}:
+        raise ValueError("notice scope takes no claimed owner")
+    sid = req.get("session")
+    if not isinstance(sid, str) or not SESSION_RE.fullmatch(sid):
+        raise ValueError("bad session")
+    if user in ("root", GATEWAY_USER):
+        raise PermissionError("the owning backend user only")
+    with notice_lock():
+        ledger = notice_load()
+        rows = notice_chains(notice_projection(nodes)).get(sid, [])
+        private = all(n is not None and n["owner"] == user and n["session_owner"] == user
+                      and n["visibility"] == "self" and set(n["members"]) <= {user}
+                      for _, chain in rows for _, n in chain)
+        return {"ok": True, "private": private,
+                "generation": ledger["epoch"] + ":" + str(ledger["sessions"].get(sid, 0))}
+
+
 def save(nodes):
+    with notice_lock():
+        return _save_with_notice_epochs(nodes)
+
+
+def _save_with_notice_epochs(nodes):
+    try:
+        sync_held(nodes)
+    except Exception as e:  # noqa: BLE001 -- the record never stops a change
+        log(f"held: {type(e).__name__}: {e}")
+    notice_advance(load(), nodes)
     tmp = NODES + ".tmp"
     with open(tmp, "w") as f:
         json.dump(nodes, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
     os.chmod(tmp, 0o600)
     os.replace(tmp, NODES)
+    dfd = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def load_teams():
@@ -232,14 +693,44 @@ def drop_helper(teams, owner, sid):
     return True
 
 
-def now_a_lead(n):
-    """n's session took n on: it is a 担当 now, so it helps no one."""
+def in_lead_tree(nodes, lead_owner, lead_sid, m):
+    """m is in its 担当's tree: below (at any depth) the root of an open item
+    the 担当 lead_sid holds -- the whole tree, not only under the item it is
+    tied to now (2026-12-05, the 担当's decision: a 担当 moves to a deeper
+    branch for each request, and a helper's branch made under the next kind
+    of branch beside it was "outside" and the helper left). The root itself
+    is not in it."""
+    roots = set()
+    for x in nodes.values():
+        if (x.get("links") or {}).get("session") != lead_sid or node_done(x) \
+                or (x.get("session_owner") or x["owner"]) != lead_owner:
+            continue
+        roots.add(root_of(nodes, x)["id"])
+    roots.discard(m["id"])
+    return any(is_below(nodes, r, m["id"]) for r in roots)
+
+
+def now_a_lead(nodes, n):
+    """n's session took n on: it is a 担当 now, so it helps no one -- unless
+    n is in its 担当's tree (2026-11-28, the user via the aiza 担当): then n is its branch there
+    (team_branch, its ball goes to n). Returns what it left, for the backend
+    to tell the two sessions: {"owner", "session", "lead", "node"}, or None."""
     sid = (n.get("links") or {}).get("session")
     if not sid:
-        return
+        return None
+    owner = n.get("session_owner") or n["owner"]
     teams = load_teams()
-    if drop_helper(teams, n.get("session_owner") or n["owner"], sid):
-        save_teams(teams)
+    k = team_of_helper(teams, owner, sid)
+    if k is None:
+        return None
+    lead = dict(teams[k].get("lead") or {})
+    if in_lead_tree(nodes, lead.get("owner"), lead.get("session"), n):
+        n["team_branch"] = True
+        return None
+    drop_helper(teams, owner, sid)
+    save_teams(teams)
+    record(owner, "left_team", n["id"], {"session": sid, "lead": lead.get("session")})
+    return {"owner": owner, "session": sid, "lead": lead, "node": n["id"]}
 
 
 def team_view(nodes, teams, viewer):
@@ -255,27 +746,30 @@ def team_view(nodes, teams, viewer):
     return out
 
 
-def lead_busy(nodes, n, teams=None):
-    """n's 担当 still has work out (2026-11-27, the user: このセッションが木から
-    よく消えます): helpers in its team, or an open handoff branch under its
-    item (under the parent when n is その他, rest), n itself aside."""
+def lead_busy(nodes, n, teams=None, team=True):
+    """n's 担当 still has work out (2026-11-27, the user): helpers in its team, or an open handoff branch under its
+    item (under the parent when n is その他, rest), n itself aside. team: helpers
+    count by being in the team alone (not when its 担当 decides about one branch: they go on with it)."""
     sid = (n.get("links") or {}).get("session")
     if not sid:
         return False
     owner = n.get("session_owner") or n["owner"]
     teams = load_teams() if teams is None else teams
-    if (teams.get(f"{owner}/{sid}") or {}).get("helpers"):
+    if team and (teams.get(f"{owner}/{sid}") or {}).get("helpers"):
         return True
     kids = {}
     for m in nodes.values():
         kids.setdefault(m.get("parent"), []).append(m)
+    if joins_open(n):
+        return True
     todo, seen = [n.get("parent") if n.get("rest") else n["id"]], set()
     while todo and len(seen) < 100000:
         for m in kids.get(todo.pop(), []):
             if m["id"] in seen:
                 continue
             seen.add(m["id"])
-            if m["id"] != n["id"] and (m.get("links") or {}).get("handoff") and not node_done(m):
+            if m["id"] != n["id"] and not node_done(m) and (
+                    joins_open(m) or (m.get("links") or {}).get("handoff") and not m.get("reported")):
                 return True
             todo.append(m["id"])
     return False
@@ -299,14 +793,58 @@ def release_waiting_leads(nodes, user, teams=None):
     return out
 
 
+# Who acted, as the backend says (the deployment notes, 2026-11-29, the user via the
+# aiza 担当): "page" (the person, in the page), "session:<id>" (an AI, from that
+# session's aiza-tree or talkto), "auto" (the backend on its own: a state's
+# ball, a handoff). Only that shape is kept; anything else is left out.
+VIA_RE = re.compile(r"^(page|auto|session:[0-9a-f]{12})$")
+_via = threading.local()
+
+
+def title_via(req):
+    """Where a node's title came from (2026-12-10, the user), kept as n["title_via"]: the request's via -- "page" (a person on the page),
+    "session:<id>" (that session's aiza-tree) -- only when the title is the very words given there
+    (title_typed: typed on the page, or the aiza-tree command's own); a title aiza made or took from
+    elsewhere (a session's name, the small model's, a suggestion picked) is "auto" (漏洩対策's review:
+    a pick is no typing); "cli" when no via is given."""
+    v = getattr(_via, "v", None)
+    if not v:
+        return "cli"
+    if req.get("title_typed") is True and (v == "page" or v.startswith("session:")):
+        return v
+    return "auto"
+
+
 def record(user, op, node_id, changes):
+    row = {"ts": time.time(), "user": user, "op": op, "id": node_id, "changes": changes}
+    # done_at's cache in step with what is written (it is read from the history once)
+    b = changes.get("ball") if isinstance(changes, dict) and isinstance(changes.get("ball"), dict) else {}
+    if _done_at is not None and node_id and isinstance(changes, dict) \
+            and (changes.get("state") == "done" or b.get("kind") == "done"):
+        _done_at[node_id] = row["ts"]
+    via = getattr(_via, "v", None)
+    if via:
+        row["via"] = via
     with open(HISTORY, "a") as f:
-        f.write(json.dumps({"ts": time.time(), "user": user, "op": op, "id": node_id, "changes": changes},
-                           ensure_ascii=False) + "\n")
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
     os.chmod(HISTORY, 0o600)
 
 
+_lab_seen = {}      # user -> (when, in the lab): a list asks it for every branch of the tree
+LAB_SEEN_S = 5
+
+
 def in_lab(user):
+    now = time.monotonic()
+    hit = _lab_seen.get(user)
+    if hit is not None and now - hit[0] < LAB_SEEN_S:
+        return hit[1]
+    ok = _in_lab_now(user)
+    _lab_seen[user] = (now, ok)
+    return ok
+
+
+def _in_lab_now(user):
     try:
         g = grp.getgrnam(LAB_GROUP)
     except KeyError:
@@ -322,6 +860,21 @@ def can_see(node, user):
     if node["owner"] == user or user in node.get("members", []):
         return True
     return node.get("visibility") == "lab" and in_lab(user)
+
+
+def clean_doc_refs(refs):
+    if not isinstance(refs, list) or len(refs) > 12:
+        raise ValueError("bad document references")
+    result = []
+    for ref in refs:
+        if (not isinstance(ref, dict) or set(ref) != {"provider", "id"}
+                or ref["provider"] not in ("labdoc", "tooldoc")
+                or not isinstance(ref["id"], str)
+                or not re.fullmatch("[A-Za-z][A-Za-z0-9_-]{0,79}#[A-Za-z0-9][A-Za-z0-9_-]{0,79}", ref["id"])
+                or ref in result):
+            raise ValueError("bad document reference")
+        result.append(ref.copy())
+    return result
 
 
 def can_write(node, user):
@@ -395,11 +948,416 @@ def follow_root(nodes, user, force=()):
             n.pop("follows", None)
 
 
+def audience(n, root):
+    """(in the lab too, the people) who see n once it is under `root` (n itself for a root), as follow_root sets it."""
+    people = {n["owner"]}
+    if root is not n and shared(root):
+        t = n.get("taken") or {}
+        people |= set(root.get("members") or []) | {root["owner"]} | ({t["by"]} if t.get("state") == "taken" and t.get("by") else set())
+        return root.get("visibility") == "lab", people
+    return n.get("visibility") == "lab", people | set(n.get("members") or [])
+
+
+def move_refused(nodes, n, parent, user):
+    """Why `user` may not move n under `parent` (None: to the top), or None. Who sees a branch is up to its root's
+    owner: a move that hands others' branches (or the chats linked to them) to another root owner, or shows them
+    to more people, is not one person's to make."""
+    if all(m["owner"] == user and (not (m.get("links") or {}).get("session") or (m.get("session_owner") or user) == user)
+           for m in below(nodes, n)):
+        return None
+    old, new = root_of(nodes, n), root_of(nodes, parent) if parent is not None else n
+    if new["owner"] != old["owner"]:
+        return "ほかの人の枝かチャットが入っているので、持ち主の違う木へは移せません(一番上に出すのも同じです)。先に、ほかの人の分をその人に外してもらってください"
+    if moved_seen_by_more(nodes, n, old, new):
+        return "ほかの人の枝かチャットが入っていて、移すと今より多くの人に見えるので、移せません。先に、ほかの人の分をその人に外してもらってください"
+    return None
+
+
+def moved_seen_by_more(nodes, n, old, new):
+    """Whether n, or anything below it, is shown to someone who does not see it now, once its root is `new`."""
+    for m in below(nodes, n):
+        lab0, people0 = audience(m, old)
+        lab1, people1 = audience(m, new)
+        if lab1 and not lab0 or any(not (lab0 and in_lab(u)) for u in people1 - people0):
+            return True
+    return False
+
+
+def below(nodes, n):
+    """n and every node under it."""
+    kids, out, seen = {}, [], set()
+    for m in nodes.values():
+        kids.setdefault(m.get("parent"), []).append(m)
+    todo = [n]
+    while todo:
+        m = todo.pop()
+        if m["id"] not in seen:
+            seen.add(m["id"])
+            out.append(m)
+            todo.extend(kids.get(m["id"]) or [])
+    return out
+
+
 def clean_title(v):
     if not isinstance(v, str) or not v.strip():
         raise ValueError("a title is needed")
     t = " ".join(v.split())
     return t[:TITLE_MAX]
+
+
+def lab_names():
+    """The lab members' names (their passwd GECOS): the full name and each
+    part of 3 letters or more (2 for CJK), lower-cased."""
+    out = set()
+    try:
+        g = grp.getgrnam(LAB_GROUP)
+        users = set(g.gr_mem) | {p.pw_name for p in pwd.getpwall() if p.pw_gid == g.gr_gid}
+    except KeyError:
+        return out
+    for u in users:
+        try:
+            full = (pwd.getpwnam(u).pw_gecos or "").split(",")[0].strip()
+        except KeyError:
+            continue
+        if not full:
+            continue
+        out.add(full.lower())
+        for part in re.split(r"[\s　.・]+", full):
+            if len(part) >= 3 or (len(part) >= 2 and re.search(r"[぀-ヿ一-鿿]", part)):
+                out.add(part.lower())
+    return out
+
+
+def leak_check(text):
+    """What in a branch's 説明 looks like it should not be there, as the
+    words to refuse it with -- never the matched words themselves -- or None
+    (2026-12-15, the aiza 担当: 人の名前・メール・鍵の形; a name only as
+    「名前に見える語があります」, it often misfires)."""
+    if LEAK_MAIL_RE.search(text):
+        return "メールアドレスの形の語があります(メールアドレスは書かない)"
+    if any(r.search(text) for r in LEAK_KEY_RES):
+        return "鍵・トークンの形の語があります(鍵は書かない)"
+    for m in LEAK_RUN_RE.finditer(text):
+        w = m.group(0)
+        if re.search(r"[0-9]", w) and re.search(r"[A-Za-z]", w) and not LEAK_HEX_OK_RE.fullmatch(w):
+            return "鍵・トークンの形の語があります(鍵は書かない)"
+    low = text.lower()
+    for name in lab_names():
+        if re.search(r"[a-z]", name):
+            if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", low):
+                return "名前に見える語があります(人の名前は書かない)"
+        elif name in low:
+            return "名前に見える語があります(人の名前は書かない)"
+    return None
+
+
+def clean_desc(v, what="説明", limit=None):
+    """A branch's 説明 (or a note, `what`): 1-DESC_MAX characters, lines allowed (no other
+    control characters), no trailing spaces on its lines; leak_check'd."""
+    limit = DESC_MAX if limit is None else limit
+    if not isinstance(v, str):
+        raise ValueError(f"{what}がありません")
+    t = "\n".join(line.rstrip() for line in v.replace("\r\n", "\n").strip().split("\n"))
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    if not t:
+        raise ValueError(f"{what}がありません")
+    if len(t) > limit:
+        raise ValueError(f"{what}は {limit} 字までです(今 {len(t)} 字)")
+    if DESC_CONTROL_RE.search(t):
+        raise ValueError(f"{what}に使えない文字があります")
+    why = leak_check(t)
+    if why:
+        raise ValueError(f"{what}を書けません: " + why)
+    return t
+
+
+def clean_note(v):
+    return clean_desc(v, "ノート", NOTE_LEN)
+
+
+def auto_desc(v):
+    """A 説明 aiza copies by itself (a user's question, 2026-12-15)."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    t = v.strip()
+    if len(t) > DESC_MAX:
+        t = t[:DESC_MAX - 1].rstrip() + "…"
+    try:
+        return clean_desc(t)
+    except ValueError:
+        return None
+
+
+def private_flag(req):
+    """The request's own word that its writer is an Email box's session (the backend's, never the page's)."""
+    return req.get("private") is True
+
+
+# 監査: the Email box sessions each user's backend has named (op private_by_via), kept here, so
+# that every history row written through one of them is the box's -- not only those whose text a node
+# still has (a note gone out of the window, an old 説明, a box session since removed).
+PRIVATE_VIAS = os.path.join(DATA_DIR, "private-vias.json")
+_box_cache = {}
+
+
+def load_private_vias():
+    try:
+        with open(PRIVATE_VIAS) as f:
+            d = json.load(f)
+        return {u: set(v) for u, v in d.items() if isinstance(v, list)} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_private_vias(vias):
+    tmp = PRIVATE_VIAS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({u: sorted(v) for u, v in vias.items()}, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, PRIVATE_VIAS)
+
+
+def _row_text(e):
+    ch = e.get("changes") if isinstance(e.get("changes"), dict) else {}
+    t = ch.get("text") if e.get("op") in ("note", "desc") else ch.get("desc") if e.get("op") == "add" else None
+    return t if isinstance(t, str) and t else None
+
+
+def _lookup(texts, cont, nid, text):
+    """Whose words `text` is on node nid, or on one it goes on from (its 説明 was copied); None: nobody's."""
+    for _ in range(20):
+        if text in texts.get(nid, ()):
+            return texts[nid][text]
+        nid = cont.get(nid)
+        if nid is None:
+            return None
+    return None
+
+
+def _ball_text(ch):
+    """A history row's ball with a state line of a session's own in it, else None."""
+    b = ch.get("ball")
+    return b if isinstance(b, dict) and isinstance(b.get("text"), str) and b["text"] and b.get("from") != "joined" else None
+
+
+def _scan_row(c, vias, e):
+    """One history row into _box_cache (box_rows)."""
+    ch, nid, user, op = e.get("changes"), e.get("id"), e.get("user"), e.get("op")
+    if not isinstance(ch, dict) or not isinstance(nid, str):
+        return
+    key = (e.get("ts"), user, nid, op)
+    if op == "add":
+        if isinstance(ch.get("continues"), str):
+            c["cont"][nid] = ch["continues"]
+        if ch.get("rest") and isinstance(ch.get("parent"), str):
+            c["rest"][nid] = ch["parent"]
+    v = e.get("via")
+    boxed = isinstance(v, str) and v.startswith("session:") and v[8:] in vias.get(user, ())
+    t = _row_text(e)
+    if t and (boxed or ch.get("private")):
+        who = ch.get("text_by") or _lookup(c["texts"], c["cont"], nid, t) or user
+        c["texts"].setdefault(nid, {}).setdefault(t, who)
+        if boxed:
+            c["rows"][key] = who
+    # The state lines: a box session's while it holds the node (their rows carry no session)
+    if op == "held" and ch.get("role") in ("lead", "handoff"):
+        c["owner"].setdefault(ch.get("session"), user)
+        c["lead"][nid] = (user, ch.get("session"))
+    elif isinstance(ch.get("links"), dict):
+        sid = ch["links"].get("session")
+        if sid and ch.get("session_owner"):
+            c["owner"].setdefault(sid, ch["session_owner"])
+        c["lead"][nid] = (ch.get("session_owner") or c["owner"].get(sid) or user, sid) if sid else None
+    b = _ball_text(ch)
+    if b is not None:
+        lead, at = c["lead"].get(nid), c["rest"].get(nid, nid)
+        if b.get("private"):
+            c["balls"].setdefault(at, {}).setdefault(b["text"], b.get("by") or user)
+        elif lead and lead[1] in vias.get(lead[0], ()):
+            c["balls"].setdefault(at, {}).setdefault(b["text"], lead[0])
+
+
+def box_rows(vias):
+    """What the history says of the words that are one person's only (a box session's: by the row's via and its
+    user, or the row's own mark) {node id: {説明 / note: whose}}, "rows" {(ts, user, id, op): whose},
+    "balls" {node id: {state line: whose}} (その他's under its parent, they pass between the two), "cont" {node id:
+    the one it goes on from}, "rest" {その他: its parent}. Kept between calls and read on from where the last one
+    stopped while the history only grew and the sessions are the same (監査)."""
+    empty = {"texts": {}, "rows": {}, "balls": {}, "cont": {}, "rest": {}, "lead": {}, "owner": {}}
+    try:
+        st = os.stat(HISTORY)
+    except OSError:
+        return empty
+    key = (st.st_ino, {u: frozenset(v) for u, v in vias.items()})
+    c = _box_cache
+    if c.get("key") != key or st.st_size < c.get("pos", 0):
+        c.clear()
+        c.update(empty, key=key, pos=0)
+    if st.st_size > c["pos"]:
+        with open(HISTORY, "rb") as f:
+            f.seek(c["pos"])
+            data = f.read()
+        end = data.rfind(b"\n") + 1                     # a row still being written waits for the next call
+        for line in data[:end].splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict):
+                _scan_row(c, vias, e)
+        c["pos"] += end
+    return c
+
+
+def mark_private_rows(rows, nodes):
+    """History rows as they go out, marked with whose words they hold when those are one person's only (in the
+    answer only, the file as it is; redact_for then hides them from anyone else): a row written through a box
+    session (監査), a row with the same text as one of those or as a private 説明 / note of its node now
+    (the rows from before the mark, 監査), a copy of such a 説明 (text_by), the 説明 it replaced (old_private,
+    old_by), a state line of a box session (the ball's own private / by)."""
+    c = box_rows(load_private_vias())
+    texts = {nid: dict(t) for nid, t in c["texts"].items()}
+    for nid, n in nodes.items():
+        for x in (n.get("notes") or []) + [n.get("desc")]:
+            if isinstance(x, dict) and x.get("private") and isinstance(x.get("text"), str):
+                texts.setdefault(nid, {}).setdefault(x["text"], x.get("by") or n["owner"])
+    whose = lambda nid, t: _lookup(texts, c["cont"], nid, t)
+    out = []
+    for r in rows:
+        ch = r.get("changes") if isinstance(r, dict) else None
+        if isinstance(ch, dict):
+            nid, add = r.get("id"), {}
+            t = _row_text(r)
+            who = t and (ch.get("text_by") or c["rows"].get((r.get("ts"), r.get("user"), nid, r.get("op"))) or whose(nid, t))
+            if who:
+                add.update({"private": True}, **({"text_by": who} if who != r.get("user") else {}))
+            old = ch.get("old")
+            if r.get("op") == "desc" and isinstance(old, str) and old:
+                who = ch.get("old_by") or whose(nid, old)
+                if who or ch.get("old_private"):
+                    add.update(old_private=True, old_by=who or "?")       # "?": nobody known, shown to no one
+            b = _ball_text(ch)
+            if b is not None and not b.get("private"):
+                who = c["balls"].get(c["rest"].get(nid, nid), {}).get(b["text"])
+                if who:
+                    add["ball"] = dict(b, private=True, by=who)
+            if add:
+                r = dict(r, changes=dict(ch, **add))
+        out.append(r)
+    return out
+
+
+def mark_private_balls(n, vias):
+    """The node as it goes out, the state lines a box session gave it marked as its owner's (private, by): those
+    from before the mark, and those a backend sent without it. A copy where changed."""
+    is_box = lambda owner, sid: bool(sid) and sid in vias.get(owner, ())
+    lines, held_by = {}, None       # held_by: whose box session was ever on it, for the balls kept from before
+    for k in ("held", "joined"):
+        es = n.get(k)
+        if not isinstance(es, list):
+            continue
+        new = []
+        for e in es:
+            b = e.get("ball") if isinstance(e, dict) else None
+            if isinstance(e, dict) and is_box(e.get("owner"), e.get("session")):
+                held_by = held_by or e["owner"]
+            if isinstance(b, dict) and b.get("text"):
+                if not b.get("private") and is_box(e.get("owner"), e.get("session")):
+                    b = dict(b, private=True, by=e["owner"])
+                    e = dict(e, ball=b)
+                if b.get("private"):
+                    lines.setdefault(b["text"], b.get("by"))
+            new.append(e)
+        if new != es:
+            n = dict(n, **{k: new})
+
+    def mark(b, owner, sid, before=None):
+        if not isinstance(b, dict) or not b.get("text") or b.get("private") or b.get("from") == "joined":
+            return b
+        by = owner if is_box(owner, sid) else lines.get(b["text"]) or before
+        return dict(b, private=True, by=by) if by else b
+    owner, sid = n.get("session_owner") or n.get("owner"), (n.get("links") or {}).get("session")
+    b = mark(n.get("ball"), owner, sid)
+    if b is not n.get("ball"):
+        n = dict(n, ball=b)
+    bt = n.get("before_turn")
+    if isinstance(bt, dict) and (b := mark(bt.get("ball"), owner, sid, held_by)) is not bt.get("ball"):
+        n = dict(n, before_turn=dict(bt, ball=b))
+    t = n.get("taken")
+    was = t.get("before") if isinstance(t, dict) else None
+    if isinstance(was, dict):
+        b = mark(was.get("ball"), was.get("session_owner") or n.get("owner"), (was.get("links") or {}).get("session"), held_by)
+        if b is not was.get("ball"):
+            n = dict(n, taken=dict(t, before=dict(was, ball=b)))
+    return n
+
+
+def _hide_ball(o, user):
+    """o with the state line in its "ball" replaced when it is someone else's only."""
+    b = o.get("ball") if isinstance(o, dict) else None
+    if not isinstance(b, dict) or not b.get("private") or b.get("by") == user or "text" not in b:
+        return o
+    return dict(o, ball=dict(b, text=PRIVATE_TEXT))
+
+
+def redact_for(obj, user, vias=None):
+    """`obj` as `user` may get it: a 説明, a note or a state line that is someone else's only -> PRIVATE_TEXT, in
+    nodes and in the history's rows. Whose the words are decides, not who wrote the row they are in. Everything
+    else as it is (copies only where changed)."""
+    if vias is None:
+        vias = load_private_vias()
+    if isinstance(obj, list):
+        return [redact_for(x, user, vias) for x in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out = _hide_ball(mark_private_balls(obj, vias) if "op" not in obj and "id" in obj else obj, user)
+    d = obj.get("desc")
+    if isinstance(d, dict) and d.get("private") and d.get("by") != user:
+        out = dict(out, desc=dict(d, text=PRIVATE_TEXT))
+    notes = obj.get("notes")
+    if isinstance(notes, list) and any(isinstance(x, dict) and x.get("private") and x.get("by") != user for x in notes):
+        out = dict(out, notes=[dict(x, text=PRIVATE_TEXT) if isinstance(x, dict) and x.get("private")
+                               and x.get("by") != user else x for x in notes])
+    for k in ("held", "joined"):
+        es = out.get(k)
+        if isinstance(es, list):
+            new = [dict(e, ball=dict(e.get("ball") or {}, text=PRIVATE_TEXT)) if isinstance(e, dict)
+                   and e.get("private") and e.get("owner") != user else _hide_ball(e, user) for e in es]
+            if new != es:
+                out = dict(out, **{k: new})
+    if isinstance(out.get("before_turn"), dict):
+        out = dict(out, before_turn=_hide_ball(out["before_turn"], user))
+    if isinstance(out.get("taken"), dict) and isinstance(out["taken"].get("before"), dict):
+        out = dict(out, taken=dict(out["taken"], before=_hide_ball(out["taken"]["before"], user)))
+    if "op" in obj and isinstance(obj.get("changes"), dict):
+        ch = obj["changes"]
+        new = dict(_hide_ball(ch, user))
+        if ch.get("private") and (ch.get("text_by") or obj.get("user")) != user:
+            for k in ("text", "desc"):
+                if k in new:
+                    new[k] = PRIVATE_TEXT
+        if ch.get("old_private") and "old" in new and (ch.get("old_by") or obj.get("user")) != user:
+            new["old"] = PRIVATE_TEXT
+        if new != ch:
+            out = dict(out, changes=new)
+    for k in ("node", "nodes", "history", "old"):
+        if k in out and isinstance(out[k], (dict, list)):
+            out = dict(out, **{k: redact_for(out[k], user, vias)})
+    return out
+
+
+def can_redesc(nodes, n, user):
+    """Who may write a branch's 説明: whoever may write the node, the first
+    time; afterwards whoever wrote it last, or the tree's owner (2026-12-15,
+    the user via the aiza 担当)."""
+    d = n.get("desc")
+    if not isinstance(d, dict) or not d.get("text") or d.get("auto"):
+        # none yet, or one aiza copied by itself (2026-12-15): whoever may write the node
+        return can_write(n, user) or root_of(nodes, n)["owner"] == user
+    return d.get("by") == user or root_of(nodes, n)["owner"] == user
+
+
+BALL_NEEDS = ("check", "decide", "hand")
 
 
 def clean_ball(v):
@@ -414,7 +1372,19 @@ def clean_ball(v):
         out["until"] = float(v["until"])
     if isinstance(v.get("text"), str):
         out["text"] = v["text"][:120]
+    # a person's ball: what the session said it needs (2026-12-03): 要確認・要判断・要手伝い
+    if v["kind"] == "person" and v.get("need") in BALL_NEEDS:
+        out["need"] = v["need"]
     return out
+
+
+def ball_by(v, user, private=False):
+    """clean_ball of what `user` sent; a state line of an Email box's session (the request's mark, or the ball's own)
+    is that person's only: private, by."""
+    b = clean_ball(v)
+    if b is not None and b.get("text") and (private or v.get("private") is True):
+        b.update(private=True, by=user)
+    return b
 
 
 def clean_links(v):
@@ -424,11 +1394,16 @@ def clean_links(v):
         raise ValueError("bad links")
     out = {}
     for k, rx in (("session", SESSION_RE), ("issue", ISSUE_RE), ("handoff", HANDOFF_RE), ("repo", REPO_RE),
-                  ("ref", REF_RE)):
+                  ("ref", REF_RE), ("plan", SESSION_RE), ("source", SESSION_RE)):
         if k in v and v[k] is not None:
             if not isinstance(v[k], str) or not rx.match(v[k]):
                 raise ValueError(f"bad {k}")
             out[k] = v[k]
+    # "source": the session the work was done in, only shown (G5: a tree put together from past work), never held.
+    # "plan": the session that made it (aiza-tree split, the page's 枝を作る) has it as 予定 only
+    # (aiza-tree-grow G1, 2026-12-06): not its 担当, no ball from it. Taken on (a session), it is gone.
+    if out.get("session"):
+        out.pop("plan", None)
     return out
 
 
@@ -506,8 +1481,7 @@ def rest_of(nodes, pid):
 
 def ensure_rest(nodes, p, user, migrating=False, title=None):
     """A child for p's own work (named title, else "その他"); p's session and
-    ball move to it. Made when p's session goes on working on p after p has
-    children (the ball op), or when p is opened again by hand. Returns the
+    ball move to it. Made when p is opened again by hand. Returns the
     new node or None."""
     if p is None or managed(p) or p.get("rest") or rest_of(nodes, p["id"]):
         return None
@@ -531,7 +1505,7 @@ def ensure_rest(nodes, p, user, migrating=False, title=None):
         rest["state"] = "done"
     if title and short_title(title) != title:
         # The backend asks for a summary of it, and sets that as the title
-        # (2026-11-22, the user: 題は要約して短くするように).
+        # (2026-11-22, the user).
         rest["title_src"] = str(title)[:200]
     nodes[rest["id"]] = rest
     record(user, "add", rest["id"], {k: rest[k] for k in ("parent", "title", "visibility", "ball", "links", "state")}
@@ -579,17 +1553,211 @@ def current_of(nodes, owner, sid):
     return max(mine, key=lambda n: (n.get("linked_ts") or n.get("created_ts") or 0, n.get("created_ts") or 0))
 
 
+# ---- 加わった人 (joined; the module's text) ----
+JOIN_ROLES = ("helper", "review")
+JOIN_MAX = 40
+JOINS_DONE = "報告がそろいました(担当の番)"
+JOINS_DONE_NO_LEAD = "報告がそろいました(担当なし)"
+
+
+def joined_of(n, owner, sid):
+    return next((e for e in n.get("joined") or [] if e.get("owner") == owner and e.get("session") == sid), None)
+
+
+def join_open(e):
+    """It has not said 済み there, nor gone."""
+    return not e.get("done_ts") and not e.get("gone_ts")
+
+
+def joins_open(n):
+    return any(join_open(e) for e in n.get("joined") or [])
+
+
+def place_of(nodes, owner, sid):
+    """Where a session's state goes: (node, its joined entry or None, over) -- the branch it took on or joined
+    last. over: that is one it joined and is through with (it said 済み there, or the branch was closed): its
+    state goes nowhere till it takes a branch on again (link) or names one in its state line. Never back to a
+    branch it held before by itself: the same 済み comes twice (its chat opened, an automatic stop), and a word
+    of thanks is answered with one -- they closed that branch, a 🙋 on it with it (監査, 2026-12-24)."""
+    n, entry = current_of(nodes, owner, sid), None
+    at = (n.get("linked_ts") or n.get("created_ts") or 0) if n is not None else -1
+    for m in nodes.values():
+        e = joined_of(m, owner, sid) if m.get("joined") else None
+        if e is not None and (e.get("ts") or 0) >= at:
+            n, entry, at = m, e, e.get("ts") or 0
+    return n, entry, entry is not None and (n.get("state") == "done" or not join_open(entry))
+
+
+def still_on(nodes, owner, sid, n):
+    """The other open branches a session has when it is through with n, which it joined: held, or joined."""
+    return [m["id"] for m in nodes.values() if m is not n and not node_done(m) and not m.get("rest") and (
+        (m.get("links") or {}).get("session") == sid and (m.get("session_owner") or m["owner"]) == owner
+        or m.get("joined") and join_open(joined_of(m, owner, sid) or {"gone_ts": 1}))]
+
+
+def told_back(nodes, owner, sid, n, entry):
+    """{"over", "back"} for the backend to tell the session once that its state goes nowhere now, or {}."""
+    ids = [] if entry.get("told") else still_on(nodes, owner, sid, n)
+    if not ids:
+        return {}
+    entry["told"] = True
+    return {"over": n["id"], "back": ids[:5]}
+
+
+def end_joins(n):
+    """n is closed: nobody waits for those still at work on it, nor when it is opened again."""
+    for e in n.get("joined") or []:
+        if join_open(e):
+            e["gone_ts"] = time.time()
+
+
+def lead_not_joined(n):
+    """n's 担当 is no longer one who joined it (it took it on)."""
+    if n.get("joined"):
+        n["joined"] = [e for e in n["joined"] if (e.get("owner"), e.get("session"))
+                       != (n.get("session_owner") or n["owner"], (n.get("links") or {}).get("session"))]
+        if not n["joined"]:
+            del n["joined"]
+
+
+def reports_only(teams, n, owner, sid, child=False):
+    """Whether this session's 済み on n, which it holds, is only a report (決まり 6): a 🤝 helper or an
+    aiza-spawn child -- unless n was handed over to it, or a helper leads helpers of its own (a child is a child
+    all the same, as the backend's tree_worker)."""
+    if n.get("handed"):
+        return False
+    if child:
+        return True
+    return not (teams.get(f"{owner}/{sid}") or {}).get("helpers") and team_of_helper(teams, owner, sid) is not None
+
+
+def turn_back(n, user):
+    """n's ball after one of its joined sessions said something. While some work, a branch nobody else's
+    state is on shows theirs (a person's turn first); once all are done the turn is the 担当's -- the owner's, to
+    check, when it has none. A 🙋 that is not a joined session's stays the person's, 担当 or not, and one that already said 済み is closed by release_waiting_leads."""
+    if not n.get("joined") or n.get("state") == "done":
+        return
+    b = n.get("ball") or {}
+    links = n.get("links") or {}
+    theirs = not b or b.get("from") == "joined" or not links.get("session") and b.get("kind") != "person"
+    now = time.time()
+    busy = [e for e in n["joined"] if join_open(e)]
+    if busy:
+        if not theirs:
+            return
+        rank = {"person": 0, "ai": 1, "ext": 2, "sleep": 3}
+        e = min(busy, key=lambda x: rank.get((x.get("ball") or {}).get("kind"), 1))
+        new = {k: v for k, v in (e.get("ball") or {"kind": "ai"}).items() if k != "text" or not e.get("private")}
+    elif b.get("wait") == "team" or (b.get("kind") == "person" and not theirs):
+        return
+    else:
+        new = {"kind": "ai", "wait": "lead", "text": JOINS_DONE} if links.get("session") or links.get("plan") else \
+            {"kind": "person", "who": n["owner"], "need": "check", "text": JOINS_DONE_NO_LEAD}
+    new.update({"from": "joined", "since": now})
+    if {k: v for k, v in b.items() if k != "since"} == {k: v for k, v in new.items() if k != "since"}:
+        return
+    n["ball"] = new
+    n["updated_ts"] = now
+    record(user, "ball", n["id"], {"ball": new})
+
+
+def lead_gone(n, user, sid):
+    """n's 担当 sid is off it (archived, deleted). All who joined have reported and no turn is on it: the reports
+    are its owner's to check, as when it never had one (turn_back)."""
+    b, plan = n.get("ball") or {}, (n.get("links") or {}).get("plan")
+    if n.get("state") == "done" or joins_open(n) or not any(e.get("done_ts") for e in n.get("joined") or []) \
+            or b and b.get("from") != "joined" or plan and plan != sid:
+        return
+    n["ball"] = {"kind": "person", "who": n["owner"], "need": "check", "text": JOINS_DONE_NO_LEAD,
+                 "from": "joined", "since": time.time()}
+    n["updated_ts"] = time.time()
+    record(user, "ball", n["id"], {"ball": n["ball"]})
+
+
+def leave_joined(nodes, user, sid):
+    """This user's session is gone (archived, deleted): nobody waits for it on the branches it joined."""
+    out = []
+    for n in nodes.values():
+        e = joined_of(n, user, sid) if n.get("joined") else None
+        if e is not None and join_open(e):
+            e["gone_ts"] = time.time()
+            record(user, "join_gone", n["id"], {"session": sid})
+            turn_back(n, user)
+            out.append(n["id"])
+    return out
+
+
+DECIDE = ("done", "check", "keep")
+
+
+def decide(nodes, user, m, how, text=None, child=False, private=False):
+    """What becomes of m, which its session goes away from (決まり 8): 済み, 確認待ち or 続ける (one waiting
+    for a person, a date or a reply goes on waiting). Whether a person's turn (🙋) was put to 済み."""
+    if how not in DECIDE:
+        raise ValueError("bad how")
+    now = time.time()
+    for k in ("left", "kept", "before_turn"):
+        m.pop(k, None)
+    owner, sid = m.get("session_owner") or m["owner"], (m.get("links") or {}).get("session")
+    said = ball_by({"kind": "ai", "text": text}, user, private) if isinstance(text, str) and text.strip() else m.get("ball") or {}
+    said = {k: said[k] for k in ("text", "private", "by") if said.get(k)}      # whose words they are goes with them
+    asked = how == "done" and (m.get("ball") or {}).get("kind") == "person"
+    ball = {"since": now, **said}
+    if how == "keep" and (m.get("ball") or {}).get("kind") in ("person", "sleep", "ext"):
+        ball = dict({k: v for k, v in m["ball"].items() if k not in ("text", "private", "by")}, **said)
+        m["kept"] = now
+    elif how == "check":
+        ball.update(kind="person", who=owner, need="check")
+    elif how == "keep":
+        ball.update(kind="ai")
+        m["kept"] = now
+    elif reports_only(load_teams(), m, owner, sid, child):
+        ball.update(kind="ai", wait="lead")
+        m["reported"] = now
+    elif lead_busy(nodes, m, team=False):
+        ball.update(kind="ai", wait="team")
+    else:
+        ball.update(kind="done")
+    m["ball"] = ball
+    m["updated_ts"] = now
+    record(user, "ball", m["id"], {"ball": ball, "decided": how})
+    if ball["kind"] == "done" and not managed(m) and not children(nodes, m["id"]):
+        close(m, "ball", user)
+    return asked
+
+
+def home_of(nodes, owner, sid):
+    """The open branch a session was given as its home (`aiza-tree home`),
+    or None. One closed is no home any more: the mark is dropped."""
+    for n in nodes.values():
+        if n.get("home_of") == sid and n.get("home_owner") == owner:
+            if n.get("state") == "done":
+                n.pop("home_of", None)
+                n.pop("home_owner", None)
+                continue
+            return n
+    return None
+
+
 def close(n, by, user):
+    n.pop("home_of", None)
+    n.pop("home_owner", None)
     n["state"] = "done"
     n["closed_by"] = by
-    n.pop("left", None)
+    for k in ("left", "kept", "reported"):
+        n.pop(k, None)
+    end_joins(n)
     n["updated_ts"] = time.time()
     record(user, "update", n["id"], {"state": "done", "closed_by": by})
 
 
 def reopen_taken(n, user):
-    """Taken on again by hand (link): a closed one is open again, or the
-    session's state would go nowhere."""
+    """Taken on again by a person in the page (link): a closed one is open
+    again. Never on its own (a session's link, a request's relink, a
+    handoff; 2026-12-05, the user): the backend puts more of it on a continuation instead
+    (`continues`), and this one stays closed."""
+    if getattr(_via, "v", None) != "page":
+        return
     if n.get("state") == "done":
         n["state"] = "open"
         n.pop("closed_by", None)
@@ -610,14 +1778,17 @@ def moved_down(nodes, m, n):
 def let_go(nodes, user, m, now):
     """m's session took another node on (not under m). Waiting for someone
     (🙋 💤 ✉): stays so. Else back to what m was before the new message, if
-    that was a moment ago; else left."""
+    that was a moment ago; else left. True when it was left. One its session
+    said it goes on with (kept) stays as it is, one others joined too: at work, or 担当の番 once they are done."""
+    if m.get("kept"):
+        return False
     bt = m.pop("before_turn", None)
     if (m.get("ball") or {}).get("kind") == "done":
         close(m, "ball", user)
-        return
+        return False
     if (m.get("ball") or {}).get("kind") in ("person", "sleep", "ext"):
         # Waiting for a person, a date or a reply: still that, not left.
-        return
+        return False
     if bt and now - (bt.get("ts") or 0) <= BEFORE_TURN_KEEP:
         b = bt.get("ball") or {}
         if b.get("kind") in ("person", "sleep", "ext", "done"):
@@ -626,23 +1797,48 @@ def let_go(nodes, user, m, now):
             record(user, "ball", m["id"], {"ball": b, "back_to_before_turn": True})
             if b["kind"] == "done":
                 close(m, "ball", user)
-            return
+            return False
+    if any(not e.get("gone_ts") for e in m.get("joined") or []):
+        # others work on it, or their reports wait for its 担当 (the ball says so)
+        if joins_open(m) or (m.get("ball") or {}).get("wait"):
+            return False
+        m["ball"] = {"kind": "ai", "wait": "lead", "text": JOINS_DONE, "from": "joined", "since": now}
+        m["updated_ts"] = now
+        record(user, "ball", m["id"], {"ball": m["ball"]})
+        return False
     m["left"] = now
     m["updated_ts"] = now
     record(user, "leave", m["id"], {"left": now})
+    return True
 
 
-def took_on(nodes, user, n):
+def took_on(nodes, user, n, how=None, child=False):
     """n's session took n on: the other open nodes it held are closed (a done
     ball), let go of by moving down, put back as they were before the turn,
-    or left."""
-    n.pop("left", None)
+    or left. how (決まり 8): what the session says of the one it was on (decide).
+    Returns the nodes left, and the one whose 🙋 how put to 済み (or None)."""
+    out, asked = [], None
+    for k in ("left", "kept", "reported"):
+        n.pop(k, None)
     sid = (n.get("links") or {}).get("session")
     if not sid:
-        return
+        return out, asked
     owner = n.get("session_owner") or n["owner"]
     now = time.time()
+    if how is not None:
+        before = [m for m in nodes.values() if m is not n and m.get("state") != "done" and not m.get("kept")
+                  and m.get("home_of") != sid and (m.get("links") or {}).get("session") == sid and (m.get("session_owner") or m["owner"]) == owner]
+        if before:
+            m = max(before, key=lambda x: x.get("linked_ts") or x.get("created_ts") or 0)
+            asked = m if decide(nodes, user, m, how, child=child) else None
+            decided = m["id"]
+        else:
+            decided = None
+    else:
+        decided = None
     for m in list(nodes.values()):
+        if m["id"] == decided:
+            continue
         if m is n or m.get("state") == "done" or m.get("left") or (m.get("links") or {}).get("session") != sid \
                 or (m.get("session_owner") or m["owner"]) != owner:
             continue
@@ -656,7 +1852,9 @@ def took_on(nodes, user, n):
             if m.get("rest"):
                 close(m, "moved", user)
             continue
-        let_go(nodes, user, m, now)
+        if let_go(nodes, user, m, now):
+            out.append(m)
+    return out, asked
 
 
 def fill_linked_ts(nodes):
@@ -688,10 +1886,11 @@ def node_done(n):
 
 
 def own_done(n):
-    """A parent's own part (no rest child): nothing, or its session said done."""
-    if not (n.get("links") or {}).get("session"):
+    """A parent's own part (no rest child): nothing, or its session said done.
+    Sessions joined to it: until its 担当 closes it (their 済み are reports)."""
+    if (n.get("ball") or {}).get("kind") == "done":
         return True
-    return (n.get("ball") or {}).get("kind") == "done"
+    return not (n.get("links") or {}).get("session") and not n.get("joined")
 
 
 def settle(nodes, user):
@@ -713,6 +1912,8 @@ def settle(nodes, user):
             want = "done" if v else "open"
             if n.get("state") != want:
                 n["state"] = want
+                if v:
+                    end_joins(n)
                 n["updated_ts"] = time.time()
                 record(user, "settle", n["id"], {"state": want})
         else:
@@ -729,8 +1930,7 @@ REPORT_CHECK = "直ったか確かめて済みに"
 
 
 def hand_back_report(nodes, n, user, kids):
-    """A report whose work under it has all ended (2026-11-20, the user:
-    タスクの木の 〜 が終わっていませんが、止めているものが有りません): the
+    """A report whose work under it has all ended (2026-11-20, the user): the
     report's ball still says the AI holds it, though no session follows the
     report itself. Give it to the one who sent it, to check and close."""
     if not n.get("report") or n.get("state") == "done" or not kids:
@@ -771,10 +1971,1435 @@ def migrate(nodes, user="root"):
     return made
 
 
+# ---- 論点 (the deployment notes, 2026-11-30) ----------------------------------
+# A node with kind "issue" and its "issue" record; "asks" are the opinions
+# asked for (several balls beside the one ball). "decided" is not "done".
+# Who did it: the user; whether a session's AI did (via session:<id>) makes
+# a decision "ai" (to be corrected or withdrawn by the decider) and needs
+# its sources. Each action is its own history op (the research's events).
+ISSUE_STAGES = ("raise", "gather", "options", "decided", "review")
+ISSUE_WHERE = ("session", "meeting", "discord", "slack")
+ISSUE_SOURCE_KINDS = ("session", "discord", "slack", "meeting", "url")
+ISSUE_REASON_KINDS = ("premise", "mistake", "other")
+ISSUE_TEXT_MAX = 4000
+ISSUE_PEOPLE_MAX = 30
+
+
+def _issue_text(v, field, need=False, cap=ISSUE_TEXT_MAX):
+    if v is None and not need:
+        return None
+    if not isinstance(v, str) or (need and not v.strip()):
+        raise ValueError(f"bad {field}")
+    return v.strip()[:cap]
+
+
+def _issue_people(v, field):
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > ISSUE_PEOPLE_MAX or not all(isinstance(x, str) and USER_RE.match(x) for x in v):
+        raise ValueError(f"bad {field}")
+    return sorted(set(v))
+
+
+def _issue_sources(v):
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > 20:
+        raise ValueError("bad sources")
+    out = []
+    for x in v:
+        if not isinstance(x, dict) or x.get("kind") not in ISSUE_SOURCE_KINDS or not isinstance(x.get("ref"), str) \
+                or not x["ref"].strip() or len(x["ref"]) > 500:
+            raise ValueError("bad source")
+        out.append({"kind": x["kind"], "ref": x["ref"].strip()})
+    return out
+
+
+def notify_issue(user, node_id, to, what):
+    """「意見を頼まれました」 etc., for the caller's backend to send (notify_members)."""
+    return [{"what": f"issue-{what}:{node_id}", "to": w} for w in to if w != user]
+
+
+def _issue_ai():
+    return str(getattr(_via, "v", None) or "").startswith("session:")
+
+
+def _issue_add_member(nodes, n, who):
+    """Asked for an opinion: a member of the tree (its root), so they see it."""
+    r = root_of(nodes, n)
+    added = [w for w in who if w != r["owner"] and w not in (r.get("members") or [])]
+    if added:
+        r["members"] = sorted(set(r.get("members") or []) | set(added))
+        r["updated_ts"] = time.time()
+    return added
+
+
+def issue_op(nodes, user, req):
+    action = req.get("action")
+    now = time.time()
+    if action == "new":
+        parent = req.get("parent")
+        if parent is not None:
+            p = nodes.get(parent)
+            if p is None or not can_write(p, user):
+                raise LookupError("no such parent")
+        if len(nodes) >= MAX_NODES:
+            raise ValueError("the tree is full")
+        vis = req.get("visibility", "self")
+        if vis not in VISIBILITY:
+            raise ValueError("bad visibility")
+        origin = req.get("origin") if isinstance(req.get("origin"), dict) else {}
+        by = origin.get("by") if origin.get("by") in ("human", "candidate") else "human"
+        cts = origin.get("candidate_ts")
+        issue = {"stage": "raise", "decider": (req.get("decider") or user), "advisors": _issue_people(req.get("advisors"), "advisors"),
+                 "informed": _issue_people(req.get("informed"), "informed"), "due": None,
+                 "text": _issue_text(req.get("text"), "text") or "",
+                 "origin": {"by": by, **({"candidate_ts": float(cts)} if isinstance(cts, (int, float)) and not isinstance(cts, bool) else {})},
+                 "opinions": [], "options": [], "decision": None, "supersedes": None, "superseded_by": None}
+        if not USER_RE.match(issue["decider"]):
+            raise ValueError("bad decider")
+        due = req.get("due")
+        if due is not None:
+            if not isinstance(due, (int, float)) or isinstance(due, bool):
+                raise ValueError("bad due")
+            issue["due"] = float(due)
+        node = {"id": "n" + secrets.token_hex(6), "parent": parent, "title": clean_title(req.get("title")), "title_via": title_via(req),
+                "owner": user, "members": [], "visibility": vis, "state": "open", "kind": "issue", "issue": issue,
+                "asks": [], "ball": ball_by(req.get("ball"), user, private_flag(req)), "links": clean_links(req.get("links")),
+                "created_ts": now, "updated_ts": now}
+        if node["links"].get("session"):
+            node["session_owner"] = user
+            node["linked_ts"] = now
+        nodes[node["id"]] = node
+        added = _issue_add_member(nodes, node, [w for w in [issue["decider"]] + issue["advisors"] if w != user])
+        follow_root(nodes, user)
+        settle(nodes, user)
+        save(nodes)
+        record(user, "raise", node["id"], {"title": node["title"], "parent": parent, "decider": issue["decider"],
+                                           "advisors": issue["advisors"], "origin": issue["origin"], "ai": _issue_ai()})
+        told = notify_issue(user, node["id"], [issue["decider"]], "decider") if issue["decider"] != user else None
+        return {"ok": True, "node": node, **({"notify": told} if told else {})}
+    n = nodes.get(req.get("id"))
+    if n is None or not can_see(n, user) or n.get("kind") != "issue":
+        raise LookupError("no such issue")
+    if not (can_write(n, user) or user in _issue_writers(nodes, n)):
+        raise PermissionError("only the tree's members")
+    iss = n["issue"]
+    ai = _issue_ai()
+    changes, op, notify = {}, action, []
+    if action == "ask":
+        who = [w for w in _issue_people(req.get("who"), "who") if w != user]
+        if not who:
+            raise ValueError("no one to ask")
+        asks = {a["who"]: a for a in n.get("asks") or []}
+        for w in who:
+            if w not in asks or asks[w]["state"] != "waiting":
+                asks[w] = {"who": w, "state": "waiting", "since": now, "by": user}
+        n["asks"] = sorted(asks.values(), key=lambda a: a["since"])
+        iss["advisors"] = sorted(set(iss["advisors"]) | set(who))
+        if iss["stage"] == "raise":
+            iss["stage"] = "gather"
+        notify = _issue_add_member(nodes, n, who)
+        changes = {"who": who, "members": len(set(root_of(nodes, n).get("members") or []) | {root_of(nodes, n)["owner"]})}
+    elif action == "decline":
+        asks = n.get("asks") or []
+        mine = [a for a in asks if a["who"] == user and a["state"] == "waiting"]
+        if not mine:
+            raise ValueError("not asked")
+        for a in mine:
+            a["state"], a["done_ts"] = "declined", now
+        changes = {}
+    elif action == "opinion":
+        text = _issue_text(req.get("text"), "text", need=True)
+        src = _issue_sources(req.get("sources"))
+        if ai and not src:
+            raise ValueError("an opinion an AI writes needs its sources")
+        op_ = {"who": user, "text": text, "sources": src, "drafted_by_ai": req.get("drafted_by_ai") is True,
+               "edited": req.get("edited") is True, "ts": now}
+        iss["opinions"] = [o for o in iss["opinions"] if o["who"] != user] + [op_]
+        for a in n.get("asks") or []:
+            if a["who"] == user and a["state"] == "waiting":
+                a["state"], a["done_ts"] = "answered", now
+        if iss["stage"] == "raise":
+            iss["stage"] = "gather"
+        changes = {"text": text, "drafted_by_ai": op_["drafted_by_ai"], "edited": op_["edited"], "ai": ai}
+    elif action == "option":
+        title = _issue_text(req.get("title"), "title", need=True, cap=300)
+        src = _issue_sources(req.get("sources"))
+        if ai and not src:
+            raise ValueError("an option an AI writes needs its sources")
+        oid = req.get("option_id")
+        o = next((x for x in iss["options"] if x["id"] == oid), None) if oid else None
+        if oid and o is None:
+            raise LookupError("no such option")
+        if o is None:
+            if len(iss["options"]) >= 30:
+                raise ValueError("too many options")
+            o = {"id": "o" + secrets.token_hex(4), "by": user}
+            iss["options"].append(o)
+        o.update({"title": title, "pros": _issue_text(req.get("pros"), "pros") or "",
+                  "cons": _issue_text(req.get("cons"), "cons") or "", "sources": src})
+        if req.get("remove") is True:
+            iss["options"] = [x for x in iss["options"] if x["id"] != o["id"]]
+        if iss["stage"] in ("raise", "gather"):
+            iss["stage"] = "options"
+        changes = {"option": o["id"], "count": len(iss["options"]), "title": title, "ai": ai}
+    elif action == "decide":
+        text = _issue_text(req.get("text"), "text", need=True)
+        src = _issue_sources(req.get("sources"))
+        if ai and not src:
+            raise ValueError("a decision an AI records needs the words it was decided in (sources)")
+        where = req.get("where") if req.get("where") in ISSUE_WHERE else ("session" if ai else None)
+        if iss.get("decision") and iss["decision"].get("check") != "withdrawn":
+            raise ValueError("already decided: revise or supersede it")
+        reason = _issue_text(req.get("reason"), "reason") or ""
+        iss["decision"] = {"text": text, "alternatives": _issue_text(req.get("alternatives"), "alternatives") or "",
+                           "reason": reason, "sources": src, "where": where, "ts": now, "by": user,
+                           "check": "ai" if ai else "human"}
+        iss["stage"] = "decided"
+        if ai:
+            notify = [iss["decider"]] if iss["decider"] != user else []
+        changes = {"text": text, "where": where, "check": iss["decision"]["check"], "reason": bool(reason), "ai": ai}
+    elif action in ("correct", "withdraw"):
+        d = iss.get("decision")
+        if not d:
+            raise ValueError("nothing decided")
+        if user != iss["decider"] and user != root_of(nodes, n)["owner"]:
+            raise PermissionError("only the decider")
+        if action == "correct":
+            for k in ("text", "alternatives", "reason"):
+                v = _issue_text(req.get(k), k)
+                if v is not None:
+                    d[k] = v
+            if d.get("check") == "ai":
+                d["check"] = "corrected"
+            changes = {"was": "ai" if d["check"] == "corrected" else d["check"], "reason": bool(d.get("reason"))}
+        else:
+            d["check"] = "withdrawn"
+            iss["stage"] = "options"
+            changes = {}
+        d["checked_ts"], d["checked_by"] = now, user
+    elif action == "revise":
+        kind = req.get("reason_kind")
+        if kind not in ISSUE_REASON_KINDS:
+            raise ValueError("bad reason_kind")
+        iss["stage"] = "review"
+        iss["reason_kind"] = kind
+        changes = {"reason_kind": kind, "had_decision": bool(iss.get("decision"))}
+    elif action == "update":
+        for k in ("decider",):
+            if k in req:
+                if not isinstance(req[k], str) or not USER_RE.match(req[k]):
+                    raise ValueError("bad decider")
+                iss["decider"] = req[k]
+                changes[k] = req[k]
+        for k in ("advisors", "informed"):
+            if k in req:
+                iss[k] = _issue_people(req[k], k)
+                changes[k] = iss[k]
+        if "due" in req:
+            d = req["due"]
+            if d is not None and (not isinstance(d, (int, float)) or isinstance(d, bool)):
+                raise ValueError("bad due")
+            iss["due"] = d
+            changes["due"] = d
+        if "text" in req:
+            iss["text"] = _issue_text(req["text"], "text") or ""
+            changes["text"] = iss["text"]
+        if "stage" in req:
+            if req["stage"] not in ISSUE_STAGES or req["stage"] == "decided":
+                raise ValueError("bad stage")
+            iss["stage"] = req["stage"]
+            changes["stage"] = req["stage"]
+        notify = _issue_add_member(nodes, n, [w for w in [iss["decider"]] + iss["advisors"] if w != user])
+        op = "issue_update"
+    elif action == "supersede":
+        kind = req.get("reason_kind")
+        if kind not in ISSUE_REASON_KINDS:
+            raise ValueError("bad reason_kind")
+        if iss.get("superseded_by"):
+            raise ValueError("already superseded")
+        made = issue_op(nodes, user, {"action": "new", "parent": n.get("parent"), "title": req.get("title") or n["title"],
+                                     "decider": iss["decider"], "advisors": iss["advisors"], "informed": iss["informed"],
+                                     "text": req.get("text") or iss.get("text"), "visibility": n.get("visibility", "self")})
+        new = made["node"]
+        nodes = load()   # what the new one saved
+        n = nodes[n["id"]]
+        n["issue"]["superseded_by"] = new["id"]
+        n["issue"]["reason_kind"] = kind
+        nodes[new["id"]]["issue"]["supersedes"] = n["id"]
+        n["updated_ts"] = now
+        save(nodes)
+        record(user, "supersede", n["id"], {"new": new["id"], "reason_kind": kind, "had_decision": bool(n["issue"].get("decision"))})
+        return {"ok": True, "node": nodes[new["id"]], "old": n, **({"notify": made["notify"]} if made.get("notify") else {})}
+    else:
+        raise ValueError("bad action")
+    n["updated_ts"] = now
+    follow_root(nodes, user)
+    save(nodes)
+    tell = []
+    if action == "ask":
+        tell = sorted(set(_issue_people(req.get("who"), "who")) - {user})
+    elif action == "decide" and ai:
+        tell = [iss["decider"]] if iss["decider"] != user else []
+    if action in ("ask", "decide"):
+        changes["told"] = len(tell)      # the research: how many were told (log-plan 8.2.1)
+    record(user, op, n["id"], changes)
+    told = notify_issue(user, n["id"], tell, "ask" if action == "ask" else "decided") if tell else None
+    out = {"ok": True, "node": n, **({"notify": told} if told else {})}
+    if action in ("ask", "decide"):
+        out["tell"] = tell
+    if action == "decide" and ai and not iss["decision"]["reason"]:
+        out["ask_why"] = iss["decider"]
+    return out
+
+
+def _issue_writers(nodes, n):
+    """Who may write in an issue: the tree's members (its root's), and those asked."""
+    r = root_of(nodes, n)
+    return set(r.get("members") or []) | {r["owner"]} | {a["who"] for a in n.get("asks") or []}
+
+
+REDACT_TOOL = os.environ.get("AIZA_REDACT_TOOL", "/usr/local/sbin/aiza-redact-root")
+_redact_mod = None
+
+# 発表の形 (the deployment notes, 2026-11-30): a lab meeting shown from the
+# tree. The meeting (who presents, which roots, the node now shown, what is
+# open, since when the changes count, questions, what was decided) is kept
+# here so that the presenter's phone, the listeners' phones and the room's
+# screen (through the presenter's backend) all see one state. Only nodes
+# shared with the lab (visibility "lab") are ever in a meeting's view.
+MEETINGS = os.path.join(DATA_DIR, "meetings.json")
+MEET_ID_RE = re.compile(r"^m[0-9a-f]{12}$")
+MEET_KEEP = 300            # meetings kept (the oldest ended go first)
+MEET_QUESTIONS = 300
+MEET_TEXT = 1000
+MEET_STALE = 3 * 86400     # a person's or sleeping ball this old: 止まっている
+SHOW_MAX = 30              # 「会議で見せる」 marks on one node
+SUMMARY_MAX = 4000
+POINTS_MAX = 8             # 要点 lines on the room's screen (2026-12-03)
+POINT_LEN = 120
+BREAKS_MAX = 30            # 「ここで次の画面」 on one node's figures
+FILE_RE = re.compile(r"^(?!.*\.\.)[^\x00-\x1f/\\][^\x00-\x1f\\]{0,299}$")
+_meet_changes_cache = {}
+
+
+def load_meetings():
+    try:
+        with open(MEETINGS) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# One's own preparation, kept outside any meeting (2026-12-02, the user): the items in order, the minutes, links and the
+# screen-share plan of one's last entry, never removed by presenting, leaving or a
+# meeting's end; joining a meeting (one not left before) starts from it. The figures
+# and summaries are the nodes' own and stay anyway.
+MEET_PREPS = os.path.join(DATA_DIR, "meet-preps.json")
+
+
+def load_preps():
+    try:
+        with open(MEET_PREPS) as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _prep_keep(who, e):
+    ps = load_preps()
+    ps[who] = {k: e.get(k) for k in ("nodes", "minutes", "links", "share")}
+    ps[who]["ts"] = time.time()
+    tmp = MEET_PREPS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(ps, f, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, MEET_PREPS)
+
+
+def save_meetings(ms):
+    if len(ms) > MEET_KEEP:
+        old = sorted((m for m in ms.values() if m.get("state") == "ended"), key=lambda m: m.get("ended") or 0)
+        for m in old[:len(ms) - MEET_KEEP]:
+            del ms[m["id"]]
+    tmp = MEETINGS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(ms, f, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, MEETINGS)
+
+
+def _meet_text(v, field, cap=MEET_TEXT, need=True):
+    if v is None and not need:
+        return None
+    if not isinstance(v, str) or (need and not v.strip()) or len(v) > cap:
+        raise ValueError(f"bad {field}")
+    return v.strip()
+
+
+def _meet_ts(v, field):
+    if v is None:
+        return None
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+        raise ValueError(f"bad {field}")
+    return float(v)
+
+
+def lab_shown(n):
+    return n.get("visibility") == "lab"
+
+
+# 試しの木 (2026-12-04, the user's decision): a private root of
+# one's own marked "trial", and everything under it. Seen by its owner only; chosen in 発表の準備
+# and ▶ 練習 by its owner, never shown in a meeting; its past spans may be put on it
+# (held_import) without linking the session again; the research's extraction leaves it out.
+def trial_of(nodes, n):
+    seen = 0
+    while n is not None and seen < 100:
+        if n.get("trial"):
+            return True
+        n = nodes.get(n.get("parent")) if n.get("parent") else None
+        seen += 1
+    return False
+
+
+def presentable(nodes, n, user=None):
+    """Shown in a meeting (lab-shared), or, for its owner's practice, a node of their trial tree."""
+    return lab_shown(n) or (user is not None and n.get("owner") == user and trial_of(nodes, n))
+
+
+def meet_nodes(nodes, m, trial_user=None):
+    """The nodes a meeting shows, in tree order: under its roots, shared
+    with the lab, a child only through a shown parent. trial_user: ▶ 練習's
+    own trial tree too."""
+    kids = {}
+    for n in nodes.values():
+        kids.setdefault(n.get("parent"), []).append(n)
+    for v in kids.values():
+        v.sort(key=lambda n: (n.get("order", 0), n.get("created_ts", 0)))
+    out, seen = [], set()
+
+    def walk(n):
+        if not presentable(nodes, n, trial_user) or n["id"] in seen:
+            return
+        seen.add(n["id"])
+        out.append(n)
+        for c in kids.get(n["id"], []):
+            walk(c)
+    for r in meet_roots(m):
+        if r in nodes:
+            walk(nodes[r])
+    return out
+
+
+def _meet_changes(ids, since):
+    """node id -> set of what happened since (new, done, ball, decided)."""
+    if not since:
+        return {}
+    try:
+        st = os.stat(HISTORY)
+    except FileNotFoundError:
+        return {}
+    key = (st.st_mtime_ns, st.st_size, since)
+    got = _meet_changes_cache.get("v")
+    if not got or got[0] != key:
+        out = {}
+        with open(HISTORY) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("ts", 0) < since:
+                    continue
+                op, ch = e.get("op"), e.get("changes") or {}
+                what = None
+                if op in ("add", "raise"):
+                    what = "new"
+                elif op in ("settle", "close") or (op == "update" and ch.get("state") == "done"):
+                    what = "done"
+                elif op == "ball" or (op == "update" and "ball" in ch):
+                    what = "ball"
+                elif op == "decide":
+                    what = "decided"
+                if what:
+                    out.setdefault(e.get("id"), set()).add(what)
+        _meet_changes_cache["v"] = got = (key, out)
+    return {i: got[1][i] for i in ids if i in got[1]}
+
+
+# The meeting's content, kept (2026-11-30, the user via aiza研究): what every one who sees the
+# node may see goes into the tree's history rows (the title, a question, an
+# answer, the summary, links); what fewer may see -- the maker's AI's answer
+# for them (proxy), the reader's own AI's explanation -- into this log, root's
+# alone, never handed by any op. The research extraction takes neither text.
+MEET_LOG = os.path.join(DATA_DIR, "meet-log.jsonl")
+
+
+def meet_log(user, meeting, node, action, content):
+    row = {"ts": time.time(), "user": user, "meeting": meeting, "node": node, "action": action, "content": content}
+    with open(MEET_LOG, "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.chmod(MEET_LOG, 0o600)
+
+
+MEET_AGENDA = 30            # presenters in one meeting
+MEET_ENTRY_NODES = 20
+MEET_ENTRY_LINKS = 10
+MEET_MODES = ("tree", "material", "share", "wait")
+URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\"'<>\\]{1,500}$")
+
+
+def meet_roots(m):
+    """Every presenter's nodes, in the agenda's order (a meeting from 段1 has roots)."""
+    out = []
+    for e in m.get("agenda") or []:
+        for r in e.get("nodes") or []:
+            if r not in out:
+                out.append(r)
+    return out or list(m.get("roots") or [])
+
+
+def meet_entry(m):
+    t = m.get("turn")
+    ag = m.get("agenda") or []
+    return ag[t] if isinstance(t, int) and 0 <= t < len(ag) else None
+
+
+def _meet_public(m, user):
+    out = {k: m.get(k) for k in ("id", "moderator", "title", "state", "created", "started", "ended", "cur",
+                                 "open", "since", "people", "rev", "screens", "turn", "holder", "mode", "material", "agenda", "page")}
+    out["roots"] = meet_roots(m)
+    e = meet_entry(m)
+    out["presenter"] = e["who"] if e else m.get("moderator")
+    qs = m.get("questions") or []
+    if m.get("state") == "ended" and user != m.get("moderator") and not _meet_in_agenda(m, user):
+        qs = [q for q in qs if user in (q.get("who"), q.get("maker"))]
+    # an answer by the maker's AI (proxy) is the asker's, the maker's, the moderator's and the presenters' only
+    seen = []
+    for q in qs:
+        if any(a.get("proxy") for a in q.get("answers") or []):
+            mayall = user in (q.get("who"), m.get("moderator")) or _meet_in_agenda(m, user)
+            q = dict(q, answers=[a for a in q.get("answers") or [] if not a.get("proxy") or mayall or a.get("by") == user])
+        seen.append(q)
+    out["questions"] = seen
+    out["outcomes"] = m.get("outcomes") or []
+    return out
+
+
+def _meet_in_agenda(m, user):
+    return any(e.get("who") == user for e in m.get("agenda") or [])
+
+
+def meet_can_see(m, user):
+    if user == m.get("moderator") or _meet_in_agenda(m, user):
+        return True
+    if m.get("state") in ("planned", "live"):
+        return in_lab(user)
+    return any(user in (q.get("who"), q.get("maker")) for q in m.get("questions") or [])
+
+
+def meet_view(nodes, m, user, trial_user=None):
+    """What the room's screen and a listener's phone show of a meeting
+    (trial_user: ▶ 練習's own trial tree too, meet_nodes)."""
+    shown = meet_nodes(nodes, m, trial_user=trial_user)
+    ids = [n["id"] for n in shown]
+    people = set(m.get("people") or [])
+    changes = _meet_changes(ids, m.get("since"))
+    now = time.time()
+    qn = {}
+    for q in m.get("questions") or []:
+        qn[q.get("node")] = qn.get(q.get("node"), 0) + 1
+    by_id = {n["id"]: n for n in shown}
+    match = {}
+
+    def matches(n):
+        if not people:
+            return True
+        ball = n.get("ball") or {}
+        return bool({n.get("owner"), n.get("session_owner"), ball.get("who")} & people) or \
+            bool(set(((n.get("issue") or {}).get("decider"),)) & people)
+    for n in reversed(shown):       # a node is kept if it or one below it matches
+        match[n["id"]] = match.get(n["id"], False) or matches(n)
+        if match[n["id"]] and n.get("parent") in by_id:
+            match[n["parent"]] = True
+    out, vias = [], load_private_vias()
+    for n in shown:
+        if not match.get(n["id"]):
+            continue
+        ball = n.get("ball") or {}
+        ch = set(changes.get(n["id"], ()))
+        if n.get("state") != "done" and (n.get("left") or (ball.get("kind") in ("person", "sleep")
+                                                           and now - (ball.get("since") or now) > MEET_STALE)):
+            ch.add("stalled")
+        ball = mark_private_balls(n, vias).get("ball") or {}
+        row = {"id": n["id"], "parent": n.get("parent") if n.get("parent") in by_id else None, "title": n.get("title"),
+               "state": n.get("state"), "owner": n.get("owner"), "session_owner": n.get("session_owner") or n.get("owner"),
+               "ball": {k: ball.get(k) for k in ("kind", "who", "text", "since", "private", "by") if k in ball},
+               "kind": n.get("kind"), "changes": sorted(ch), "questions": qn.get(n["id"], 0),
+               "shows": [{"i": i, "file": s["file"], "by": s["by"], "owner": s.get("owner") or s["by"]}
+                         for i, s in enumerate(n.get("shows") or [])]}
+        if n.get("kind") == "issue":
+            iss = n.get("issue") or {}
+            row["issue"] = {"stage": iss.get("stage"), "decider": iss.get("decider"),
+                            "decision": (iss.get("decision") or {}).get("text") if iss.get("decision") else None}
+        if n.get("summary"):
+            row["summary"] = n["summary"]
+        if n.get("breaks") is not None:
+            row["breaks"] = n["breaks"]
+        out.append(row)
+    return {"meeting": _meet_public(m, user), "nodes": out}
+
+
+def _meet_get(ms, req, user, who=None):
+    """who: "moderator" (the one who made it), "holder" (who operates now, or
+    the moderator), or None (anyone who may see it)."""
+    mid = req.get("meeting")
+    if not isinstance(mid, str) or mid not in ms or not meet_can_see(ms[mid], user):
+        raise LookupError("no such meeting")
+    m = ms[mid]
+    if who == "moderator" and m["moderator"] != user:
+        raise PermissionError("only the moderator")
+    if who == "holder" and user not in (m.get("holder"), m["moderator"]):
+        raise PermissionError("only the presenter now")
+    return m
+
+
+def _meet_roots(nodes, v, user, need=True, trial=False):
+    if v is None and not need:
+        return []
+    if not isinstance(v, list) or (need and not v) or len(v) > MEET_ENTRY_NODES:
+        raise ValueError("bad nodes")
+    out = []
+    for r in v:
+        n = nodes.get(r) if isinstance(r, str) else None
+        if n is None or not can_see(n, user) or not presentable(nodes, n, user if trial else None):
+            raise LookupError("no such node shared with the lab")
+        if r not in out:
+            out.append(r)
+    return out
+
+
+def _meet_links(v):
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > MEET_ENTRY_LINKS:
+        raise ValueError("bad links")
+    out = []
+    for x in v:
+        if not isinstance(x, dict) or not isinstance(x.get("url"), str) or not URL_RE.match(x["url"]):
+            raise ValueError("bad link")
+        out.append({"title": _meet_text(x.get("title") or x["url"], "title", cap=120), "url": x["url"], "embed": bool(x.get("embed"))})
+    return out
+
+
+def _meet_people(v):
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > 50 or not all(isinstance(x, str) and USER_RE.match(x) for x in v):
+        raise ValueError("bad people")
+    return sorted(set(v))
+
+
+def _meet_minutes(v, default=15):
+    if v is None:
+        return default
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not 1 <= v <= 180:
+        raise ValueError("bad minutes")
+    return int(v)
+
+
+def _meet_new_entry(who, minutes=15, nodes=None):
+    return {"who": who, "minutes": minutes, "nodes": nodes or [], "links": [], "share": "", "state": "waiting",
+            "started": None, "ended": None, "extra": 0}
+
+
+def _meet_go_turn(m, t, now):
+    """The turn to agenda[t] (or none left): waiting, the screen 「待ち」."""
+    ag = m.get("agenda") or []
+    m["turn"] = t if t is not None and 0 <= t < len(ag) else None
+    e = meet_entry(m)
+    m["holder"] = e["who"] if e else m["moderator"]
+    m["mode"], m["material"], m["cur"], m["open"], m["page"] = "wait", None, None, [], 0
+
+
+def _meet_next_waiting(m, after):
+    for i, e in enumerate(m.get("agenda") or []):
+        if i > after and e.get("state") == "waiting":
+            return i
+    return None
+
+
+def meet_op(nodes, user, req):
+    action = req.get("action")
+    ms = load_meetings()
+    now = time.time()
+    if action == "list":
+        mine = [_meet_public(m, user) for m in ms.values() if meet_can_see(m, user)
+                and (m["state"] != "ended" or now - (m.get("ended") or 0) < 30 * 86400)]
+        mine.sort(key=lambda m: -(m.get("started") or m.get("created") or 0))
+        return {"ok": True, "meetings": mine[:50]}
+    if action == "view":
+        m = _meet_get(ms, req, user)
+        return {"ok": True, **meet_view(nodes, m, user)}
+    if action in ("practice_view", "practice_fileref"):
+        # ▶ 練習する on the room's screen (2026-12-03): one's own items, no
+        # meeting -- as a live meeting's screen shows them (the same rows),
+        # only nodes this user may see and shared with the lab. Nothing is
+        # kept or recorded (not in the research's record either).
+        roots = _meet_roots(nodes, req.get("nodes"), user, trial=True)
+        m = {"id": None, "title": "", "state": "live", "mode": "tree", "roots": roots,
+             "agenda": [{"who": user, "nodes": roots, "state": "presenting"}], "turn": 0,
+             "holder": user, "moderator": user, "open": [], "people": [], "questions": [], "outcomes": []}
+        shown = {n["id"] for n in meet_nodes(nodes, m, trial_user=user)}
+        node = req.get("node") if action == "practice_fileref" else req.get("cur")
+        if node not in shown:
+            raise LookupError("no such node")
+        if action == "practice_fileref":
+            shows = nodes[node].get("shows") or []
+            i = req.get("i")
+            if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(shows):
+                raise LookupError("no such file")
+            sh = shows[i]
+            return {"ok": True, "by": sh["by"], "owner": sh.get("owner") or sh["by"], "session": sh["session"], "file": sh["file"]}
+        m["cur"] = node
+        p = nodes[node].get("parent")
+        while p in shown:                   # the path to it, open
+            m["open"].insert(0, p)
+            p = nodes[p].get("parent")
+        m["open"].append(node)
+        v = meet_view(nodes, m, user, trial_user=user)
+        v["meeting"]["practice"] = True
+        return {"ok": True, **v}
+    if action == "explained":
+        # the reader's AI made something for this user (their backend says
+        # so): for the research, what kind and when -- never what
+        n = nodes.get(req.get("node"))
+        if n is None or not can_see(n, user):
+            raise LookupError("no such node")
+        kind = req.get("kind") if req.get("kind") in ("explain", "detail", "newcomer", "english", "summary", "proxy") else "explain"
+        phase = req.get("phase") if req.get("phase") in ("before", "after") else "before"
+        record(user, "meet", n["id"], {"action": "explained", "kind": kind, "phase": phase})
+        content = req.get("content")
+        if isinstance(content, dict) and len(json.dumps(content, ensure_ascii=False)) <= 20000:
+            meet_log(user, req.get("meeting") if isinstance(req.get("meeting"), str) else None, n["id"], "explained",
+                     {"kind": kind, **{k: v for k, v in content.items() if isinstance(v, (str, list))}})
+        return {"ok": True}
+    if action == "new":
+        if not in_lab(user):
+            raise PermissionError("lab members only")
+        roots = _meet_roots(nodes, req.get("roots"), user, need=False)
+        m = {"id": "m" + secrets.token_hex(6), "moderator": user, "title": clean_title(req.get("title")),
+             "state": "planned", "created": now, "started": None, "ended": None, "cur": None, "open": [],
+             "since": _meet_ts(req.get("since"), "since"), "people": _meet_people(req.get("people")),
+             "agenda": [_meet_new_entry(user, _meet_minutes(req.get("minutes")), roots)] if roots else [],
+             "turn": None, "holder": user, "mode": "wait", "material": None,
+             "questions": [], "outcomes": [], "shown": 0, "screens": 0, "rev": 1, "view_key": None}
+        ms[m["id"]] = m
+        save_meetings(ms)
+        record(user, "meet", m["id"], {"action": "new", "roots": len(roots), "title": m["title"]})
+        return {"ok": True, "meeting": _meet_public(m, user)}
+    if action == "question":
+        m = _meet_get(ms, req, user)
+        if not in_lab(user):
+            raise PermissionError("lab members only")
+        node = req.get("node")
+        if node not in {n["id"] for n in meet_nodes(nodes, m)}:
+            raise LookupError("no such node in the meeting")
+        if len(m["questions"]) >= MEET_QUESTIONS:
+            raise ValueError("too many questions")
+        n = nodes[node]
+        to_maker = bool(req.get("to_maker"))
+        q = {"id": "q" + secrets.token_hex(4), "node": node, "who": user, "text": _meet_text(req.get("text"), "text"),
+             "ts": now, "during": m["state"] == "live", "to_presenter": bool(req.get("to_presenter")), "answers": [],
+             "to_maker": to_maker, "maker": (n.get("session_owner") or n.get("owner")) if to_maker else None}
+        m["questions"].append(q)
+        m["rev"] += 1
+        save_meetings(ms)
+        record(user, "meet", node, {"action": "question", "meeting": m["id"], "during": q["during"],
+                                    "to_presenter": q["to_presenter"], "to_maker": to_maker, "text": q["text"]})
+        return {"ok": True, "question": q, "meeting": _meet_public(m, user)}
+    if action in ("forward", "answer", "withdraw"):
+        m = _meet_get(ms, req, user)
+        q = next((q for q in m["questions"] if q["id"] == req.get("question")), None)
+        if q is None:
+            raise LookupError("no such question")
+        if action == "forward":
+            if q["who"] != user and q.get("maker") != user:
+                raise PermissionError("only who asked")
+            if req.get("to") == "maker":           # the maker's AI could not: to the maker in person
+                q["to_maker_person"] = True
+            else:
+                q["to_presenter"] = True
+            rec = {"action": "forward", "meeting": m["id"], "to": "maker" if req.get("to") == "maker" else "presenter"}
+        elif action == "withdraw":
+            # the maker takes back what their AI answered for them
+            a = next((a for a in q["answers"] if a.get("proxy") and a.get("by") == user and not a.get("withdrawn")), None)
+            if a is None:
+                raise LookupError("no answer of your AI")
+            meet_log(user, m["id"], q["node"], "withdraw", {"question": q["id"], "text": a["text"], "sources": a["sources"]})
+            a["withdrawn"], a["text"], a["sources"] = now, "", []
+            rec = {"action": "withdraw", "meeting": m["id"]}
+        else:
+            n = nodes.get(q["node"])
+            ai = bool(req.get("ai"))
+            proxy = bool(req.get("proxy"))
+            if proxy and (not ai or q.get("maker") != user):
+                raise PermissionError("the maker's AI answers what was asked of it")
+            if ai and not proxy and q["who"] != user:
+                raise PermissionError("the reader's AI answers its own reader only")
+            if not ai and user not in (q["who"], q.get("maker"), m["moderator"]) and not _meet_in_agenda(m, user) \
+                    and not (n and can_write(n, user)):
+                raise PermissionError("not yours to answer")
+            if len(q["answers"]) >= 20:
+                raise ValueError("too many answers")
+            a = {"by": user, "ai": ai, "text": _meet_text(req.get("text"), "text", cap=4000),
+                 "sources": _issue_sources(req.get("sources")), "ts": now}
+            if proxy:
+                a["proxy"] = True
+            if ai and not a["sources"]:
+                raise ValueError("an AI's answer needs a source")
+            q["answers"].append(a)
+            rec = {"action": "answer", "meeting": m["id"], "ai": ai, "proxy": proxy, "after": m["state"] == "ended"}
+            if proxy:     # seen by few: its words in the root-only log, not in the history the node's viewers read
+                meet_log(user, m["id"], q["node"], "answer", {"question": q["id"], "text": a["text"], "sources": a["sources"]})
+            else:
+                rec.update(text=a["text"], sources=a["sources"])
+        m["rev"] += 1
+        save_meetings(ms)
+        record(user, "meet", q["node"], rec)
+        return {"ok": True, "question": q}
+    if action in ("join", "entry", "leave"):
+        m = _meet_get(ms, req, user)
+        if m["state"] == "ended":
+            raise ValueError("the meeting has ended")
+        who = req.get("who") or user
+        if who != user and user != m["moderator"]:
+            raise PermissionError("only one's own place, or the moderator")
+        ag = m.setdefault("agenda", [])
+        i = next((i for i, e in enumerate(ag) if e["who"] == who), None)
+        if action == "join":
+            if i is not None:
+                raise ValueError("already in the agenda")
+            if not in_lab(who) or len(ag) >= MEET_AGENDA:
+                raise ValueError("cannot join")
+            # a presenter who left and joins again gets their preparation back
+            # (2026-12-01, the user):
+            # the nodes still shared with the lab, then the ones asked now;
+            # the minutes, links and share plan unless given now. The
+            # figures and the summary are the nodes' own, kept anyway.
+            kept = (m.get("kept") or {}).pop(who, None) or load_preps().get(who) or {}
+            asked = _meet_roots(nodes, req.get("nodes"), user, need=False)
+            back = [r for r in kept.get("nodes") or [] if r in nodes and presentable(nodes, nodes[r], user) and can_see(nodes[r], user)]
+            mins = _meet_minutes(req.get("minutes")) if "minutes" in req else kept.get("minutes") or 15
+            e = _meet_new_entry(who, mins, (back + [r for r in asked if r not in back])[:MEET_ENTRY_NODES])
+            e["links"] = kept.get("links") or []
+            e["share"] = kept.get("share") or ""
+            ag.append(e)
+            rec = {"action": "join", "minutes": e["minutes"], "restored": len(back)}
+            _prep_keep(who, e)
+        elif i is None:
+            raise LookupError("not in the agenda")
+        elif action == "leave":
+            if ag[i]["state"] == "now":
+                raise ValueError("presenting now")
+            left = ag.pop(i)
+            m.setdefault("kept", {})[who] = {k: left.get(k) for k in ("nodes", "minutes", "links", "share")}
+            if isinstance(m.get("turn"), int) and m["turn"] > i:
+                m["turn"] -= 1
+            rec = {"action": "leave"}
+        else:
+            e = ag[i]
+            if "minutes" in req:
+                e["minutes"] = _meet_minutes(req.get("minutes"))
+            if "nodes" in req:
+                e["nodes"] = _meet_roots(nodes, req.get("nodes"), user, need=False, trial=True)   # (a trial tree: kept, never shown)
+            if "links" in req:
+                e["links"] = _meet_links(req.get("links"))
+            if "share" in req:
+                e["share"] = _meet_text(req.get("share") or "", "share", cap=200, need=False) or ""
+            rec = {"action": "entry", "nodes": len(e["nodes"]), "links": len(e["links"]), "share": bool(e["share"]),
+                   "node_ids": e["nodes"], "link_list": e["links"], "share_text": e["share"]}
+            _prep_keep(who, e)
+        m["rev"] += 1
+        save_meetings(ms)
+        record(user, "meet", m["id"], rec)
+        return {"ok": True, "meeting": _meet_public(m, user)}
+    if action in ("go", "open", "close", "mode", "begin", "next"):
+        m = _meet_get(ms, req, user, who="holder")
+        if m["state"] != "live" and action in ("mode", "begin", "next"):
+            raise ValueError("not live")
+        rec = None
+        e = meet_entry(m)
+        if action == "begin":
+            if e is None or e["state"] not in ("waiting", "now"):
+                raise ValueError("no one's turn")
+            if e["state"] == "waiting":
+                e["state"], e["started"] = "now", now
+            m["mode"], m["material"] = "tree", None
+            first = next((r for r in e.get("nodes") or [] if r in nodes and lab_shown(nodes[r])), None)
+            m["cur"], m["open"], m["page"] = first, [first] if first else [], 0
+            rec = {"action": "begin", "minutes": e["minutes"]}
+        elif action == "next":
+            if e is not None and e["state"] == "now":
+                e["state"], e["ended"] = "done", now
+                rec = {"action": "next", "secs": int(now - (e.get("started") or now)), "minutes": e["minutes"], "extra": e.get("extra", 0)}
+            else:
+                rec = {"action": "next"}
+            _meet_go_turn(m, _meet_next_waiting(m, m["turn"] if isinstance(m.get("turn"), int) else -1), now)
+        elif action == "mode":
+            mode = req.get("mode")
+            if mode not in MEET_MODES:
+                raise ValueError("bad mode")
+            mat = None
+            if mode == "material":
+                mat = req.get("material") if isinstance(req.get("material"), dict) else {}
+                if mat.get("kind") == "file":
+                    node = mat.get("node")
+                    if node not in {n["id"] for n in meet_nodes(nodes, m)} or not isinstance(mat.get("i"), int) \
+                            or not 0 <= mat["i"] < len(nodes[node].get("shows") or []):
+                        raise LookupError("no such file")
+                    mat = {"kind": "file", "node": node, "i": mat["i"]}
+                elif mat.get("kind") == "link":
+                    links = (e or {}).get("links") or []
+                    if not isinstance(mat.get("i"), int) or not 0 <= mat["i"] < len(links):
+                        raise LookupError("no such link")
+                    mat = {"kind": "link", "i": mat["i"]}
+                else:
+                    raise ValueError("bad material")
+            m["mode"], m["material"] = mode, mat
+            rec = {"action": "mode", "mode": mode, **({"material": mat["kind"]} if mat else {})}
+            if mat and mat["kind"] == "link":
+                rec["embed"] = bool(((e or {}).get("links") or [])[mat["i"]].get("embed"))
+        else:
+            shown = {n["id"] for n in meet_nodes(nodes, m)}
+            node = req.get("node")
+            if node not in shown:
+                raise LookupError("no such node in the meeting")
+            if action == "go":
+                # 画面分け (2026-12-03): `page`, the screen within the node (0 first);
+                # another screen of the same node is not a new 'go' in the record
+                page = req.get("page", 0)
+                if not isinstance(page, int) or isinstance(page, bool) or not 0 <= page < 100:
+                    raise ValueError("bad page")
+                same = m.get("cur") == node
+                m["cur"], m["page"] = node, page
+                if m.get("mode") in ("wait", "material") and m["state"] == "live":
+                    m["mode"], m["material"] = "tree", None
+                n = nodes[node]
+                while n.get("parent") in shown and n["parent"] not in m["open"]:   # its way is opened
+                    m["open"].append(n["parent"])
+                    n = nodes[n["parent"]]
+                rec = None if same else {"action": "go", "meeting": m["id"]}
+            elif action == "open":
+                if node not in m["open"]:
+                    m["open"].append(node)
+            else:
+                m["open"] = [x for x in m["open"] if x != node]
+            m["open"] = [x for x in m["open"] if x in shown][-500:]
+        m["rev"] += 1
+        save_meetings(ms)
+        if rec:
+            record(user, "meet", req.get("node") if action == "go" else m["id"], rec)
+        return {"ok": True, "meeting": _meet_public(m, user)}
+    if action in ("screen", "shown"):
+        # counts for the research: a screen joined (the gateway, as whoever
+        # joined it), a 「見せる」 file shown on it once
+        m = _meet_get(ms, req, user)
+        m["screens" if action == "screen" else "shown"] = m.get("screens" if action == "screen" else "shown", 0) + 1
+        save_meetings(ms)
+        return {"ok": True}
+    if action == "outcome":
+        m = _meet_get(ms, req, user, who="holder")
+        kind = req.get("kind")
+        ref = req.get("ref")
+        if kind not in ("decision", "homework") or not isinstance(ref, str) or ref not in nodes:
+            raise ValueError("bad outcome")
+        m["outcomes"].append({"kind": kind, "ref": ref, "node": req.get("node") if req.get("node") in nodes else None, "ts": now})
+        m["rev"] += 1
+        save_meetings(ms)
+        record(user, "meet", req.get("node") if req.get("node") in nodes else m["id"],
+               {"action": "outcome", "kind": kind, "meeting": m["id"], "ref": ref})
+        return {"ok": True, "meeting": _meet_public(m, user)}
+    if action == "by_key":
+        # (the gateway only) the meeting an online meeting room's address names
+        if user != GATEWAY_USER:
+            raise PermissionError("the gateway only")
+        key = req.get("key")
+        m = next((m for m in ms.values() if isinstance(key, str) and m.get("view_key")
+                  and secrets.compare_digest(m["view_key"], key) and m["state"] != "ended"), None)
+        if m is None:
+            raise LookupError("no such meeting")
+        return {"ok": True, "meeting": m["id"], "moderator": m["moderator"]}
+    if action == "fileref":
+        # (a backend serving the room's screen) whose file the i-th 「見せる」 of
+        # a node in the live meeting is
+        m = _meet_get(ms, req, user)
+        if m["state"] != "live":
+            raise ValueError("not live")
+        node = req.get("node")
+        if node not in {n["id"] for n in meet_nodes(nodes, m)}:
+            raise LookupError("no such node in the meeting")
+        shows = nodes[node].get("shows") or []
+        i = req.get("i")
+        if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(shows):
+            raise LookupError("no such file")
+        s = shows[i]
+        return {"ok": True, "by": s["by"], "owner": s.get("owner") or s["by"], "session": s["session"], "file": s["file"]}
+    # the moderator's
+    m = _meet_get(ms, req, user, who="moderator")
+    rec = {"action": action}
+    if action == "update":
+        if "title" in req:
+            m["title"] = clean_title(req.get("title"))
+            rec["title"] = m["title"]
+        if "since" in req:
+            m["since"] = _meet_ts(req.get("since"), "since")
+        if "people" in req:
+            m["people"] = _meet_people(req.get("people"))
+    elif action == "order":
+        order = req.get("order")
+        ag = m.get("agenda") or []
+        if not isinstance(order, list) or sorted(order) != sorted(e["who"] for e in ag):
+            raise ValueError("bad order")
+        cur = meet_entry(m)
+        m["agenda"] = [next(e for e in ag if e["who"] == w) for w in order]
+        if cur is not None:
+            m["turn"] = m["agenda"].index(cur)
+    elif action == "start":
+        if m["state"] == "ended":
+            raise ValueError("the meeting has ended")
+        m["state"], m["started"] = "live", m.get("started") or now
+        _meet_go_turn(m, _meet_next_waiting(m, -1), now)
+        rec = {"action": "start", "agenda": len(m.get("agenda") or [])}
+    elif action == "end":
+        if m["state"] != "live":
+            raise ValueError("not live")
+        e = meet_entry(m)
+        if e is not None and e["state"] == "now":
+            e["state"], e["ended"] = "done", now
+        m["state"], m["ended"] = "ended", now
+        m["view_key"] = None
+        rec = {"action": "end", "secs": int(now - (m.get("started") or now)), "questions": len(m["questions"]),
+               "outcomes": len(m["outcomes"]), "shown": m.get("shown", 0), "screens": m.get("screens", 0),
+               "agenda": len(m.get("agenda") or []),
+               "done": sum(1 for e in m.get("agenda") or [] if e.get("state") == "done")}
+    elif action in ("skip", "back"):
+        if m["state"] != "live":
+            raise ValueError("not live")
+        t = m["turn"] if isinstance(m.get("turn"), int) else len(m.get("agenda") or [])
+        e = meet_entry(m)
+        if action == "skip":
+            if e is None:
+                raise ValueError("no one's turn")
+            if e["state"] == "now":
+                e["state"], e["ended"] = "done", now
+            else:
+                e["state"] = "skipped"
+            _meet_go_turn(m, _meet_next_waiting(m, t), now)
+        else:
+            if t <= 0:
+                raise ValueError("no one before")
+            if e is not None and e["state"] == "now":
+                e["state"], e["started"] = "waiting", None
+            prev = m["agenda"][t - 1]
+            prev["state"], prev["started"], prev["ended"] = "waiting", None, None
+            _meet_go_turn(m, t - 1, now)
+    elif action == "extend":
+        e = meet_entry(m)
+        if e is None:
+            raise ValueError("no one's turn")
+        e["extra"] = int(e.get("extra", 0)) + _meet_minutes(req.get("minutes"), 5)
+        rec = {"action": "extend", "minutes": e["extra"]}
+    elif action in ("take", "give"):
+        if m["state"] != "live":
+            raise ValueError("not live")
+        e = meet_entry(m)
+        m["holder"] = user if action == "take" else (e["who"] if e else user)
+    elif action == "view_key":
+        # The online meeting room's address of this meeting (the deployment notes 段2)
+        if m["state"] == "ended":
+            raise ValueError("the meeting has ended")
+        if req.get("off"):
+            m["view_key"] = None
+        elif not m.get("view_key"):
+            m["view_key"] = secrets.token_urlsafe(32)
+        rec = {"action": "view_key", "on": bool(m.get("view_key"))}
+    elif action == "remove":
+        if m["state"] == "live":
+            raise ValueError("end it first")
+        del ms[m["id"]]
+        save_meetings(ms)
+        record(user, "meet", m["id"], {"action": "remove"})
+        return {"ok": True}
+    else:
+        raise ValueError("bad action")
+    m["rev"] += 1
+    save_meetings(ms)
+    record(user, "meet", m["id"], rec)
+    out = {"ok": True, "meeting": _meet_public(m, user)}
+    if action == "view_key":
+        out["view_key"] = m.get("view_key")
+    return out
+
+
+def _show_item(x, user):
+    if not isinstance(x, dict):
+        raise ValueError("bad file")
+    sid, f, owner = x.get("session"), x.get("file"), x.get("owner") or user
+    if not isinstance(sid, str) or not SESSION_RE.match(sid) or not isinstance(f, str) or not FILE_RE.match(f) \
+            or not isinstance(owner, str) or not USER_RE.match(owner):
+        raise ValueError("bad file")
+    return sid, f, owner
+
+
+def show_op(nodes, user, req):
+    """「会議で見せる」 on a node: a file of one's own session (the backend checks
+    that the session is the caller's and not of the Email box). 図の候補
+    (the deployment notes, 2026-12-01): `set` puts the presenter's chosen
+    figures in their order, also from another person's session linked under
+    the node (`owner`): its file is read from that person's backend on the
+    presenter's behalf, which serves it only if the session is shared with
+    the presenter and not of the Email box. `candidates`: only counted."""
+    n = nodes.get(req.get("id"))
+    if n is None or not can_see(n, user):
+        raise LookupError("no such node")
+    if not can_write(n, user):
+        raise PermissionError("not a member")
+    if "breaks" in req:
+        # 画面分け (2026-12-03): where the presenter starts a new screen among the
+        # node's figures (their places); None: split by itself. Not recorded.
+        b = req.get("breaks")
+        if b is None:
+            n.pop("breaks", None)
+        else:
+            if not isinstance(b, list) or len(b) > BREAKS_MAX or \
+                    not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < SHOW_MAX for x in b):
+                raise ValueError("bad breaks")
+            n["breaks"] = sorted(set(b))
+        n["updated_ts"] = time.time()
+        save(nodes)
+        return {"ok": True, "node": n}
+    if "ai_picked" in req:
+        # 図を選ぶ (aiza 2026-12-06): for the research only how many the presenter's AI picked
+        # for a node and how many of them the presenter changed -- no names, no reasons
+        a, c = req.get("ai_picked"), req.get("ai_changed")
+        if not isinstance(a, int) or isinstance(a, bool) or not 0 <= a <= SHOW_MAX or not isinstance(c, int) or isinstance(c, bool) or not 0 <= c <= 2 * SHOW_MAX:
+            raise ValueError("bad count")
+        record(user, "show", n["id"], {"ai_picked": a, "ai_changed": c})
+        return {"ok": True}
+    if "candidates" in req:
+        c, o = req.get("candidates"), req.get("others")
+        if not isinstance(c, int) or isinstance(c, bool) or not 0 <= c <= 1000 or not isinstance(o, int) or isinstance(o, bool) or not 0 <= o <= c:
+            raise ValueError("bad count")
+        record(user, "show", n["id"], {"candidates": c, "others": o})
+        return {"ok": True}
+    if "set" in req:
+        v = req.get("set")
+        if not isinstance(v, list) or len(v) > SHOW_MAX:
+            raise ValueError("bad set")
+        mine, seen = [], set()
+        for x in v:
+            sid, f, owner = _show_item(x, user)
+            if (sid, f) in seen:
+                continue
+            seen.add((sid, f))
+            mine.append({"session": sid, "file": f, "by": user, "ts": time.time(), **({"owner": owner} if owner != user else {})})
+        rest = [s for s in n.get("shows") or [] if s["by"] != user]
+        n["shows"] = (mine + rest)[:SHOW_MAX]
+        if not n["shows"]:
+            n.pop("shows", None)
+        n["updated_ts"] = time.time()
+        save(nodes)
+        record(user, "show", n["id"], {"set": len(mine), "others": sum(1 for x in mine if x.get("owner"))})
+        return {"ok": True, "node": n}
+    sid, f = req.get("session"), req.get("file")
+    if not isinstance(sid, str) or not SESSION_RE.match(sid) or not isinstance(f, str) or not FILE_RE.match(f):
+        raise ValueError("bad file")
+    shows = [s for s in n.get("shows") or [] if not (s["session"] == sid and s["file"] == f and s["by"] == user)]
+    on = bool(req.get("on", True))
+    if on:
+        if len(shows) >= SHOW_MAX:
+            raise ValueError("too many")
+        shows.append({"session": sid, "file": f, "by": user, "ts": time.time()})
+    n["shows"] = shows
+    if not shows:
+        n.pop("shows", None)
+    n["updated_ts"] = time.time()
+    save(nodes)
+    record(user, "show", n["id"], {"on": on})
+    return {"ok": True, "node": n}
+
+
+SUMMARY_PARTS = {"did": "何をした", "why": "なぜ", "found": "分かったこと", "open": "未解決"}
+SUMMARY_REF_RE = re.compile(r"^[0-9a-f]{12}#[0-9]{1,9}$")
+
+
+def _summary_sources(v):
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        if x.get("kind") == "session" and isinstance(x.get("ref"), str) and SUMMARY_REF_RE.match(x["ref"]):
+            out.append({"kind": "session", "ref": x["ref"],
+                        **({"owner": x["owner"]} if isinstance(x.get("owner"), str) and USER_RE.match(x["owner"]) else {})})
+        elif x.get("kind") == "node" and isinstance(x.get("ref"), str) and ID_RE.match(x["ref"]):
+            out.append({"kind": "node", "ref": x["ref"]})
+    return out[:10]
+
+
+def summary_op(nodes, user, req):
+    """The presenter's summary of a node, shown on the room's screen: what a
+    person published (an AI's draft they read and may have changed)."""
+    n = nodes.get(req.get("id"))
+    if n is None or not can_see(n, user):
+        raise LookupError("no such node")
+    if not can_write(n, user):
+        raise PermissionError("not a member")
+    # 1枚の要約 (2026-12-01): 何をした・なぜ・分かったこと・未解決, and the
+    # session lines it rests on; `text` is them joined when not given
+    parts = {k: _meet_text(req.get(k), k, cap=SUMMARY_MAX // 4, need=False) for k in SUMMARY_PARTS if req.get(k)}
+    # 要点 (2026-12-03): the few lines under the title on the room's screen; kept
+    # from before when not given; points_edited: the presenter changed them (an
+    # AI's new draft never replaces them by itself)
+    old = n.get("summary") or {}
+    if "points" in req:
+        pts = req.get("points")
+        if not isinstance(pts, list) or len(pts) > POINTS_MAX:
+            raise ValueError("bad points")
+        pts = [_meet_text(x, "point", cap=POINT_LEN) for x in pts if isinstance(x, str) and x.strip()]
+        pe = bool(req.get("points_edited"))
+    else:
+        pts, pe = old.get("points") or [], bool(old.get("points_edited"))
+    text = req.get("text")
+    if text in (None, "") and parts:
+        text = "\n".join(f"{SUMMARY_PARTS[k]}: {v}" for k, v in parts.items())
+    if text in (None, "") and pts:
+        text = "\n".join(pts)
+    if text in (None, ""):
+        n.pop("summary", None)
+        rec = {"removed": True}
+    else:
+        n["summary"] = {"text": _meet_text(text, "text", cap=SUMMARY_MAX), "by": user, "ts": time.time(),
+                        "drafted_by_ai": bool(req.get("drafted_by_ai")), "edited": bool(req.get("edited")),
+                        **parts, "sources": _summary_sources(req.get("sources")),
+                        **({"points": pts, "points_edited": pe} if pts else {})}
+        rec = {"drafted_by_ai": n["summary"]["drafted_by_ai"], "edited": n["summary"]["edited"], "text": n["summary"]["text"],
+               "sources": len(n["summary"]["sources"]),
+               "others": len({x["ref"].split("#")[0] for x in n["summary"]["sources"] if x.get("owner") and x["owner"] != user})}
+    n["updated_ts"] = time.time()
+    save(nodes)
+    record(user, "summary", n["id"], rec)
+    return {"ok": True, "node": n}
+
+
+
+def _redact():
+    """aiza-redact's text work: root's own copy (installed by hand, like this store)."""
+    global _redact_mod
+    if _redact_mod is None:
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("aiza_redact", REDACT_TOOL)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("aiza_redact", loader))
+        loader.exec_module(mod)
+        _redact_mod = mod
+    return _redact_mod
+
+
+def _strings(v, key=None):
+    """The free-text strings of a history row's changes (not ids, states, times)."""
+    if key in _redact().KEEP_KEYS:
+        return
+    if isinstance(v, str):
+        if _redact().may_be_text(v, key):       # a key pasted alone is text; a long id is not
+            yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _strings(x, k)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x, key)
+
+
+def redact_op(nodes, user, req):
+    R = _redact()
+    nid, sid = req.get("id"), req.get("session")
+    if isinstance(nid, str) and nid in nodes and "entry_ts" in req:
+        n = nodes[nid]
+        ets = req.get("entry_ts")
+        if not isinstance(ets, (int, float)) or isinstance(ets, bool):
+            raise ValueError("bad entry_ts")
+        rows = _history_rows()
+        hit = [e for e in rows if e.get("id") == nid and abs((e.get("ts") or 0) - ets) < 1e-6]
+        if not hit:
+            raise LookupError("no such entry")
+        if not all(e.get("user") == user for e in hit) and n.get("owner") != user:
+            raise PermissionError("only the one who wrote it, or the tree's owner")
+        whole = [x for e in hit for x in _strings(e.get("changes")) if x.strip()]
+        m = R.Matcher(whole=whole, lines=[ln for w in whole for ln in w.split("\n")])
+        targets, after = {nid}, None
+        only = lambda e: e.get("id") == nid and abs((e.get("ts") or 0) - ets) < 1e-6
+    elif isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{8,32}", sid):
+        mt = req.get("match") if isinstance(req.get("match"), dict) else {}
+        m = R.Matcher(mt.get("keywords") or (), mt.get("lines") or (), mt.get("whole") or ())
+        if m.empty():
+            return {"ok": True, "replaced": 0}
+        a = req.get("after_ts")
+        after = float(a) if isinstance(a, (int, float)) and not isinstance(a, bool) else None
+        targets = {i for i, n in nodes.items()
+                   if (((n.get("links") or {}).get("session") == sid and (n.get("session_owner") or n.get("owner")) == user)
+                       or any(h.get("session") == sid and h.get("owner") == user for h in (n.get("held") or [])
+                              if isinstance(h, dict)))}
+        only = None
+    elif isinstance(nid, str) and nid in nodes and isinstance(req.get("text"), str) and req["text"].strip():
+        # (d) one text shown in the node's 🕘 (a held session's last status
+        # line): the tree's owner, or the one whose session it was
+        n = nodes[nid]
+        text = req["text"]
+        mine = any(isinstance(h, dict) and h.get("owner") == user and (h.get("ball") or {}).get("text") == text
+                   for h in (n.get("held") or []))
+        if n.get("owner") != user and not mine:
+            raise PermissionError("only the one whose session it was, or the tree's owner")
+        m = R.Matcher(whole=[text], lines=text.split("\n"))
+        targets, only, sid, after = {nid}, None, None, None
+    elif isinstance(req.get("ids"), list) and isinstance(req.get("match"), dict):
+        # (c) words over given nodes: root (by hand), or the owner of each of them
+        ids = [i for i in req["ids"] if isinstance(i, str) and i in nodes]
+        if not ids or (user != "root" and any(nodes[i].get("owner") != user for i in ids)):
+            raise PermissionError("root or the owner of each node")
+        mt = req["match"]
+        m = R.Matcher(mt.get("keywords") or (), mt.get("lines") or (), mt.get("whole") or ())
+        if m.empty():
+            return {"ok": True, "replaced": 0}
+        a = req.get("after_ts")
+        after = float(a) if isinstance(a, (int, float)) and not isinstance(a, bool) else None
+        targets, only, sid = set(ids), None, None
+    else:
+        raise ValueError("id and entry_ts, or session and match")
+    count = 0
+    for i in targets:
+        n2, c = m.value(nodes[i])
+        if c:
+            nodes[i] = n2
+            count += c
+    if count:
+        save(nodes)
+
+    def row(e):
+        if e.get("id") not in targets or (only is not None and not only(e)):
+            return e, 0
+        if after is not None and (e.get("ts") or 0) < after:
+            return e, 0
+        if only is not None:
+            ch, c = R.Matcher(whole=[x for x in _strings(e.get("changes"))]).value(e.get("changes"))
+            return (dict(e, changes=ch), c) if c else (e, 0)
+        ch, c = m.value(e.get("changes"))
+        return (dict(e, changes=ch), c) if c else (e, 0)
+    try:
+        with open(HISTORY, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        data = b""
+    new, c, _o, _n = R.redact_jsonl(data, R.Matcher(), None, row, keep_len=False)
+    if c:
+        tmp = HISTORY + ".redact.tmp"
+        with open(tmp, "wb") as f:
+            f.write(new)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, HISTORY)
+        _box_cache.clear()          # the rows moved: read again from the top (an inode may be used again)
+        count += c
+    # 発表の形 (the deployment notes): the same words in the meetings (questions,
+    # answers -- a proxy one too, its words came from the maker's sessions)
+    # and in the root-only meeting log (the reader's explanations, a proxy
+    # answer withdrawn): what one erased leaves no copy on root's side.
+    # A session's words (b): wherever that user wrote them; else the nodes named.
+    mc = _redact_meet(m, user if sid else None, None if sid else targets, after)
+    count += mc
+    if count:
+        for i in sorted(targets):
+            record(user, "redact", i, {"entry_ts": req.get("entry_ts")} if only is not None
+                   else ({"session": sid} if sid else {"what": "text" if "text" in req else "words"}))
+    return {"ok": True, "replaced": count}
+
+
+def _redact_meet(m, by, nodes_in, after):
+    """The matcher over the meetings and the meeting log: rows and texts by
+    `by` (when given), on `nodes_in` (when given), not before `after`."""
+    R = _redact()
+    count = 0
+    ok_node = lambda n: nodes_in is None or n in nodes_in
+    ok_ts = lambda ts: after is None or (ts or 0) >= after
+    ms = load_meetings()
+    changed = False
+    for mt in ms.values():
+        for q in mt.get("questions") or []:
+            if not ok_node(q.get("node")):
+                continue
+            if (by is None or q.get("who") == by) and ok_ts(q.get("ts")):
+                v, c = m.value(q.get("text"))
+                if c:
+                    q["text"], count, changed = v, count + c, True
+            for a in q.get("answers") or []:
+                if (by is None or a.get("by") == by) and ok_ts(a.get("ts")):
+                    v, c = m.value(a.get("text"))
+                    if c:
+                        a["text"], count, changed = v, count + c, True
+    if changed:
+        save_meetings(ms)
+
+    def row(e):
+        if not ok_node(e.get("node")) or (by is not None and e.get("user") != by) or not ok_ts(e.get("ts")):
+            return e, 0
+        ch, c = m.value(e.get("content"))
+        return (dict(e, content=ch), c) if c else (e, 0)
+    try:
+        with open(MEET_LOG, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return count
+    new, c, _o, _n = R.redact_jsonl(data, R.Matcher(), None, row, keep_len=False)
+    if c:
+        tmp = MEET_LOG + ".redact.tmp"
+        with open(tmp, "wb") as f:
+            f.write(new)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, MEET_LOG)
+        count += c
+    return count
+
+
+def _history_rows():
+    out = []
+    try:
+        with open(HISTORY) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except FileNotFoundError:
+        pass
+    return out
+
+
 def handle(user, req):
     op = req.get("op")
     with lock:
-        nodes = load()
+        if op == "meet" and req.get("action") == "list":
+            nodes = {}
+        else:
+            nodes = load_shared() if reads_only(req) else load()
+        if op == "notice_scope":
+            return notice_scope(nodes, user, req)
+        if op == "library":
+            raise ValueError("library retired")
+        if op in ("ball", "help", "add", "update", "take", "join"):
+            note_session_hint(user, req)
         if op == "list":
             talk = discord_links()
             helps = team_view(nodes, load_teams(), user)
@@ -787,6 +3412,15 @@ def handle(user, req):
                     extra["discord"] = talk[n["id"]]
                 if n["id"] in helps:
                     extra["helpers"] = helps[n["id"]]
+                if node_done(n):
+                    # when it was closed, for the page's ⋯ (2026-12-05, the user)
+                    d = done_at(n["id"])
+                    if d is not None:
+                        extra["done_ts"] = d
+                if n.get("held"):
+                    # a session's name is its owner's: only whose it was, to others
+                    extra["held"] = [e if e.get("owner") == user else {k: v for k, v in e.items() if k != "label"}
+                                     for e in n["held"]]
                 out.append(dict(n, **extra) if extra else n)
             # The teams this user is in (the backend's handoffs: one to a
             # helper of the sender's team makes no branch), whatever state
@@ -799,33 +3433,62 @@ def handle(user, req):
             # only a session that holds no open item of its own (a 担当 is
             # consulted by talkto, never a helper), and the item one the user
             # may change. It then helps no one else.
-            n = nodes.get(req.get("id"))
-            if n is None or not can_see(n, user):
-                raise LookupError("no such node")
-            if not can_write(n, user):
-                raise PermissionError("only those who may change it")
-            # その他 (rest) too: once an item has branches, its 担当 works on
-            # its own part there (2026-11-27, the user: すでに担当を持つ
-            # セッションを協力にすると、はいを選んでもエラーになります).
-            lead_sid = (n.get("links") or {}).get("session")
-            if not lead_sid or node_done(n):
-                raise ValueError("no 担当 there")
-            lead_owner = n.get("session_owner") or n["owner"]
+            # Or of a session of this user's own that holds no item (2026-12-01,
+            # the user): {lead: <sid>}. The
+            # team is the lead session's either way (teams.json is keyed by it):
+            # shown under its item once it holds one, under its row till then.
+            n = None
+            if req.get("id") is None and req.get("lead") is not None:
+                lead_sid, lead_owner = req.get("lead"), user
+                if not isinstance(lead_sid, str) or not SESSION_RE.match(lead_sid):
+                    raise ValueError("bad session")
+                held = current_of(nodes, user, lead_sid)
+                if held is not None and not node_done(held):
+                    n = held
+                elif team_of_helper(load_teams(), user, lead_sid) is not None:
+                    raise ValueError("a helper has no helpers")
+            else:
+                n = nodes.get(req.get("id"))
+                if n is None or not can_see(n, user):
+                    raise LookupError("no such node")
+            if n is not None:
+                if not can_write(n, user):
+                    raise PermissionError("only those who may change it")
+                # その他 (rest) too: once an item has branches, its 担当 works on
+                # its own part there (2026-11-27, the user).
+                lead_sid = (n.get("links") or {}).get("session")
+                if not lead_sid or node_done(n):
+                    raise ValueError("no 担当 there")
+                lead_owner = n.get("session_owner") or n["owner"]
             sid = req.get("session")
             if not isinstance(sid, str) or not SESSION_RE.match(sid):
                 raise ValueError("bad session")
             if (lead_owner, lead_sid) == (user, sid):
                 raise ValueError("it is the 担当 there")
             cur = current_of(nodes, user, sid)
+            branch = None
             if cur is not None and not node_done(cur):
-                raise ValueError("a 担当 helps no one")
+                # One that holds a branch in this 担当's tree helps it again
+                # with that branch as its own (aiza-tree helper add, 2026-11-28).
+                if req.get("keep_branch") is not True or not in_lead_tree(nodes, lead_owner, lead_sid, cur):
+                    raise ValueError("a 担当 helps no one")
+                branch = cur
             teams = load_teams()
             drop_helper(teams, user, sid)
             key = f"{lead_owner}/{lead_sid}"
             t = teams.setdefault(key, {"lead": {"owner": lead_owner, "session": lead_sid}, "helpers": []})
-            t["helpers"].append({"owner": user, "session": sid, "ts": time.time()})
+            # aiza-spawn's child (the backend says so): in the team with no
+            # talkto link, so a link going does not let it go (team_left)
+            t["helpers"].append({"owner": user, "session": sid, "ts": time.time(),
+                                 **({"spawn": True} if req.get("spawn") is True else {})})
             save_teams(teams)
-            record(user, "help", n["id"], {"session": sid, "lead": lead_sid})
+            if branch is not None:
+                branch["team_branch"] = True
+                branch["updated_ts"] = time.time()
+                save(nodes)
+            record(user, "help", n["id"] if n is not None else None, {"session": sid, "lead": lead_sid,
+                                           **({"branch": branch["id"]} if branch is not None else {})})
+            save(nodes)
             return {"ok": True, "lead": t["lead"]}
         if op == "unhelp":
             # 🤝 A helper stops helping: its owner, or the 担当's.
@@ -841,6 +3504,7 @@ def handle(user, req):
             drop_helper(teams, owner, sid)
             save_teams(teams)
             record(user, "unhelp", None, {"session": sid, "owner": owner})
+            save(nodes)
             if release_waiting_leads(nodes, user, teams):   # its 担当 waited only for it
                 settle(nodes, user)
                 save(nodes)
@@ -851,17 +3515,61 @@ def handle(user, req):
             sid = req.get("session")
             if not isinstance(sid, str) or not SESSION_RE.match(sid):
                 raise ValueError("bad session")
+            if req.get("link") is not True and leave_joined(nodes, user, sid):
+                settle(nodes, user)
+                save(nodes)
             teams = load_teams()
             changed = drop_helper(teams, user, sid)
-            if teams.pop(f"{user}/{sid}", None) is not None:
+            gone = teams.pop(f"{user}/{sid}", None)
+            if gone is not None:
                 changed = True
+                # Its link went (link): the helpers aiza-spawn made stay, they
+                # never had the link. Archived or deleted: all are let go.
+                kept = [h for h in gone.get("helpers", []) if h.get("spawn")] if req.get("link") is True else []
+                if kept:
+                    teams[f"{user}/{sid}"] = dict(gone, helpers=kept)
             if changed:
                 save_teams(teams)
                 record(user, "team_left", None, {"session": sid})
+                save(nodes)
                 if release_waiting_leads(nodes, user, teams):
                     settle(nodes, user)
                     save(nodes)
             return {"ok": True, "changed": changed}
+        if op == "backfill_title_via":
+            # Once, by root: where the titles made before title_via was kept came from (history.jsonl:
+            # each node's last row that set its title, its via)
+            if user != "root":
+                raise PermissionError("root only")
+            made = backfill_title_via(nodes)
+            save(nodes)
+            return {"ok": True, "made": made}
+        if op == "backfill_held":
+            # Once, by root: what happened before held was kept.
+            if user != "root":
+                raise PermissionError("root only")
+            made = backfill_held(nodes, load_teams())
+            save(nodes)
+            return {"ok": True, "made": made}
+        if op == "issue":
+            # 論点 (the deployment notes, 2026-11-30): a node of kind "issue"
+            # and what happens to it -- each a history op of its own.
+            return issue_op(nodes, user, req)
+        if op == "meet":
+            # 発表の形 (the deployment notes, 2026-11-30)
+            return meet_op(nodes, user, req)
+        if op == "show":
+            return show_op(nodes, user, req)
+        if op == "summary":
+            return summary_op(nodes, user, req)
+        if op == "redact":
+            # 発言を消す (the deployment notes, 2026-11-29): (a) one entry of a node's
+            # history ({"id", "entry_ts"}: its writer or the tree's owner), or
+            # (b) what a session's redaction matched ({"session", "match",
+            # "after_ts"}), in the nodes that session holds for this user.
+            # The text goes, the row stays; the "redact" row says who, when,
+            # which -- never what.
+            return redact_op(nodes, user, req)
         if op == "history":
             n = nodes.get(req.get("id"))
             if n is None or not can_see(n, user):
@@ -878,7 +3586,7 @@ def handle(user, req):
                             out.append(e)
             except FileNotFoundError:
                 pass
-            return {"ok": True, "history": out[-500:]}
+            return {"ok": True, "history": mark_private_rows(out[-500:], nodes)}
         if op == "recent":
             # What happened since a time to the nodes the caller may see now
             # (the weekly summary).
@@ -898,7 +3606,7 @@ def handle(user, req):
                             out.append(e)
             except FileNotFoundError:
                 pass
-            return {"ok": True, "history": out[-5000:]}
+            return {"ok": True, "history": mark_private_rows(out[-5000:], nodes)}
         if op == "add":
             if len(nodes) >= MAX_NODES:
                 raise ValueError("the tree is full")
@@ -912,21 +3620,81 @@ def handle(user, req):
             if vis not in VISIBILITY:
                 raise ValueError("bad visibility")
             now = time.time()
-            node = {"id": "n" + secrets.token_hex(6), "parent": parent, "title": clean_title(req.get("title")),
+            node = {"id": "n" + secrets.token_hex(6), "parent": parent, "title": clean_title(req.get("title")), "title_via": title_via(req),
                     "owner": user, "members": [], "visibility": vis, "state": "open",
-                    "ball": clean_ball(req.get("ball")), "links": clean_links(req.get("links")),
+                    "ball": ball_by(req.get("ball"), user, private_flag(req)), "links": clean_links(req.get("links")),
                     "created_ts": now, "updated_ts": now}
+            if req.get("desc") is not None:
+                node["desc"] = dict({"text": clean_desc(req.get("desc")), "by": user, "ts": now},
+                                    **({"private": True} if private_flag(req) else {}))
+            elif req.get("desc_auto") is not None:
+                # aiza's own copy (a user's question): cut, and none at all if the check refuses it
+                t = auto_desc(req.get("desc_auto"))
+                if t is not None:
+                    node["desc"] = dict({"text": t, "by": user, "ts": now, "auto": True},
+                                        **({"private": True} if private_flag(req) else {}))
+            if "library_kind" in req:
+                raise ValueError("library retired")
+            if req.get("trial") is True:
+                if parent is not None or vis != "self" or node["links"]:
+                    raise ValueError("a trial tree is a private root of one's own, linked to no session")
+                node["trial"] = True
             if node["links"].get("session"):
                 node["session_owner"] = user
                 node["linked_ts"] = now
+            if node["links"].get("plan"):
+                node["plan_owner"] = user
+            if node["links"].get("source"):
+                node["source_owner"] = user
+            cont = req.get("continues")
+            if cont is not None:
+                # More for a closed branch (tree_continuation): which one it goes on from, the
+                # mark that that one was too big (counted from the history's "add" rows)
+                c = nodes.get(cont) if isinstance(cont, str) else None
+                if c is None or not can_see(c, user) or c.get("state") != "done":
+                    raise ValueError("continues: no such closed node")
+                node["continues"] = cont
+                # it goes on with what that one was for (2026-12-15): its 説明 as it is (its writer, its
+                # private mark), unless one was given; marked auto, so it can be written anew
+                if "desc" not in node and isinstance(c.get("desc"), dict) and c["desc"].get("text"):
+                    node["desc"] = dict(c["desc"], auto=True, ts=now)
             nodes[node["id"]] = node
-            took_on(nodes, user, node)
-            now_a_lead(node)
+            left_open, _ = took_on(nodes, user, node)
+            left = None
+            if req.get("keep_team") is True and node["links"].get("session"):
+                # A 🤝 helper's own node on its 担当's request branch (aiza-tree
+                # link, the deployment notes): still a helper, its ball here.
+                node["team_branch"] = True
+            else:
+                left = now_a_lead(nodes, node)
             follow_root(nodes, user)
             settle(nodes, user)
             save(nodes)
-            record(user, "add", node["id"], {k: node[k] for k in ("parent", "title", "visibility", "ball", "links")})
-            return {"ok": True, "node": node}
+            record(user, "add", node["id"], dict({k: node[k] for k in ("parent", "title", "visibility", "ball", "links")},
+                                                **({"trial": True} if node.get("trial") else {}),   # the extraction reads it (漏洩対策)
+                                                **({"continues": node["continues"]} if node.get("continues") else {}),
+                                                **({"desc": node["desc"]["text"]} if node.get("desc") else {}),
+                                                **({"private": True} if (node.get("desc") or {}).get("private") else {}),
+                                                # a copied 説明 (continues): whose words it is
+                                                **({"text_by": node["desc"]["by"]} if (node.get("desc") or {}).get("by") not in (None, user) else {})))
+            return dict({"ok": True, "node": node}, **({"left_team": left} if left else {}),
+                        **({"left_open": [{"id": m["id"], "title": m["title"]} for m in left_open]} if left_open else {}))
+        if op == "held_import":
+            # 試しの木 (trial_of): a past span of one's own session put on one of its nodes, as if
+            # the session had held it then -- closed, never linked (the session is not touched)
+            n = nodes.get(req.get("id"))
+            if n is None or n.get("owner") != user or not trial_of(nodes, n):
+                raise LookupError("no such trial node")
+            sid, f, t = req.get("session"), req.get("from"), req.get("to")
+            if not isinstance(sid, str) or not SESSION_RE.match(sid) or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (f, t)) \
+                    or not 0 < f <= t <= time.time() + 60:
+                raise ValueError("bad span")
+            role = req.get("role") if req.get("role") in ("lead", "handoff") else "lead"
+            held = [e for e in n.get("held") or [] if not (e.get("session") == sid and e.get("from") == float(f))]
+            held.append({"session": sid, "owner": user, "role": role, "from": float(f), "to": float(t), "imported": True})
+            n["held"] = sorted(held, key=lambda e: e.get("from") or 0)[-HELD_MAX:]
+            save(nodes)
+            return {"ok": True, "node": n}
         if op == "desk":
             n = nodes.get(req.get("id"))
             if user != "root" or n is None or n["owner"] != "root" or n.get("parent") is not None:
@@ -954,7 +3722,7 @@ def handle(user, req):
                     raise ValueError("a deploy request comes with one's own session")
                 deploy = clean_deploy(req["deploy"])
             now = time.time()
-            node = {"id": "n" + secrets.token_hex(6), "parent": p["id"], "title": clean_title(req.get("title")),
+            node = {"id": "n" + secrets.token_hex(6), "parent": p["id"], "title": clean_title(req.get("title")), "title_via": title_via(req),
                     "owner": user, "members": [], "visibility": "lab", "state": "open",
                     "ball": {"kind": "ai", "since": now, "text": DEPLOY_WAITING if deploy else "窓口が読む"},
                     "links": links, "report": True, "created_ts": now, "updated_ts": now}
@@ -975,6 +3743,8 @@ def handle(user, req):
                 raise LookupError("no such node")
             if not can_write(n, user):
                 raise PermissionError("not yours")
+            if "library_kind" in req:
+                raise ValueError("library retired")
             rest = rest_of(nodes, n["id"])
             if rest is not None and "links" in req and isinstance(req["links"], dict) \
                     and req["links"].get("session"):
@@ -985,7 +3755,7 @@ def handle(user, req):
                 rl = clean_links(dict(rest.get("links") or {}, session=sid))
                 rest.update(links=rl, session_owner=user, updated_ts=time.time(), linked_ts=time.time())
                 if "ball" in req:
-                    rest["ball"] = clean_ball(req.pop("ball"))
+                    rest["ball"] = ball_by(req.pop("ball"), user, private_flag(req))
                 record(user, "update", rest["id"], {"links": rl, "session_owner": user})
                 took_on(nodes, user, rest)
                 reopen_taken(rest, user)
@@ -1013,6 +3783,7 @@ def handle(user, req):
                                 c["state"] = "done"
                                 c["closed_by"] = "hand"
                                 c.pop("left", None)
+                                end_joins(c)
                                 c["updated_ts"] = time.time()
                                 record(user, "update", c["id"], {"state": "done"})
                 else:
@@ -1022,13 +3793,29 @@ def handle(user, req):
                         rest["ball"] = None
                     rest["updated_ts"] = time.time()
                     record(user, "update", rest["id"], {"state": "open"})
-            changes = {}
+            changes, left_open, asked = {}, [], None
+            how = req.get("prev")
+            if how is not None and how not in DECIDE:
+                raise ValueError("bad prev")
+            if "doc_refs" in req:
+                if req.get("previous_refs") != n.get("doc_refs", []):
+                    raise ValueError("文書リンクが更新されました。一覧を読み直してください。")
+                changes["doc_refs"] = clean_doc_refs(req["doc_refs"])
             if "title" in req:
                 changes["title"] = clean_title(req["title"])
+                changes["title_via"] = title_via(req)
                 n.pop("title_src", None)
+            if "theme" in req:
+                # テーマの印 (the deployment notes, 2026-12-10, the user): a branch the
+                # 担当's new branches may go under (the small model picks one; else the last one's).
+                # Not on a root (a root is its own place), その他, GitHub's or the desk's.
+                if not isinstance(req["theme"], bool):
+                    raise ValueError("bad theme")
+                if req["theme"] and (n.get("parent") is None or n.get("rest") or managed(n)):
+                    raise ValueError("a root, その他, GitHub's or the desk's node is no theme")
+                changes["theme"] = req["theme"]
             if "order" in req:
-                # Its place among its siblings (2026-11-23, the user: 兄弟の順番も
-                # 変えたくなる): they sort by order, else by when made.
+                # Its place among its siblings (2026-11-23, the user): they sort by order, else by when made.
                 o = req["order"]
                 if isinstance(o, bool) or not isinstance(o, (int, float)) or o != o or abs(o) > 1e12:
                     raise ValueError("bad order")
@@ -1038,13 +3825,12 @@ def handle(user, req):
                     raise ValueError("bad state")
                 changes["state"] = req["state"]
             if "ball" in req:
-                changes["ball"] = clean_ball(req["ball"])
+                changes["ball"] = ball_by(req["ball"], user, private_flag(req))
             if "links" in req:
                 changes["links"] = clean_links(req["links"])
                 sid = changes["links"].get("session")
                 if sid and (sid != (n.get("links") or {}).get("session") or not n.get("session_owner")):
-                    # A session id is only unique per user: remember whose
-                    # session this is (the one who linked it).
+                    # A session id is only unique per user.
                     changes["session_owner"] = user if sid != (n.get("links") or {}).get("session") \
                         else n.get("session_owner") or n["owner"]
                 elif not sid:
@@ -1062,6 +3848,9 @@ def handle(user, req):
                     p = nodes.get(parent)
                     if p is None or not can_write(p, user) or is_below(nodes, n["id"], parent):
                         raise ValueError("bad parent")
+                why = move_refused(nodes, n, nodes.get(parent), user)
+                if why:
+                    raise PermissionError(why)
                 changes["parent"] = parent
             if "visibility" in req or "members" in req:
                 if n["owner"] != user:
@@ -1076,30 +3865,208 @@ def handle(user, req):
                     changes["members"] = clean_members(req["members"])
             added = sorted(set(changes.get("members") or []) - set(n.get("members") or []) - {user, n["owner"]}) \
                 if "members" in changes else []
-            old_parent = n.get("parent")
+            old_parent, old_lead = n.get("parent"), (n.get("links") or {}).get("session")
             if "state" in changes:
                 if changes["state"] == "done" and n.get("state") != "done":
                     changes["closed_by"] = "hand"
-                    n.pop("left", None)
+                    for k in ("left", "kept", "reported"):
+                        n.pop(k, None)
+                    end_joins(n)
+                    n.pop("home_of", None)
+                    n.pop("home_owner", None)
                 elif changes["state"] == "open":
                     n.pop("closed_by", None)
+            if "links" in changes:
+                if changes["links"].get("plan") and changes["links"]["plan"] != (n.get("links") or {}).get("plan"):
+                    changes["plan_owner"] = user
+                elif not changes["links"].get("plan") and n.get("plan_owner"):
+                    changes["plan_owner"] = None
             if changes:
                 n.update(changes)
                 n["updated_ts"] = time.time()
                 record(user, "update", n["id"], changes)
+            if "links" in changes and old_lead and not n["links"].get("session"):
+                lead_gone(n, user, old_lead)
+            left = None
             if changes.get("linked_ts"):
-                took_on(nodes, user, n)
+                lead_not_joined(n)
+                if req.get("handed") is True:
+                    n["handed"] = True          # 丸ごと渡す (talkto --hand-over): its 済み closes it
+                elif "session_owner" in changes:
+                    n.pop("handed", None)
+                left_open, asked = took_on(nodes, user, n, how, req.get("child") is True)
                 reopen_taken(n, user)
-                now_a_lead(n)
+                if req.get("keep_team") is True:
+                    # A request's branch its 🤝 helper was tied to (talkto
+                    # --node, the deployment notes): still a helper, and its
+                    # ball goes here (op "ball").
+                    n["team_branch"] = True
+                else:
+                    n.pop("team_branch", None)
+                    left = now_a_lead(nodes, n)
             if "parent" in changes and old_parent:
                 fold_rest(nodes, old_parent, user)
             follow_root(nodes, user, force=(n["id"],) if n.get("parent") not in nodes
                         and ("visibility" in changes or "members" in changes) else ())
             settle(nodes, user)
+            # GitHub's own nodes are made as their root is shared, one per issue: no notice of each
+            told = notify_members(user, n["id"], added) if added and not (n.get("links") or {}).get("issue") else None
+            if "members" in changes:
+                # who named whom here, and when: what the helper goes by (a branch only follows its root)
+                named = {k: v for k, v in (n.get("named") or {}).items() if k in changes["members"]}
+                named.update({w: {"by": user, "ts": time.time()} for w in (added if told else [])})
+                n["named"] = named
+                if not named:
+                    del n["named"]
             save(nodes)
-            if added:
-                notify_members(user, n["id"], added)
+            return dict({"ok": True, "node": n}, **({"notify": told} if told else {}), **({"left_team": left} if left else {}),
+                        **({"left_open": [{"id": m["id"], "title": m["title"]} for m in left_open]} if left_open else {}),
+                        **({"asked": asked["id"]} if asked else {}))
+        if op == "join":
+            # One's own session joins a branch (決まり 5): its 担当 stays. The branch is one the caller may
+            # write; a closed one is opened again (決まり 7) in the same write.
+            n = nodes.get(req.get("id"))
+            if n is None or not can_see(n, user):
+                raise LookupError("no such node")
+            if not can_write(n, user):
+                raise PermissionError("not yours")
+            sid, by, hid = req.get("session"), req.get("by"), req.get("handoff")
+            role = req.get("role") or "helper"
+            if not isinstance(sid, str) or not SESSION_RE.match(sid) or role not in JOIN_ROLES \
+                    or by is not None and not (isinstance(by, str) and SESSION_RE.match(by)) \
+                    or hid is not None and not (isinstance(hid, str) and HANDOFF_RE.match(hid)):
+                raise ValueError("bad join")
+            links = n.get("links") or {}
+            if n.get("rest") or n.get("desk") or n.get("report") or links.get("repo"):
+                raise ValueError("その他, GitHub's or the desk's node is not joined")
+            if links.get("session") == sid and (n.get("session_owner") or n["owner"]) == user:
+                raise ValueError("it is the 担当 there")
+            now = time.time()
+            js = [e for e in n.get("joined") or [] if not (e.get("owner") == user and e.get("session") == sid)]
+            if n.get("state") == "done":
+                end_joins(n)        # (one closed before that was done at the closing)
+                n["state"] = "open"
+                n.pop("closed_by", None)
+                n["ball"] = None
+                record(user, "update", n["id"], {"state": "open"})
+            js.append(dict({"owner": user, "session": sid, "role": role, "ts": now, "ball": {"kind": "ai", "since": now}},
+                           **({"by": by} if by else {}), **({"handoff": hid} if hid else {})))
+            while len(js) > JOIN_MAX:
+                k = next((i for i, e in enumerate(js) if not join_open(e)), None)
+                if k is None:
+                    raise ValueError("too many joined")
+                js.pop(k)
+            n["joined"] = js
+            n.pop("left", None)
+            n["updated_ts"] = now
+            record(user, "join", n["id"], {"session": sid, "role": role, **({"by": by} if by else {})})
+            turn_back(n, user)
+            settle(nodes, user)
+            save(nodes)
             return {"ok": True, "node": n}
+        if op == "decide":
+            # 決まり 8, after the move: one's session says what becomes of a branch it holds or left
+            n = nodes.get(req.get("id"))
+            sid = req.get("session")
+            if n is None or not can_see(n, user):
+                raise LookupError("no such node")
+            if not can_write(n, user) or n.get("state") == "done" or not isinstance(sid, str) \
+                    or (n.get("links") or {}).get("session") != sid or (n.get("session_owner") or n["owner"]) != user:
+                raise PermissionError("not an open branch of this session")
+            asked = decide(nodes, user, n, req.get("how"), req.get("text"), req.get("child") is True, private_flag(req))
+            settle(nodes, user)
+            save(nodes)
+            return dict({"ok": True, "node": n}, **({"asked": n["id"]} if asked else {}))
+        if op == "desc":
+            # A branch's 説明 (2026-12-15, the user): one, rewritten in
+            # place -- the old text stays in the history (its "desc" rows).
+            n = nodes.get(req.get("id"))
+            if n is None or not can_see(n, user):
+                raise LookupError("no such node")
+            if not can_redesc(nodes, n, user):
+                raise PermissionError("説明を書き直せるのは、書いた人と木の持ち主だけです")
+            text = clean_desc(req.get("text"))
+            prev = n.get("desc") or {}
+            old = prev.get("text")
+            if text == old and bool(prev.get("private")) == private_flag(req) and not prev.get("auto"):
+                return {"ok": True, "node": n}
+            n["desc"] = dict({"text": text, "by": user, "ts": time.time()},
+                             **({"private": True} if private_flag(req) else {}))
+            n["updated_ts"] = n["desc"]["ts"]
+            record(user, "desc", n["id"], dict({"text": text}, **({"old": old} if old else {}),
+                                               **({"private": True} if private_flag(req) else {}),
+                                               **({"old_private": True} if old and prev.get("private") else {}),
+                                               **({"old_by": prev["by"]} if old and prev.get("by") not in (None, user) else {})))
+            save(nodes)
+            return {"ok": True, "node": n}
+        if op == "note":
+            # A short line on a node -- a commit or deploy number (talkto
+            # --node's branches, the deployment notes). The newest NOTE_MAX.
+            n = nodes.get(req.get("id"))
+            if n is None or not can_see(n, user):
+                raise LookupError("no such node")
+            if not can_write(n, user):
+                raise PermissionError("not yours")
+            text = clean_note(req.get("text"))
+            note = dict({"ts": time.time(), "text": text, "by": user}, **({"private": True} if private_flag(req) else {}))
+            notes = (list(n.get("notes") or []) + [note])[-NOTE_MAX:]
+            while len(notes) > 1 and sum(len(str(x.get("text") or "")) for x in notes) > NOTE_TOTAL_MAX:
+                notes.pop(0)
+            n["notes"] = notes
+            n["updated_ts"] = time.time()
+            record(user, "note", n["id"], dict({"text": text}, **({"private": True} if private_flag(req) else {})))
+            save(nodes)
+            return {"ok": True, "node": n}
+        if op == "private_by_via":
+            # 監査, once from each user's backend: what that user's Email box sessions (`sessions`, the
+            # backend's own list) wrote before the private mark -- the notes and the 説明 whose history rows
+            # (this user's, via one of those sessions) say so -- marked private now. Only one's own rows.
+            sids = req.get("sessions")
+            if not isinstance(sids, list) or not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{12}", x) for x in sids):
+                raise ValueError("bad sessions")
+            kept = load_private_vias()
+            if not set(sids) <= kept.get(user, set()):
+                kept[user] = kept.get(user, set()) | set(sids)
+                save_private_vias(kept)
+            vias = {"session:" + x for x in kept[user]} if user in kept else set()
+            notes_by, descs_by = {}, {}
+            try:
+                with open(HISTORY) as f:
+                    for line in f:
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if e.get("user") != user or not isinstance(e.get("changes"), dict):
+                            continue
+                        text = e["changes"].get("text") if e.get("op") in ("note", "desc") else \
+                            e["changes"].get("desc") if e.get("op") == "add" else None
+                        if not isinstance(text, str):
+                            continue
+                        mine = e.get("via") in vias
+                        if e.get("op") == "note":
+                            notes_by.setdefault(e.get("id"), {})[text] = mine
+                        else:
+                            descs_by.setdefault(e.get("id"), {})[text] = mine
+            except FileNotFoundError:
+                pass
+            marked = 0
+            for nid, n in nodes.items():
+                for x in n.get("notes") or []:
+                    if isinstance(x, dict) and not x.get("private") and x.get("by") in (None, user) \
+                            and notes_by.get(nid, {}).get(x.get("text")):
+                        x["private"] = True
+                        x.setdefault("by", user)
+                        marked += 1
+                d = n.get("desc")
+                if isinstance(d, dict) and not d.get("private") and d.get("by") == user \
+                        and descs_by.get(nid, {}).get(d.get("text")):
+                    d["private"] = True
+                    marked += 1
+            if marked:
+                save(nodes)
+            record(user, "private_by_via", None, {"marked": marked})
+            return {"ok": True, "marked": marked}
         if op == "remove":
             n = nodes.get(req.get("id"))
             if n is None or not can_see(n, user):
@@ -1110,11 +4077,12 @@ def handle(user, req):
                 raise ValueError("it still has children")
             if n.get("rest") and len(children(nodes, n.get("parent"))) > 1:
                 raise ValueError("その他 goes only with the last of its siblings")
+            trial = trial_of(nodes, n)        # kept in the history: the extraction knows it once the tree is gone (漏洩対策)
             del nodes[n["id"]]
             fold_rest(nodes, n.get("parent"), user)
             settle(nodes, user)
             save(nodes)
-            record(user, "remove", n["id"], {"title": n["title"]})
+            record(user, "remove", n["id"], dict({"title": n["title"]}, **({"trial": True} if trial else {})))
             return {"ok": True}
         if op == "take":
             if nodes.get(req.get("id")) is not None and rest_of(nodes, req.get("id")) is not None \
@@ -1122,7 +4090,7 @@ def handle(user, req):
                 req = dict(req, id=rest_of(nodes, req["id"])["id"])
             # Plan stage 14: someone who may see a node takes its work on --
             # their new session holds it, and they may change it from now
-            # on (the user: 引き取ったら、書き換えられる人になる). What it
+            # on (the user). What it
             # was is kept, so the taker can undo a mistaken take.
             n = nodes.get(req.get("id"))
             if n is None or not can_see(n, user):
@@ -1130,7 +4098,7 @@ def handle(user, req):
             sid = req.get("session")
             if not isinstance(sid, str) or not SESSION_RE.match(sid):
                 raise ValueError("bad session")
-            before = {k: n.get(k) for k in ("members", "links", "session_owner", "ball", "linked_ts")}
+            before = {k: n.get(k) for k in ("members", "links", "session_owner", "ball", "linked_ts", "handed")}
             old = n.get("links") or {}
             changes = {"links": dict(old, session=sid), "session_owner": user, "linked_ts": time.time(),
                        "ball": {"kind": "ai", "since": time.time()},
@@ -1141,9 +4109,11 @@ def handle(user, req):
             if user != n["owner"] and user not in (n.get("members") or []):
                 changes["members"] = sorted(set(n.get("members") or []) | {user})
             n.update(changes)
+            n.pop("handed", None)           # handed over whole to the one before, not to the taker
             n["updated_ts"] = time.time()
+            lead_not_joined(n)
             took_on(nodes, user, n)
-            now_a_lead(n)
+            now_a_lead(nodes, n)
             follow_root(nodes, user)
             settle(nodes, user)
             save(nodes)
@@ -1159,6 +4129,9 @@ def handle(user, req):
             changes["members"] = changes["members"] or []
             changes["links"] = changes["links"] or {}
             n.update(changes)
+            n.pop("handed", None)
+            if before.get("handed"):
+                n["handed"] = True
             n["taken"] = dict(t, state="undone", notified=False, before=None)
             n["updated_ts"] = time.time()
             follow_root(nodes, user)
@@ -1192,47 +4165,159 @@ def handle(user, req):
                       if (n.get("links") or {}).get("session") and can_see(n, viewer)}
             owners.discard(viewer)
             return {"ok": True, "owners": sorted(owners)}
+        if op == "home":
+            # A session's home: the branch it stays on while its new branches
+            # grow under it (2026-12-15, the user). One per
+            # session, one session per branch; it also links the session.
+            sid = req.get("session")
+            if not isinstance(sid, str) or not SESSION_RE.match(sid):
+                raise ValueError("bad session")
+            if req.get("off") is True:
+                h = home_of(nodes, user, sid)
+                if h is None:
+                    return {"ok": True, "changed": []}
+                h.pop("home_of", None)
+                h.pop("home_owner", None)
+                h["updated_ts"] = time.time()
+                save(nodes)
+                record(user, "update", h["id"], {"home_of": None})
+                return {"ok": True, "changed": [h["id"]]}
+            n = nodes.get(req.get("id"))
+            if n is None or not can_see(n, user):
+                raise LookupError("no such node")
+            if not can_write(n, user) or root_of(nodes, n)["owner"] != user:
+                raise PermissionError("only a branch of your own tree is a home")
+            if n.get("state") == "done" or n.get("rest") or managed(n):
+                raise ValueError("a closed, その他, GitHub's or the desk's node is no home")
+            if n.get("home_of") and (n["home_of"] != sid or n.get("home_owner") != user):
+                raise ValueError("another session has it as its home")
+            old_link = (n.get("links") or {}).get("session")
+            if old_link and (old_link != sid or (n.get("session_owner") or n["owner"]) != user):
+                raise ValueError("another session is linked to it")
+            prev = home_of(nodes, user, sid)
+            if prev is not None and prev["id"] != n["id"]:
+                prev.pop("home_of", None)
+                prev.pop("home_owner", None)
+            now = time.time()
+            n["home_of"] = sid
+            n["home_owner"] = user
+            n["links"] = dict(n.get("links") or {}, session=sid)
+            n["session_owner"] = user
+            n["linked_ts"] = now
+            n["updated_ts"] = now
+            lead_not_joined(n)
+            took_on(nodes, user, n)
+            settle(nodes, user)
+            save(nodes)
+            record(user, "update", n["id"], {"home_of": sid})
+            return {"ok": True, "changed": [n["id"]]}
         if op == "ball":
             sid = req.get("session")
             if not isinstance(sid, str) or not SESSION_RE.match(sid):
                 raise ValueError("bad session")
-            ball = clean_ball(req.get("ball"))
-            if team_of_helper(load_teams(), user, sid) is not None:
-                # 🤝 A helper writes nothing into the tree (the deployment notes).
+            ball = ball_by(req.get("ball"), user, private_flag(req))
+            teams = load_teams()
+            helper = team_of_helper(teams, user, sid) is not None
+            n, entry, over = place_of(nodes, user, sid)
+            point = req.get("node")
+            if point is not None and isinstance(point, str) and nodes.get(point) is not None \
+                    and nodes[point].get("state") != "done" and joined_of(nodes[point], user, sid) is not None \
+                    and can_write(nodes[point], user):
+                n, entry, over = nodes[point], joined_of(nodes[point], user, sid), False     # 「枝 <ID>:」, one it joined
+                if entry.pop("gone_ts", None):
+                    entry["ball"] = None        # closed under it, then opened again: it is at work there still
+            elif isinstance(point, str) and nodes.get(point) is not None and nodes[point].get("state") == "done" \
+                    and ((nodes[point].get("links") or {}).get("session") == sid
+                         and (nodes[point].get("session_owner") or nodes[point]["owner"]) == user
+                         or joined_of(nodes[point], user, sid) is not None):
+                # one of its own, closed: that state is of no other branch (the same 済み comes again)
+                n, entry, over = nodes[point], None, False
+            elif isinstance(point, str) and nodes.get(point) is not None and (nodes[point].get("links") or {}).get("session") == sid \
+                    and (nodes[point].get("session_owner") or nodes[point]["owner"]) == user and can_write(nodes[point], user):
+                # a branch it holds, wherever it is now (as the backend's tree_place_of). Through with one it joined:
+                # on this one again from now; else this state alone, what it says next unnamed goes where it is
+                if over:
+                    nodes[point]["linked_ts"] = time.time()
+                n, entry, over = nodes[point], None, False
+                if ball is not None and ball["kind"] != "ai":
+                    n.pop("left", None)
+            elif point is not None and not helper:
+                # `状態: … — 枝 <ID>: …` (2026-12-15): the session says which
+                # branch the state is about. Only the branch under its home
+                # (or the one it is linked to now); else it goes where it did.
+                h = home_of(nodes, user, sid)
+                t = nodes.get(point) if isinstance(point, str) else None
+                if h is not None and t is not None and t.get("state") != "done" and can_write(t, user) \
+                        and not t.get("rest") and not managed(t) \
+                        and (not (t.get("links") or {}).get("session")
+                             or (t.get("session_owner") or t["owner"]) == user) \
+                        and (t is n or is_below(nodes, h["id"], t["id"])):
+                    n, entry, over = t, None, False
+            if over:
+                back = told_back(nodes, user, sid, n, entry) if ball is not None else {}
+                if back:
+                    save(nodes)
+                return dict({"ok": True, "changed": []}, **back)
+            if entry is not None:
+                # 加わった人: its state is its entry's, its 済み a report (決まり 6)
+                if ball is None:
+                    return {"ok": True, "changed": []}
+                private = req.get("private") is True
+                old = entry.get("ball") or {}
+                keys = ("kind", "who", "until", "text", "need")
+                if not can_write(n, user) or {k: old.get(k) for k in keys} == {k: ball.get(k) for k in keys} \
+                        and bool(entry.get("private")) == private:
+                    return {"ok": True, "changed": []}
+                entry["ball"] = ball
+                entry.pop("private", None)
+                if private:
+                    entry["private"] = True
+                if ball["kind"] == "done":
+                    entry["done_ts"] = time.time()
+                else:
+                    entry.pop("done_ts", None)
+                n["updated_ts"] = time.time()
+                record(user, "join_ball", n["id"], {"session": sid, "ball": {k: v for k, v in ball.items() if k != "text" or not private}})
+                turn_back(n, user)
+                settle(nodes, user)
+                back = told_back(nodes, user, sid, n, entry) if ball["kind"] == "done" else {}
+                save(nodes)
+                return dict({"ok": True, "changed": [n["id"]]}, **back)
+            if helper and not (n is not None and n.get("team_branch")):
+                # 🤝 A helper writes nothing into the tree (the deployment notes),
+                # but into a request's branch it was tied to (talkto --node,
+                # the deployment notes): there its state and its 済み go.
                 return {"ok": True, "changed": []}
-            n = current_of(nodes, user, sid)
             if n is None:
                 return {"ok": True, "changed": []}
             done = (ball or {}).get("kind") == "done"
             kind = (ball or {}).get("kind")
-            if n.get("state") == "done" and (n.get("closed_by") == "hand" or done or ball is None):
-                # Closed by hand: nothing follows the session from here.
-                return {"ok": True, "changed": []}
+            if n.get("state") == "done":
+                # Closed (済み, by hand or by its ball): nothing follows the
+                # session from here; it never opens by itself. Work going on
+                # is told to the session as a new branch (the backend).
+                return {"ok": True, "changed": [],
+                        **({"closed": n["id"], "parent": n.get("parent"), "title": n.get("title")}
+                           if ball is not None and not done else {})}
             now = time.time()
             if kind == "ai" and (n.get("ball") or {}).get("kind") not in (None, "ai"):
                 # A new message: what it was just before, for let_go.
                 n["before_turn"] = {"ball": n.get("ball"), "ts": now}
             elif kind != "ai":
                 n.pop("before_turn", None)
-            if n.get("state") == "done":
-                # Closed by its done ball: the session working again opens it.
-                n["state"] = "open"
-                n.pop("closed_by", None)
-                record(user, "update", n["id"], {"state": "open"})
-            retitle = []
-            if kind in ("person", "sleep", "ext") and not n.get("rest") and not managed(n) \
-                    and children(nodes, n["id"]) and rest_of(nodes, n["id"]) is None:
-                # Its session goes on working on it after it got children:
-                # its own work becomes a child, named by what it says.
-                rest = ensure_rest(nodes, n, user, title=(ball or {}).get("text"))
-                if rest is not None:
-                    n.pop("before_turn", None)
-                    n = rest
-                    if rest.get("title_src"):
-                        retitle.append({"id": rest["id"], "title": rest["title"], "text": rest["title_src"]})
+            if kind != "done":
+                n.pop("reported", None)
+            elif reports_only(teams, n, user, sid, req.get("child") is True):
+                # 決まり 6: a helper's 済み on a branch it holds is a report; its 担当 closes it
+                n["ball"] = dict(ball, kind="ai", wait="lead")
+                n["reported"] = n["updated_ts"] = now
+                record(user, "ball", n["id"], {"ball": n["ball"], "reported": True})
+                settle(nodes, user)
+                save(nodes)
+                return {"ok": True, "changed": [n["id"]]}
             old = n.get("ball") or {}
-            if {k: old.get(k) for k in ("kind", "who", "until", "text")} == \
-                    {k: (ball or {}).get(k) for k in ("kind", "who", "until", "text")}:
+            if {k: old.get(k) for k in ("kind", "who", "until", "text", "need", "private")} == \
+                    {k: (ball or {}).get(k) for k in ("kind", "who", "until", "text", "need", "private")}:
                 return {"ok": True, "changed": []}
             n["ball"] = ball
             n["updated_ts"] = time.time()
@@ -1245,11 +4330,29 @@ def handle(user, req):
                     close(n, "ball", user)
             settle(nodes, user)
             save(nodes)
-            return {"ok": True, "changed": [n["id"]], "retitle": retitle}
+            return {"ok": True, "changed": [n["id"]]}
     raise ValueError("unknown op")
 
 
+# The answer to a list, as sent, kept for who asked while nothing it is made of has changed: the nodes, the
+# teams and the Discord links are files whose change shows in their stat; the lab group is read again after
+# LIST_CACHE_S at the latest (what the pages and backends poll every few seconds is mostly this).
+LIST_CACHE_S = 10
+_list_cache = {}        # user -> (key, when, bytes)
+_list_lock = threading.Lock()
+
+
+def _file_key(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
 def serve_one(conn):
+    list_key = None
+    payload = None
     try:
         uid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
         try:
@@ -1268,14 +4371,28 @@ def serve_one(conn):
         req = json.loads(data.decode("utf-8"))
         if not isinstance(req, dict):
             raise ValueError("bad request")
-        res = handle(user, req)
+        via = req.get("via")
+        _via.v = via if isinstance(via, str) and VIA_RE.match(via) else None
+        if req.get("op") in READ_ONLY_OPS and set(req) <= {"op", "via"}:
+            list_key = (req["op"], _file_key(NODES), _file_key(TEAMS), _file_key(DISCORD_LINKS), _file_key(PRIVATE_VIAS))
+            with _list_lock:
+                hit = _list_cache.get((user, req["op"]))
+            if hit is not None and hit[0] == list_key and time.monotonic() - hit[1] < LIST_CACHE_S:
+                payload = hit[2]
+        if payload is None:
+            res = redact_for(handle(user, req), user)
     except (LookupError, PermissionError, ValueError) as e:
         res = {"ok": False, "error": str(e).strip("'\"")}
     except Exception as e:  # noqa: BLE001 -- one bad request never stops the store
         log(f"error: {type(e).__name__}: {e}")
         res = {"ok": False, "error": "internal error"}
     try:
-        conn.sendall((json.dumps(res, ensure_ascii=False) + "\n").encode())
+        if payload is None:
+            payload = (json.dumps(res, ensure_ascii=False) + "\n").encode()
+            if list_key is not None and res.get("ok"):
+                with _list_lock:
+                    _list_cache[(user, list_key[0])] = (list_key, time.monotonic(), payload)
+        conn.sendall(payload)
     except OSError:
         pass
     finally:
@@ -1286,6 +4403,8 @@ def main():
     os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
     os.chmod(DATA_DIR, 0o700)
     with lock:
+        with notice_lock():
+            notice_load()   # first deployment requires explicit administrator initialization
         nodes = load()
         if nodes:
             made = migrate(nodes)
@@ -1308,4 +4427,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--init-notice-epochs"]:
+        if os.geteuid() != 0:
+            raise SystemExit("root administrator only")
+        notice_initialize()
+        print("Initialized a new notice epoch; all previous registrations are invalid.")
+    elif sys.argv[1:]:
+        raise SystemExit("usage: aiza-tree-store [--init-notice-epochs]")
+    else:
+        main()

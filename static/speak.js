@@ -7,8 +7,7 @@
 // 2026-11-24; the indentation is app.js's.
 "use strict";
 
-  // Read-aloud of new AI replies (2026-10-25, at the user's request:
-  // "Chatの新しいメッセージだけを読み上げる"). Uses the browser's own
+  // Read-aloud of new AI replies (2026-10-25, at the user's request). Uses the browser's own
   // speechSynthesis, i.e. the phone's/PC's TTS voice -- nothing server-side.
   // Only agent_output events that arrive over the live SSE stream are read
   // (see connectSessionEvents), never the history page or older history. In
@@ -38,7 +37,7 @@
       .replace(/[ \t]*\|[ \t]*/g, "、")
       .replace(/^[ \t]*(#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, "")
       // Arrows and > between words (a menu path, "A → B") are a pause, not
-      // 「大なり」 (2026-11-11, the user: the reading went odd, maybe at >).
+      // 「大なり」 (2026-11-11, the user).
       .replace(/[ \t]*(?:-+>|=+>|→|⇒|>+(?!=))[ \t]*/g, "、")
       .replace(/[ \t]*(?:<-+|←|⇐)[ \t]*/g, "、")
       .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1")
@@ -70,8 +69,7 @@
   function speechLang() {
     return SPEECH_LANG[window.aizaI18n ? window.aizaI18n.lang() : "ja"] || "ja-JP";
   }
-  // Per-language speed and voice (2026-11-02, the user: "Japanese is slow
-  // and English fast -- can each language have its own speed?"). The plain
+  // Per-language speed and voice (2026-11-02, the user). The plain
   // keys are the display language's; the other language read aloud (English,
   // or Japanese when the display is English) has "-<xx>" keys, falling back
   // to the plain speed when unset.
@@ -102,8 +100,7 @@
     const p = lang.slice(0, 2).toLowerCase();
     const vs = speechSynthesis.getVoices().filter((v) => v.lang.replace("_", "-").toLowerCase().startsWith(p));
     const exact = vs.filter((v) => v.lang.replace("_", "-").toLowerCase() === lang.toLowerCase());
-    // Google first (2026-11-03, the user: Windows' Microsoft voices were
-    // worse than Google's), then the device default.
+    // Google first (2026-11-03, the user), then the device default.
     return exact.find((v) => /Google/.test(v.name)) || vs.find((v) => /Google/.test(v.name)) || vs.find((v) => v.default) || exact[0] || vs[0] || null;
   }
   function utterance(text) {
@@ -129,8 +126,7 @@
   // where it is. Pausing is cancel(), not speechSynthesis.pause() (which
   // Android Chrome treats as a cancel anyway); replies arriving while
   // paused are not queued -- resuming above them reads them in order.
-  // Google's voices (the deployment notes, 2026-11-11, the user: 読み上げの
-  // スピーカーを切り替えたい → WaveNet で): each piece is fetched as MP3 from
+  // Google's voices (the deployment notes, 2026-11-11, the user): each piece is fetched as MP3 from
   // the gateway (/agents/tts, which holds the key) and played in an <audio>,
   // whose output a PC's Chrome can send to a chosen speaker (setSinkId).
   // Any failure reads that piece with the device's voice instead and keeps
@@ -348,9 +344,7 @@
     const bubble = e.target.closest(".bubble");
     if (bubble) resumeSpeaking(bubble, e.clientX, e.clientY);
   });
-  // One header button for read-aloud and voice mode (2026-11-12, the user:
-  // "読み上げと音声モードのメニューのアイコンを一緒にしたい。タップで1行メニューが
-  // でるようにして、その中に ON,OFF と設定を開くためのボタンを"). Its look
+  // One header button for read-aloud and voice mode (2026-11-12, the user). Its look
   // only shows the state (blue: reading aloud, ⏸ badge: paused, red: voice
   // mode, set by voiceStart/voiceStop); a tap opens openAudioMenu().
   function speakAvailable() {
@@ -369,24 +363,28 @@
     el.style.left = `${Math.max(8, Math.min(r.right - el.offsetWidth, vw - 8 - el.offsetWidth))}px`;
   }
   let audioMenuEl = null;
+  const pauseMark = window.aizaIcons.ic(window.aizaIcons.ICON.paused);
+  pauseMark.classList.add("pause-mark");
+  pauseMark.hidden = true;
+  speakBtn.append(pauseMark);
   function updateSpeakBtn() {
     speakBtn.classList.toggle("active", speakOn);
+    speakBtn.setAttribute("aria-pressed", speakOn || speakBtn.classList.contains("on") ? "true" : "false");   // reading, or voice mode (.on)
     speakBtn.classList.toggle("paused", speakOn && speakPaused);
+    pauseMark.hidden = !speakOn || !speakPaused;
     speakBtn.title = speakOn && speakPaused ? t("speak.read_aloud_paused_tap_message")
       : t("common.read_aloud_voice_mode");
     if (audioMenuEl) { audioMenuEl.refresh(); placeUnderSpeakBtn(audioMenuEl); }
+    if (audioPartEl && audioPartEl.isConnected) audioPartEl.refresh();
   }
   function closeAudioMenu() {
     if (!audioMenuEl) return;
     audioMenuEl.remove();
     audioMenuEl = null;
+    speakBtn.setAttribute("aria-expanded", "false");
   }
-  // The list's 🎙 opens it too (2026-11-23), under itself.
-  function openAudioMenu(anchor) {
-    if (audioMenuEl) return closeAudioMenu();
-    audioMenuAnchor = anchor instanceof Element ? anchor : speakBtn;
-    const menu = document.createElement("div");
-    menu.className = "audio-menu";
+  // The menu's buttons, into `menu` (a popup of its own, or a part of the list's ⋯); `close` closes what holds them.
+  function fillAudioMenu(menu, close) {
     const mk = (cls, onclick) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -397,37 +395,54 @@
     };
     const speakB = mk("speak", () => setSpeakOn(!speakOn));
     const voiceB = mk("voice", () => { voiceOn ? voiceStop() : voiceStart(); menu.refresh(); });
-    // Other sessions' replies too (2026-11-23, the user: マイクのボタンを押した
-    // ときにポップアップが出て設定できるのが良い) -- it was a list button first.
-    const bgB = mk("speak-bg", () => setSpeakBg(!speakBg));
-    // To 設定's 読み上げと音声 (2026-11-26, the user: マイクのポップアップの中の
-    // 設定は、設定タブの読み上げと音声へのリンクが良い).
-    const setB = mk("settings", () => {
-      closeAudioMenu();
-      if (chatNow.id) chatNow.close();
-      ui.tabs.show("settings");
-      setTimeout(() => speakSettingsEl.closest(".set-card").scrollIntoView({ block: "start" }), 0);
+    // Other sessions' replies too (2026-11-23, the user) -- it was a list button first.
+    const bgB = mk("speak-bg", () => { setSpeakBg(!speakBg); menu.refresh(); });
+    // To 設定's 読み上げと音声 (2026-11-26, the user).
+    // a jump (the deployment notes): a link to 設定, stacked; there at its card
+    const setB = ui.rowLink(ui.jumpLink(`${window.aizaBase}/settings`, "", { className: "settings" }));
+    menu.appendChild(setB);
+    setB.addEventListener("click", (e) => {
+      if (!e.defaultPrevented) return;
+      close();
+      ui.go(`${window.aizaBase}/settings`, { show: () => {
+        ui.tabs.show("settings");
+        setTimeout(() => speakSettingsEl.closest(".set-card").scrollIntoView({ block: "start" }), 0);
+      } });
     });
-    setB.textContent = t("speak.settings");
+    window.aizaIcons.setLabel(setB, t("speak.settings"));
+    setB.title = t("speak.settings_tip");
     menu.refresh = () => {
       const avail = speakAvailable();
       speakB.hidden = !avail;
       setB.hidden = !canSpeak;
-      speakB.textContent = !speakOn ? t("speak.read_aloud_off") : speakPaused ? t("speak.read_aloud_paused") : t("speak.read_aloud_on_2");
+      window.aizaIcons.setLabel(speakB, !speakOn ? t("speak.read_aloud_off") : speakPaused ? t("speak.read_aloud_paused") : t("speak.read_aloud_on_2"));
       speakB.classList.toggle("on", speakOn);
+      speakB.classList.add("toggle"); speakB.setAttribute("aria-pressed", speakOn ? "true" : "false");
       speakB.title = t("speak.tap_turn_read_aloud_on");
       bgB.hidden = !canSpeak;
-      bgB.textContent = speakBg ? t("speak.others_too_on") : t("speak.others_too_off");
+      window.aizaIcons.setLabel(bgB, t(speakBg ? "speak.others_too_on" : "speak.others_too_off"));
       bgB.classList.toggle("on", speakBg);
+      bgB.classList.add("toggle"); bgB.setAttribute("aria-pressed", speakBg ? "true" : "false");
       bgB.title = t("speak.also_read_out_other_sessions");
-      voiceB.textContent = voiceOn ? t("speak.voice_mode_on") : t("speak.voice_mode_off");
+      window.aizaIcons.setLabel(voiceB, t(voiceOn ? "speak.voice_mode_on" : "speak.voice_mode_off"));
       voiceB.classList.toggle("on", voiceOn);
+      voiceB.classList.add("toggle"); voiceB.setAttribute("aria-pressed", voiceOn ? "true" : "false");
       voiceB.title = t("speak.tap_turn_voice_mode_on");
     };
     menu.refresh();
+    return menu;
+  }
+  // The chat's 🎙 opens it under itself.
+  function openAudioMenu(anchor) {
+    if (audioMenuEl) return closeAudioMenu();
+    audioMenuAnchor = anchor instanceof Element ? anchor : speakBtn;
+    const menu = document.createElement("div");
+    menu.className = "audio-menu menu";
+    fillAudioMenu(menu, closeAudioMenu);
     document.body.appendChild(menu);
     placeUnderSpeakBtn(menu);
     audioMenuEl = menu;
+    if (audioMenuAnchor === speakBtn) speakBtn.setAttribute("aria-expanded", "true");   // pressed in while open
     setTimeout(() => {
       const close = (e) => {
         if (menu.contains(e.target) || audioMenuAnchor.contains(e.target)) return;
@@ -437,6 +452,14 @@
       document.addEventListener("pointerdown", close, true);
     }, 0);
   }
+  // The list's 🎙 is in the top bar's ⋯ (2026-12-05): its buttons are laid out there under 音声, one menu
+  // (the user).
+  let audioPartEl = null;
+  ui.topMoreParts["voice-btn"] = {
+    head: () => t("speak.top_more_head"),
+    tip: () => t("common.read_aloud_voice_mode"),
+    fill: (box, close) => { audioPartEl = fillAudioMenu(box, close); },
+  };
   speakBtn.addEventListener("click", () => openAudioMenu(speakBtn));
 
   // What aiza is (2026-11-21): the logo top-left opens it.
@@ -450,8 +473,7 @@
     if (speakPopEl) { speakPopEl.remove(); speakPopEl = null; }
   }
   // The read-aloud settings (the engine, each language's speed and voice,
-  // the output, 試す) built into `pop`: 設定's 読み上げと音声 card, laid open (2026-11-26, the user: ポップアップで選ぶ
-  // のではなく展開しておいて).
+  // the output, 試す) built into `pop`: 設定's 読み上げと音声 card, laid open (2026-11-26, the user).
   function buildSpeakSettings(pop) {
     pop.textContent = "";
     // One speed/voice pair per language: the display language's, then the
@@ -578,15 +600,12 @@
     if (speakOn) speak(t("speak.read_aloud_on"));
     updateSpeakBtn();
   }
-  // Read out the other sessions too (the deployment notes, 2026-11-23, the user:
-  // 読み上げをセッション単位でなく裏のも含めて全てに。裏の読み上げは経過は
-  // 含めず、短くセッション名をつけたあと、メッセージの要約だけ。通知的な位置
-  // づけ。一覧から裏も読むかどうか選べると良い; then: マイクのボタンを押したときに
-  // ポップアップが出て設定できるのが良い). A switch of its own in 🎙's menu,
+  // Read out the other sessions too (the deployment notes, 2026-11-23, the user). A switch of its own in 🎙's menu,
   // kept per browser like 🔊: when one of one's own sessions other than
   // the one being read out on screen ends a turn (its state on the list
   // changes to one nobody has seen yet), its name and a one-sentence summary
-  // of its last reply (the voice mode's model, POST /voice/summary brief) are
+  // of its last reply (the voice mode's model, POST /voice/summary brief; for
+  // a chat behind the passkey window, only that its kind replied) are
   // read after whatever the chat is reading. The list is fetched every 20 s
   // for this while it is on.
   const SPEAK_BG_KEY = "aiza-speak-bg";
@@ -623,18 +642,33 @@
     }
     bgPrimed = true;
   }
+  // A chat behind the passkey window goes to no model, so it has no summary:
+  // that one of its kind replied, not its name (2026-12-24, the user).
+  const KIND_REPLIED = { email: "speak.replied_email", root: "speak.replied_root", host: "speak.replied_host",
+    home: "speak.replied_home", locked: "speak.replied_locked" };
+  function lockedKind(s) {
+    const k = sessionKind(s);
+    return k.atHome ? "home" : k.place === "mail" ? "email" : k.place === "root" || k.place === "host" ? k.place : null;
+  }
   async function bgAnnounce(s, tk) {
+    // behind the passkey window: that a reply came, not whose nor what
+    if (s.locked) return speakNotice(t("speak.locked_replied"));
     const name = s.label || s.id;
-    let say = "";
+    let say = "", kind = lockedKind(s);
     if (!tk.prompt) {
       try {
         const r = await api("/voice/summary", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ session_id: s.id, brief: true }) });
         say = (r && r.say) || "";
-      } catch (e) { /* the status line below instead */ }
+        kind = (r && r.kind) || null;
+      } catch (e) {
+        if (e.unlockRequired) return speakBg ? speakNotice(t("speak.locked_replied")) : undefined;
+        /* else the status line below instead */
+      }
     }
     // Opened meanwhile and read aloud there: not said twice.
     if (!speakBg || (s.id === chatNow.id && speakOn && speakAvailable())) return;
+    if (kind) return speakNotice(t(KIND_REPLIED[kind] || KIND_REPLIED.locked));
     speakNotice(`${name}。${say || tk.text || t("speak.replied")}`);
   }
   setInterval(() => {
@@ -657,10 +691,9 @@
   // made in the page (no network): 10 s, since a shorter one does not count
   // as media playback, of a 25 Hz tone at about -60 dBFS -- not heard, but
   // above the level Chrome treats as silence. Whether this holds is up to
-  // Chrome. On a PC too (2026-11-02, the user: a tab moved to the back
-  // stopped reading): Chrome there also freezes a hidden, silent tab (e.g.
+  // Chrome. On a PC too (2026-11-02, the user): Chrome there also freezes a hidden, silent tab (e.g.
   // under Energy Saver), and a tab playing audio is left alone. iPhone/iPad
-  // stay as they were (the user: leave the phone as it is).
+  // stay as they were (the user).
   const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   const keepAliveWanted = /Android/i.test(navigator.userAgent) || !isPhone;

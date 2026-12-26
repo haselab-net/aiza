@@ -15,7 +15,7 @@ without "from" are the owner's; "from" naming a lab member is a collaborator's;
 anything else -- talkto, aiza's own reminders -- is not a person's), a new
 session, and Claude's token count and estimated $ (usage.json, kept by the
 backend). Messages are counted per week (Monday, local time) and never finer
-(the user, 2026-11-23: 時間帯までは出さない、プライバシーなので). usage.json
+(the user, 2026-11-23). usage.json
 has no times, so tokens are counted as they grow between runs; what a
 session had before the first run is in the "before" bucket.
 
@@ -57,6 +57,13 @@ PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
+# OpenAI API standard rates per 1M tokens, checked 2026-12-14:
+# https://developers.openai.com/api/docs/pricing . Usage from Codex account
+# plans is an API-list-price estimate, not the subscription's invoice.
+CODEX_PRICES = {
+    "gpt-6.3-astra": (8.0, 40.0, 0.40), "gpt-6.2-sol": (2.0, 10.0, 0.10),
+    "gpt-6.1-terra": (1.0, 5.0, 0.05), "gpt-6-luna": (0.10, 0.50, 0.01),
+}
 
 
 def week_of(ts):
@@ -70,19 +77,36 @@ def is_num(v):
 
 
 def tokens_and_cost(by_model):
-    tokens, cost = 0, 0.0
+    totals = {k: 0 for k in ("tokens", "claude_tokens", "codex_tokens")}
+    totals.update({k: 0.0 for k in ("cost", "claude_cost", "codex_cost")})
     for model, u in (by_model or {}).items():
         if not isinstance(u, dict):
             continue
         n = {k: (u.get(k) if is_num(u.get(k)) else 0) for k in
-             ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")}
-        tokens += int(sum(n.values()))
-        p = PRICES.get(re.sub(r"(\[1m\]|-\d{8})$", "", str(model)))
+             ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h", "cached_input")}
+        codex = "cached_input" in u or str(model).startswith("gpt-")
+        kind = "codex" if codex else "claude"
+        model_tokens = int(n["input"] + n["output"]
+                           if codex else n["input"] + n["output"] + n["cache_read"]
+                           + n["cache_write_5m"] + n["cache_write_1h"])
+        totals["tokens"] += model_tokens
+        totals[kind + "_tokens"] += model_tokens
+        base = re.sub(r"(\[1m\]|-\d{8})$", "", str(model))
+        p = CODEX_PRICES.get(base) if codex else PRICES.get(base)
         if p:
-            inp, out, read = p
-            cost += (n["input"] * inp + n["output"] * out + n["cache_read"] * read
-                     + n["cache_write_5m"] * inp * 1.25 + n["cache_write_1h"] * inp * 2) / 1e6
-    return tokens, round(cost, 4)
+            if codex:
+                inp, out, cached = p
+                price = (max(n["input"] - n["cached_input"], 0) * inp
+                         + n["output"] * out + n["cached_input"] * cached) / 1e6
+            else:
+                inp, out, read = p
+                price = (n["input"] * inp + n["output"] * out + n["cache_read"] * read
+                         + n["cache_write_5m"] * inp * 1.25 + n["cache_write_1h"] * inp * 2) / 1e6
+            totals["cost"] += price
+            totals[kind + "_cost"] += price
+    for key in ("cost", "claude_cost", "codex_cost"):
+        totals[key] = round(totals[key], 4)
+    return totals
 
 
 # ---- the part that runs as the user --------------------------------------
@@ -193,9 +217,9 @@ def scan_user(user, home, prev, lab):
                         bm = (json.loads(raw) or {}).get("by_model") if raw else None
                     except (ValueError, AttributeError):
                         bm = None
-                    tokens, cost = tokens_and_cost(bm if isinstance(bm, dict) else {})
+                    usage = tokens_and_cost(bm if isinstance(bm, dict) else {})
                     out.append({"key": key, "sid": sid, "created": meta.get("created_ts"),
-                                "msgs": msgs, "ino": ino, "off": off, "tokens": tokens, "cost": cost})
+                                "msgs": msgs, "ino": ino, "off": off, **usage})
                 finally:
                     os.close(dfd)
         finally:
@@ -310,6 +334,22 @@ def merge(state, user, rows, lab, now_week):
     counts."""
     seen = state.setdefault("sessions", {})
     counts = state.setdefault("counts", {})
+    if state.get("usage_breakdown_version") != 1:
+        # Before Codex collection, all existing token totals came from Claude.
+        # Seed the new columns in their original week buckets, preserving history.
+        for c in counts.values():
+            if isinstance(c, dict):
+                c.setdefault("claude_tokens", c.get("tokens", 0))
+                c.setdefault("claude_cost", c.get("cost", 0))
+                c.setdefault("codex_tokens", 0)
+                c.setdefault("codex_cost", 0)
+        for old in seen.values():
+            if isinstance(old, dict):
+                old.setdefault("claude_tokens", old.get("tokens", 0))
+                old.setdefault("claude_cost", old.get("cost", 0))
+                old.setdefault("codex_tokens", 0)
+                old.setdefault("codex_cost", 0)
+        state["usage_breakdown_version"] = 1
     first = not state.get("since")
 
     def add(week, actor, sid, k, v):
@@ -330,18 +370,16 @@ def merge(state, user, rows, lab, now_week):
                     add(week, actor, sid, "msgs", int(n))
         if not old and is_num(row.get("created")):
             add(week_of(row["created"]), user, sid, "sessions", 1)
-        tokens = row.get("tokens") if is_num(row.get("tokens")) else 0
-        cost = row.get("cost") if is_num(row.get("cost")) else 0
-        dt, dc = tokens - old.get("tokens", 0), cost - old.get("cost", 0)
-        if dt > 0 or dc > 0:
+        usage_keys = ("tokens", "cost", "claude_tokens", "claude_cost", "codex_tokens", "codex_cost")
+        deltas = {k: (row.get(k) if is_num(row.get(k)) else 0) - old.get(k, 0) for k in usage_keys}
+        if any(v > 0 for v in deltas.values()):
             wk = "before" if first else now_week
-            if dt > 0:
-                add(wk, user, sid, "tokens", dt)
-            if dc > 0:
-                add(wk, user, sid, "cost", dc)
+            for k, delta in deltas.items():
+                if delta > 0:
+                    add(wk, user, sid, k, delta)
         seen[key] = {"ino": row.get("ino") if is_num(row.get("ino")) else None,
                      "off": row.get("off") if is_num(row.get("off")) else 0,
-                     "tokens": max(tokens, old.get("tokens", 0)), "cost": max(cost, old.get("cost", 0))}
+                     **{k: max(row.get(k, 0), old.get(k, 0)) for k in usage_keys}}
 
 
 def main():
@@ -387,7 +425,7 @@ def main():
     for r in rows:   # sessions themselves need not leave this host: sum them out
         key = (r["week"], r["who"], r["owner"], r["node"])
         a = agg.setdefault(key, {"week": r["week"], "who": r["who"], "owner": r["owner"], "node": r["node"]})
-        for k in ("msgs", "sessions", "tokens", "cost"):
+        for k in ("msgs", "sessions", "tokens", "cost", "claude_tokens", "claude_cost", "codex_tokens", "codex_cost"):
             if k in r:
                 a[k] = round(a.get(k, 0) + r[k], 4)
     write_json(os.path.join(OUT_DIR, "usage.json"),

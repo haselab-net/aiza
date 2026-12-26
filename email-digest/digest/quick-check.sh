@@ -81,9 +81,11 @@ fi
 # 読めなかった読む先があれば、この回は last を進めない(次の回に同じ時刻から読み直す。ほかの読む先の分は id で重ならない)
 hold_last() { if [ -s "$DATA/.quick-failed" ]; then node "$CODE/cursor.mjs" hold "$LAST" "$START"
   echo "=== $(date -Is) quick: last を $LAST のまま(読めなかった読む先がある)" >> "$LOG"; else node "$CODE/cursor.mjs" clear-held; fi; }
+# 取ったものを単位にまとめる(2026-12-04、run-check.sh と同じ): Claude は単位ごとの判断だけを書き、項目は apply.mjs が作る
+rm -f "$Q/units.json" "$Q/.units-meta.json" "$Q/decide.json" "$Q/.add.json" "$Q/.handled.json"
+node "$CODE/units.mjs" "$Q" >> "$LOG" 2>&1 || stop "取り込みを単位にまとめられない(run.log)"
 # 何も来ていなければ claude は呼ばない(カーソルだけ進める)
-empty=1; [ "$(cat "$Q/quick-raw.json")" = "[]" ] || empty=0
-for f in $SLOWOUT; do [ -s "$Q/$f" ] && empty=0; done
+empty=0; node "$CODE/usage.mjs" units "$Q/units.json" 2>>"$LOG" && empty=1
 if [ "$empty" = 1 ]; then
   node "$CODE/cursor.mjs" set-last "$START"
   hold_last
@@ -92,9 +94,24 @@ if [ "$empty" = 1 ]; then
   echo "=== $(date -Is) quick end: 新着なし" >> "$LOG"; state done ',"rc":0'; exit 0
 fi
 PROMPT=$(node "$CODE/compose.mjs" prompt quick) || stop "依頼文を組み立てられない(run.log)"
-timeout 900 env -u AIZA_BOX_TAG claude -p "$PROMPT" \
-  --dangerously-skip-permissions >> "$LOG" 2>&1
+# Claude の起こし方は定期チェック(run-check.sh)に揃える(2026-12-04、利用者の決定):
+# 専用の作業フォルダ・設定のモデル・--permission-mode auto(本人の守りのフックはそのまま効く)・スキル無し・渡さない道具(核の一覧の取り込み・
+# aiza-shared・拡張の deny)。前は --dangerously-skip-permissions で、渡さない道具の指定も無かった。
+# 依頼文は標準入力で(漏洩対策、2026-12-04): 手順書の全文をコマンド行に載せない(ホストの ps に出る)
+WORK="$HOME/.digest-check"; mkdir -p "$WORK"
+MODEL=$(cf get check.model opus)
+set -- Agent "Bash(~/gmail.py list:*)" "Bash(gmail.py list:*)" "Bash(aiza-shared:*)"
+node "$CODE/ext.mjs" cmds deny quick > "$DATA/.deny-quick" 2>>"$LOG"; while read -r x; do set -- "$@" "$x"; done < "$DATA/.deny-quick"; rm -f "$DATA/.deny-quick"
+printf '%s\n' "$PROMPT" | ( cd "$WORK" && timeout 900 env -u AIZA_BOX_TAG claude -p --model "$MODEL" \
+  --permission-mode auto --disable-slash-commands --output-format json --disallowedTools "$@" ) > "$DATA/.claude-quick.json" 2>> "$LOG"
 RC=$?
+node "$CODE/usage.mjs" record "$DATA/.claude-quick.json" "$MODEL" quick >> "$LOG" 2>&1
+rm -f "$DATA/.claude-quick.json"
+# 判断を項目にし(受信トレイの片付けはしない)、時刻を進める(読めなかった読む先があれば hold_last が戻す)。
+# 進めるのは last だけで、読む先ごとの時刻(*_last)は進めない(意図: 今すぐチェックは本人宛てと急ぎだけを速く見るので、
+# 読む先の残りは次の定期チェックが同じ時刻から読み直して拾う。進めると、今すぐチェックが見なかった分を定期チェックが飛ばす。65)
+node "$CODE/apply.mjs" "$Q" --quick >> "$LOG" 2>&1 || echo "=== $(date -Is) quick apply が失敗(run.log)" >> "$LOG"
+node "$CODE/cursor.mjs" set-last "$START"
 hold_last
 # 新しく未決になった項目・Claude が本人宛てと判断した返信に Claude セッションを起動する(aiza の箱用 POST /sessions、2026-11-07 ユーザー依頼)
 node "$CODE/autostart.mjs" >> "$LOG" 2>&1

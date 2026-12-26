@@ -18,6 +18,7 @@ heard, what the page did, what it said back and which tone it gave:
     python3 -m unittest discover -s tests -v
 """
 import datetime
+import re
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -206,7 +207,7 @@ class PageVoiceTest(unittest.TestCase):
 
     def test_the_servers_answers(self):
         out = self.got("the server's answers")
-        posts = [(p, b) for m, p, b in out["log"] if m == "POST" and p != "/voice/command" and "/sessions/" in p and not p.endswith("/resize")]
+        posts = [(p, self.unmarked(p, b)) for m, p, b in out["log"] if m == "POST" and p != "/voice/command" and "/sessions/" in p and not p.endswith(("/resize", "/watching"))]
         until = datetime.datetime(2026, 12, 1, 9, 0).timestamp()   # a date alone is 9:00 of it
         self.assertEqual(posts, [
             (f"/sessions/{S1}/messages", {"text": "やあ", "submit": True}),      # sent after 「はい」 only
@@ -221,9 +222,9 @@ class PageVoiceTest(unittest.TestCase):
         self.assertEqual(out["noText"], ["何を送りますか"])
         self.assertEqual(out["noDate"], ["日付は？"])
         self.assertEqual(out["read"], [["読む文です"], S1])          # opened, then read
-        self.assertEqual(out["ask9"], ["「s1」を停止しますか"])
+        self.assertEqual(out["ask9"], ["「s1」を止めますか"])
         self.assertEqual(out["unclear"], ["はい か いいえ で"])
-        self.assertIsNone(out["afterStop"])                           # stopped the open one: back to the list
+        self.assertEqual(out["afterStop"], S1)  # stopping keeps the current chat open
         self.assertEqual(out["email"], ["/email/"])
         self.assertEqual(out["todo"][0], ["やること、0件"])
         self.assertEqual(out["resume"], ["ended"])
@@ -251,14 +252,14 @@ class PageVoiceTest(unittest.TestCase):
 
     def test_failures(self):
         out = self.got("failures: a send, a command, the microphone")
-        self.assertEqual(out["sendFail"], [["送信失敗"], TONES["err"]])
+        self.assertEqual(out["sendFail"], [["送信に失敗しました"], TONES["err"]])
         self.assertEqual(out["cmdFail"][:1], TONES["err"])
         self.assertEqual(out["keysFail"], ["中断失敗"])
         self.assertEqual(out["refused"], [True, ["マイクを許可してください"]])
 
     def test_next_and_the_fixed_words(self):
         out = self.got("次: whose turn is yours, one by one; the fixed words")
-        self.assertEqual(out["noSession"], ["セッションを開いて"])
+        self.assertEqual(out["noSession"], ["チャットを開いて"])
         self.assertEqual(out["next"], [["s2。", "見てください", "要約です"], S2])
         self.assertEqual(out["again"], [["s2。", "見てください", "要約です"], S2])   # the only one: round again
         self.assertEqual(out["summary"], ["要約です"])
@@ -275,7 +276,16 @@ class PageVoiceTest(unittest.TestCase):
 
     @staticmethod
     def posted(out, path):
-        return [b for m, p, b in out["log"] if m == "POST" and p == path]
+        # each send carries its 送る印 (the deployment's changelog): checked, then left out of the comparison
+        return [PageVoiceTest.unmarked(p, b) for m, p, b in out["log"] if m == "POST" and p == path]
+
+    @staticmethod
+    def unmarked(path, body):
+        """A message without its 送る印, after checking it is there (a send to a session's /messages)."""
+        if not path.endswith("/messages"):
+            return body
+        assert re.fullmatch(r"[A-Za-z0-9_-]{8,64}", body.get("send_id", "")), body
+        return {k: v for k, v in body.items() if k != "send_id"}
 
 
 if __name__ == "__main__":

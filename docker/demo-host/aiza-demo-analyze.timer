@@ -1,0 +1,9 @@
+[Unit]
+Description=aiza public demo: read closed rooms every 15 minutes (aiza-demo-analyze)
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

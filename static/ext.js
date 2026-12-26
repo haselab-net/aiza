@@ -33,6 +33,13 @@
 //                          under the header when the tab is chosen / left
 //   slots: {"header-links": fn(el, app), "settings": fn(el, app)}
 //                          the page's insertion points
+//   paneActions(session) -> [{label, title, run() -> Promise<bool>, archived(),
+//                             risky, confirm}]
+//                          buttons in the chat ⋯'s row of actions, on one's
+//                          own session (not a login one): run() true -> the
+//                          page archives it and goes on to the next (as 🗄),
+//                          then calls archived(); risky: on the line of
+//                          what is hard to undo (with 🗑); confirm: asked first
 //   i18n: {"<name>.<word>": {ja, en, "zh-CN"}, ...} (the deployment notes)
 //                          the extension's own words
 (() => {
@@ -179,6 +186,17 @@
         if (!taken && typeof h.model3d === "function") taken = !!guard(name, "model3d", () => h.model3d(url, label, opts), false);
       });
       return taken;
+    },
+    paneActions(session) {
+      const out = [];
+      each((name, h) => {
+        if (typeof h.paneActions !== "function") return;
+        const got = guard(name, "paneActions", () => h.paneActions(session), []);
+        for (const a of Array.isArray(got) ? got : []) {
+          if (a && typeof a.label === "string" && typeof a.run === "function") out.push({ ...a, ext: name });
+        }
+      });
+      return out;
     },
     // Runs every extension's fn for one insertion point.
     fillSlot(slot, el, app) {

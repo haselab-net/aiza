@@ -1,0 +1,8 @@
+[Unit]
+Description=aiza public demo: how rooms were used, read by Claude after they close (aiza-demo-analyze)
+After=network-online.target aiza-demo-vm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aiza-demo-analyze
+TimeoutStartSec=1h

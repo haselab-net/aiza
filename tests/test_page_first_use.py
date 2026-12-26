@@ -34,9 +34,9 @@ UNLOCK = {"status": 403, "body": {"error": "unlock", "unlock_required": True, "t
 MAIN = {
     "the first list": (NEW, [
         ("", 300),
-        # ＋ 🤖 AI opens the start form (in the top row's panel, the deployment notes): the form is in sight there.
+        # The top's ⋯ AI のセッションを作る opens the start form (2026-11-28): the form is in sight.
         ("out.hint = [...document.querySelectorAll('#sessions > .list-empty')].map((e) => e.textContent);"
-         " document.getElementById('start-btn').click()", 400),
+         " document.querySelector('#top-place-row > .row-more').click(); document.querySelector('#top-place-row .make-session-btn').click()", 400),
         ("out.rows = document.querySelectorAll('#sessions > .session-row').length;"
          " out.create = !!document.getElementById('create-btn') && document.getElementById('create-btn').offsetParent !== null;"
          " out.kind = document.getElementById('kind').value; out.place = document.getElementById('place').value;"
@@ -44,16 +44,48 @@ MAIN = {
         (START, 1500),
         ("out.page = window.__aizaPage(); out.at = window.__aizaSession()", 100),
     ]),
+    # One who used Claude Code on a PC is pointed to 🧳 in the settings (2026-12-11).
+    "the first list: to the move-in": (NEW, [
+        ("", 300),
+        ("out.movein = [...document.querySelectorAll('#sessions > .list-empty .list-empty-movein')].map((e) => e.textContent);"
+         " document.querySelector('#sessions .list-empty-movein-go').click()", 1500),
+        ("out.tab = document.querySelector('#tabs [data-tab=settings]').classList.contains('on');"
+         " const c = document.getElementById('movein-card'); out.card = !!c && c.offsetParent !== null;"
+         " const r = c.closest('.set-sub-sec').getBoundingClientRect(); out.inView = r.top >= 0 && r.top < innerHeight - 40;"
+         " out.top = Math.round(r.top); out.h = innerHeight", 100),
+    ]),
     "settings: not logged in, then the login": ({**NEW, LOGIN_PAGE: EVERY({"events": [], "has_more": False})}, [
         ("location.hash = '#auth'", 1000),
-        ("out.status = [...document.querySelectorAll('#auth-rows .auth-status-text')].map((e) => e.textContent);"
-         " document.querySelector('#auth-rows .auth-login[data-scope=container]').click()", 1500),
+        ("out.status = [...document.querySelectorAll('#claude-auth-rows .auth-status-text')].map((e) => e.textContent);"
+         " document.querySelector('#claude-auth-rows .auth-login[data-scope=container]').click()", 1500),
         ("out.page = window.__aizaPage(); out.at = window.__aizaSession()", 100),
+    ]),
+    # Each place is asked on its own and its row drawn from its own answer
+    # (2026-11-29: one request for every place waited for the slowest).
+    "settings: each place answers on its own": ({**NEW,
+        "GET /claude-auth?scope=host": [{"every": True, "status": 500, "body": {"error": "boom"}}],
+        "GET /claude-auth?scope=ssh%3Awinbox": [{"every": True, "body": {"ssh:winbox": {"unreachable": True}}}],
+        "GET /claude-auth?scope=mail": [{"every": True, "body": {"mail": {"loggedIn": True, "email": "u@example.com", "orgName": "Lab",
+                                                                          "subscriptionType": "team", "loginExpiresAt": "2099-01-02T00:00:00Z", "expired": False}}}]}, [
+        ("location.hash = '#auth'", 1000),
+        ("out.status = [...document.querySelectorAll('#claude-auth-rows .auth-row')].map((r) =>"
+         " r.querySelector('.auth-label').textContent + '=' + r.querySelector('.auth-status-text').textContent);"
+         " const m = document.querySelector('#claude-auth-rows .auth-login[data-scope=mail]').closest('.auth-row');"
+         " out.mailNotes = [...m.querySelectorAll('.auth-keys-note')].map((e) => e.textContent);"
+         " out.mailLogout = !!m.querySelector('.auth-logout')", 100),
+    ]),
+    # the Email box's Claude whose login has run out: said in its row (2026-12-03)
+    "settings: the Email box's login run out": ({**NEW,
+        "GET /claude-auth?scope=mail": [{"every": True, "body": {"mail": {"loggedIn": True, "email": "u@example.com",
+                                                                          "loginExpiresAt": "2020-01-02T00:00:00Z", "expired": True}}}]}, [
+        ("location.hash = '#auth'", 1000),
+        ("const m = document.querySelector('#claude-auth-rows .auth-login[data-scope=mail]').closest('.auth-row');"
+         " const x = m.querySelector('.auth-status-text'); out.text = x.textContent; out.err = x.classList.contains('err')", 100),
     ]),
     "the login ends: a tap goes back": ({**NEW, LOGIN_PAGE: EVERY({"events": [
         {"seq": 1, "ts": T0, "type": "session_ended"}], "has_more": False})}, [
         ("location.hash = '#auth'", 1000),
-        ("document.querySelector('#auth-rows .auth-login[data-scope=container]').click()", 1500),
+        ("document.querySelector('#claude-auth-rows .auth-login[data-scope=container]').click()", 1500),
         ("out.said = [...document.querySelectorAll('#messages .bubble.system')].map((e) => e.textContent);"
          " out.composer = getComputedStyle(document.getElementById('composer')).display;"
          " document.getElementById('messages').click()", 800),
@@ -100,12 +132,20 @@ class FirstUseTest(unittest.TestCase):
         out = self.got("the first list")
         self.assertEqual(out["rows"], 0)
         # what to do first is said where the list would be
-        self.assertEqual(out["hint"], ["まだセッションがありません。上の「＋ 🤖 AI」を押し、AI(Claude など)と場所を選んで「開始」を押すと始まります。"])
+        self.assertEqual(out["hint"], ["まだチャットがありません。新しく作るのは、その場所の「☰」から。まずは下の「☰」から「🤖 チャットを始める」を選び、AI(Claude など)と場所を選んで「開始」を押すと始まります。"
+                                       "PC の Claude Code(Desktop・CLI)を使っていた人は、設定・スキル・CLAUDE.md をこの AI座 に持ってこられます: 🧳 Desktop から引っ越す"])
         self.assertTrue(out["create"])                       # the new-session form is in sight
         self.assertEqual((out["kind"], out["place"]), ("claude", "dev"))
-        self.assertEqual(posted(out, "POST /sessions")[0]["preset"], "claude-tui")
+        self.assertEqual(posted(out, "POST /sessions")[0]["preset"], "claude-chat")   # 会話だけ is the default
         self.assertEqual((out["page"], out["at"]), ("chat", "aaaaaaaaaa07"))
         self.assertEqual(out["alerts"], [])
+
+    def test_the_first_list_leads_to_the_move_in(self):
+        out = self.got("the first list: to the move-in")
+        self.assertEqual(len(out["movein"]), 1)
+        self.assertTrue(out["tab"])                          # the settings tab is on
+        self.assertTrue(out["card"])                         # and 🧳 is in sight
+        self.assertTrue(out["inView"], (out["top"], out["h"]))
 
     def test_settings_say_not_logged_in_and_open_the_login(self):
         out = self.got("settings: not logged in, then the login")
@@ -113,9 +153,34 @@ class FirstUseTest(unittest.TestCase):
         self.assertEqual(posted(out, "POST /claude-auth/login"), [{"scope": "container"}])
         self.assertEqual((out["page"], out["at"]), ("chat", LOGIN_ID))
 
+    def test_settings_ask_each_place_on_its_own(self):
+        out = self.got("settings: each place answers on its own")
+        asked = sorted({p for m, p, _ in out["log"] if m == "GET" and p.startswith(("/claude-auth", "/codex-auth"))})
+        # the Email box's Claude too, Claude only (2026-12-03)
+        self.assertEqual(asked, ["/claude-auth?scope=container", "/claude-auth?scope=host", "/claude-auth?scope=mail", "/claude-auth?scope=ssh%3Awinbox",
+                                 "/codex-auth?scope=container", "/codex-auth?scope=host"])
+        status = dict(s.split("=", 1) for s in out["status"])
+        # one place failing or not answering touches its own row only
+        self.assertEqual(status["winbox"], "届かない")
+        self.assertIn("boom", out["status"][1])
+        self.assertEqual(out["status"][0].split("=", 1)[1], "未ログイン")
+        self.assertEqual(out["alerts"], [])
+
+    def test_settings_show_the_email_boxs_claude(self):
+        out = self.got("settings: each place answers on its own")
+        status = dict(s.split("=", 1) for s in out["status"])
+        self.assertIn("u@example.com", status["mailbox"])
+        self.assertIn("Lab / 席: team", status["mailbox"])
+        self.assertIn("まで", status["mailbox"])
+        self.assertTrue(any("あなた自身のログイン" in n for n in out["mailNotes"]))   # how to log in again
+        self.assertFalse(out["mailLogout"])                                            # no logout of the box here
+        out = self.got("settings: the Email box's login run out")
+        self.assertTrue(out["err"])
+        self.assertIn("期限が切れています", out["text"])
+
     def test_a_finished_login_says_a_tap_goes_back(self):
         out = self.got("the login ends: a tap goes back")
-        self.assertEqual(out["said"], ["セッションは終了しました\n画面のどこかをタップすると戻ります"])
+        self.assertEqual(out["said"], ["終了しました\n画面のどこかをタップすると戻ります"])
         self.assertEqual(out["composer"], "none")
         self.assertEqual(out["page"], "auth")
 

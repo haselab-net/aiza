@@ -1,0 +1,19 @@
+#!/bin/sh
+# tailwind-get -- fetch the pinned Tailwind CSS standalone CLI (no node, no npm) into the user's own
+# folder, outside the repository, and print its path. Run as yourself, never as root.
+# The page's CSS is built with it by tools/tailwind-build and the result (static/tailwind.css) is
+# committed; tests/test_tailwind_css.py checks the two still match.
+set -eu
+VERSION=v4.3.5
+SHA256=e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc   # tailwindcss-linux-x64, from the release's sha256sums.txt
+DIR=${AIZA_TAILWIND_DIR:-$HOME/opt/tailwindcss/$VERSION}
+BIN=$DIR/tailwindcss
+if [ "$(id -u)" = 0 ]; then echo "tailwind-get: not as root" >&2; exit 1; fi
+if [ -x "$BIN" ] && echo "$SHA256  $BIN" | sha256sum -c --status; then echo "$BIN"; exit 0; fi
+mkdir -p "$DIR"
+tmp=$(mktemp "$DIR/.dl.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+curl -fsSL -o "$tmp" "https://github.com/tailwindlabs/tailwindcss/releases/download/$VERSION/tailwindcss-linux-x64"
+echo "$SHA256  $tmp" | sha256sum -c --status || { echo "tailwind-get: sha256 does not match" >&2; exit 1; }
+chmod 755 "$tmp"; mv "$tmp" "$BIN"; trap - EXIT
+echo "$BIN"

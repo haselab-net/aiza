@@ -1,11 +1,11 @@
 """The page's sessionKind(meta) (static/app.js): what a session is, decided
-once (2026-11-23, the user: 分岐が早めに合流して組み合わせ爆発が起きないの
-が良い). Checked against every preset the backend can store, so a new preset
+once (2026-11-23, the user). Checked against every preset the backend can store, so a new preset
 is covered without editing this file: root exactly where it runs as root,
 the place from where it runs, the program from the preset or meta.launch.
 
     python3 -m unittest discover -s tests -v
 """
+import heavy_lock; heavy_lock.take()  # noqa: E702 -- one heavy test run at a time (waits while another goes on)
 import json
 import shutil
 import subprocess
@@ -27,7 +27,8 @@ class SessionKindTest(unittest.TestCase):
         src = "\n".join([
             piece("  const MAIL_PRESETS_UI = ", ";\n") + ";",
             piece("  const HEADLESS_PRESETS = ", ";\n") + ";",
-            "let desktopBase = {};",
+            "let desktopBase = {}; const ui = {};",
+            piece("  ui.isHomeMachine = ", ";") + ";",
             piece("  function sessionMachine(meta) {", "\n  }\n") + "\n  }",
             piece("  function sessionKind(meta) {", "\n  }\n") + "\n  }",
             "console.log(JSON.stringify(" + json.dumps(metas) + ".map(sessionKind)));",
@@ -76,7 +77,9 @@ class SessionKindTest(unittest.TestCase):
             ({"preset": "codex-tui", "tmux_location": "container"},
              {"place": "dev", "ai": "codex", "tui": True}),
             ({"preset": "claude-tui-gpu1", "tmux_location": "ssh:gpu1"},
-             {"place": "ssh", "ai": "claude", "tui": True, "machine": "gpu1"}),
+             {"place": "ssh", "ai": "claude", "tui": True, "machine": "gpu1", "atHome": False}),
+            ({"preset": "claude-tui-home1", "tmux_location": "ssh:home1"},       # one's own PC (the deployment notes)
+             {"place": "ssh", "ai": "claude", "tui": True, "machine": "home1", "atHome": True}),
             ({"preset": "claude", "tmux_location": "container"},
              {"place": "dev", "ai": "claude", "headless": True}),
             ({}, {"place": "dev", "root": False, "ai": None}),
@@ -93,7 +96,8 @@ class FormPresetsTest(unittest.TestCase):
 
     def form(self, presets, ssh=()):
         src = "\n".join([
-            "let sshCwdMachines = " + json.dumps(list(ssh)) + ";",
+            "let sshCwdMachines = " + json.dumps(list(ssh)) + "; const ui = {};",
+            piece("  ui.isHomeMachine = ", ";") + ";",
             piece("  const FORM_PRESETS = ", "\n  };\n") + "\n  };",
             piece("  function presetForm(p) {", "\n  }\n") + "\n  }",
             piece("  const KIND_PLACE = ", "\n  };\n") + "\n  };",

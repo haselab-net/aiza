@@ -1,0 +1,8 @@
+[Unit]
+Description=aiza public demo: move the records of past days from the demo host here (aiza-demo-pull-logs)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/aiza-demo-pull-logs
+TimeoutStartSec=1h
